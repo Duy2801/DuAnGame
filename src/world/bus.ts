@@ -6,6 +6,7 @@ import type { TownMapId } from './map';
 export type PanelId =
   | 'fishing'
   | 'fishrank'
+  | 'friends'
   | 'fishbag'
   | 'wardrobe'
   | 'character'
@@ -141,6 +142,18 @@ export interface BusEvents {
   open_chat: { prefill?: string; focus?: boolean } | undefined;
   /** mở hoặc bật/tắt bảng danh sách Cần Thủ Online */
   open_online_list: boolean | undefined;
+  /** mở Trung Tâm Bạn Bè thẳng tới 1 tab hoặc khung nhắn riêng 1-1 */
+  friends_tab: { tab?: 'list' | 'requests' | 'gifts' | 'discover' | 'chat'; dmUserId?: string } | undefined;
+  /** tín hiệu thời gian thực cho hệ thống Bạn Bè (lời mời, đồng ý, tặng quà, nhắn riêng, đăng nhập/xuất) */
+  social_signal: {
+    kind: 'friend_request' | 'friend_accepted' | 'friend_gift' | 'friend_removed' | 'whisper' | 'auth_in' | 'auth_out';
+    fromId?: string;
+    fromName?: string;
+    fromChibiId?: string;
+    text?: string;
+    giftKind?: string;
+    at: number;
+  };
   /** lửa trại do người chơi khác trong phòng nhóm lên — chia sẻ buff +15% hiếm cho cả phòng */
   remote_campfire: { userId: string; name: string; x: number; y: number; expiresAt: number };
   /** điểm thính dụ cá do người chơi khác trong phòng rải xuống mặt nước */

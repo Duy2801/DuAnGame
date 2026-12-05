@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { EMOTE_LIST, QUICK_CHAT_PHRASES } from '../game/config/enchants';
+import { selectSocialAlertCount, useSocialStore } from '../services/socialApi';
 import { bus, worldInfo } from '../world/bus';
 import { sfx } from '../world/sfx';
 
@@ -32,6 +33,7 @@ const QUICK_CHAT_EMOJIS = ['👑', '🎣', '🔥', '✨', '⛵', '📸'];
 export function EmoteWheel() {
   const open = useEmoteWheel((s) => s.open);
   const close = useEmoteWheel((s) => s.close);
+  const socialAlertCount = useSocialStore(selectSocialAlertCount);
   const panelRef = useRef<HTMLDivElement>(null);
   const [fireState, setFireState] = useState<{ near: boolean; leftMs: number }>({
     near: false,
@@ -74,6 +76,10 @@ export function EmoteWheel() {
     const offPanel = bus.on('panel', () => close());
     const offFish = bus.on('fishing', () => close());
     const offDialog = bus.on('dialog', () => close());
+    const offChat = bus.on('open_chat', () => close());
+    const offRoster = bus.on('open_online_list', () => close());
+    const offInspect = bus.on('inspect_player', () => close());
+    const offFriends = bus.on('friends_tab', () => close());
     const offPhoto = bus.on('photomode', (ev) => {
       if (ev.active) close();
     });
@@ -86,6 +92,10 @@ export function EmoteWheel() {
       offPanel();
       offFish();
       offDialog();
+      offChat();
+      offRoster();
+      offInspect();
+      offFriends();
       offPhoto();
     };
   }, [open, close]);
@@ -211,8 +221,8 @@ export function EmoteWheel() {
           <span className="ew-cf-cta">Chơi Đàn</span>
         </button>
 
-        {/* Live Multiplayer Shortcuts: Room Chat & Online Players Roster */}
-        <div className="ew-social-row">
+        {/* Live Multiplayer Shortcuts: Room Chat, Online Roster & Friends Hub */}
+        <div className="ew-social-row is-3">
           <button
             type="button"
             className="ew-social-btn"
@@ -226,7 +236,7 @@ export function EmoteWheel() {
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
               <path d="M8 9h8M8 13h5" />
             </svg>
-            <span>Chat Tự Do</span>
+            <span>Chat</span>
             <kbd className="ew-kbd">Enter</kbd>
           </button>
           <button
@@ -244,8 +254,24 @@ export function EmoteWheel() {
               <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
               <path d="M16 3.13a4 4 0 0 1 0 7.75" />
             </svg>
-            <span>Cần Thủ Online</span>
+            <span>Online</span>
             <kbd className="ew-kbd">U</kbd>
+          </button>
+          <button
+            type="button"
+            className="ew-social-btn is-friends"
+            onClick={() => {
+              sfx.open();
+              close();
+              bus.emit('panel', 'friends');
+            }}
+          >
+            <span>🤝 Bạn Bè</span>
+            {socialAlertCount > 0 ? (
+              <em className="ew-alert-badge">{socialAlertCount > 9 ? '9+' : socialAlertCount}</em>
+            ) : (
+              <kbd className="ew-kbd">H</kbd>
+            )}
           </button>
         </div>
       </div>
@@ -573,6 +599,27 @@ const EMOTE_WHEEL_CSS = `
   grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
+.ew-social-row.is-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.ew-social-btn.is-friends {
+  border-color: rgba(52, 211, 153, 0.44);
+  background: rgba(16, 185, 129, 0.16);
+  color: #a7f3d0;
+}
+.ew-alert-badge {
+  font-style: normal;
+  font-size: 9.8px;
+  font-weight: 900;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #f43f5e;
+  color: #ffffff;
+  display: inline-grid;
+  place-items: center;
+}
 .ew-social-btn {
   display: inline-flex;
   align-items: center;
@@ -640,11 +687,11 @@ const EMOTE_WHEEL_CSS = `
 }
 @media (max-height: 500px) {
   .ew-anchor {
-    bottom: calc(8px + env(safe-area-inset-bottom));
+    bottom: calc(64px + env(safe-area-inset-bottom));
     width: min(460px, calc(100vw - 24px));
   }
   .ew-card {
-    max-height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    max-height: calc(100dvh - 76px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
     padding: 9px 11px 10px;
     gap: 7px;
   }

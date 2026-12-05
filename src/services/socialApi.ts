@@ -1,17 +1,29 @@
+import { create } from 'zustand';
 import { lookOf, type AvatarLook, type HairStyle } from '../art/avatar';
 import { CHIBI_MODELS, isPlayableChibiId, type PlayableChibiId } from '../art/chibiSprites';
 import { ALL_FISH_SPECIES } from '../game/config/fishingZones';
 import { FISH_BY_ID, fishKg } from '../game/config/life';
 import { fitsGender, ROD_BY_ID } from '../game/config/shops';
 import { TITLE_BY_ID } from '../game/config/titles';
+import { giveReward, rewardText } from '../game/logic/core';
 import { FISH_BOT_NAMES } from '../game/logic/fishrank';
-import { inferDefaultChibiId, isPlayableChibiIdForGender, resolveProfileChibiId } from '../game/logic/player';
+import { gainXp, inferDefaultChibiId, isPlayableChibiIdForGender, resolveProfileChibiId } from '../game/logic/player';
 import { getRankedLeagueInfo } from '../game/logic/tournaments';
-import type { CaughtFish, FishMutationId, GameState, RodEnchantId, TrophyMomentKind } from '../game/types';
+import type { CaughtFish, FishMutationId, GameState, Reward, RodEnchantId, TrophyMomentKind } from '../game/types';
 import { WEEK_MS, hashStr, mulberry32, weekKey, weekStart } from '../game/utils';
 import { useGame } from '../store';
+import { bus } from '../world/bus';
 import { ONLINE } from './config';
-import { db, getActiveUser, useOnline } from './online';
+import {
+  db,
+  getActiveUser,
+  pushAllDebounced,
+  sendFriendSignal,
+  sendFriendWhisper,
+  useOnline,
+  type OnlinePlayerBroadcast,
+  type WorldLobbyPlayer,
+} from './online';
 
 // ============================================================================
 // 🌐 SOCIAL API — BẢNG XẾP HẠNG CHI TIẾT, HỒ SƠ CẦN THỦ, KẾT BẠN & THẢ TIM
@@ -106,12 +118,19 @@ export interface PublicAnglerProfile extends PublicAnglerSummary {
   aquariumCount: number;
   comboBest: number;
   isLikedByMe: boolean;
+  affinityXp?: number;
+  isPinned?: boolean;
+  giftSentToday?: boolean;
   /** Huy hiệu Top / Bậc Hạng nổi bật để trưng bày trong modal */
   topBadges: string[];
 }
 
 export interface FriendEntry extends PublicAnglerSummary {
   since?: string;
+  affinityXp: number;
+  isPinned: boolean;
+  giftSentToday: boolean;
+  unclaimedGiftId?: string | null;
 }
 
 export interface FriendsState {
@@ -121,11 +140,301 @@ export interface FriendsState {
   source: 'db' | 'local';
 }
 
+export type FriendGiftKind = 'bait_pack' | 'lucky_gold' | 'shell_pearl';
+
+export interface FriendGiftDef {
+  kind: FriendGiftKind;
+  name: string;
+  shortName: string;
+  emoji: string;
+  color: string;
+  desc: string;
+  buildReward: (tierLevel: number) => { reward: Reward; xp: number };
+}
+
+export interface IncomingFriendGift {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderGender: 'm' | 'f';
+  senderChibiId: PlayableChibiId;
+  senderCosmetics: EquippedCosmeticsMap;
+  senderLevel: number;
+  giftKind: FriendGiftKind;
+  note: string;
+  dayKey: string;
+  createdAt: string;
+  affinityXp: number;
+}
+
+export interface FriendGiftsState {
+  incoming: IncomingFriendGift[];
+  sentTodayIds: string[];
+  dailySent: number;
+  dayKey: string;
+  source: 'db' | 'local';
+}
+
+export interface AffinityTierInfo {
+  level: 1 | 2 | 3 | 4 | 5;
+  name: string;
+  emoji: string;
+  color: string;
+  glow: string;
+  minXp: number;
+  nextXp: number | null;
+  progressPct: number;
+  perk: string;
+}
+
+export interface DirectMessage {
+  id: string;
+  peerId: string;
+  fromId: string;
+  fromName: string;
+  text: string;
+  at: number;
+  isMine: boolean;
+}
+
+export interface FriendPresenceInfo {
+  online: boolean;
+  sameMap: boolean;
+  mapId?: string;
+  zoneId?: number;
+  tx?: number;
+  ty?: number;
+  isFishing?: boolean;
+  isReeling?: boolean;
+  inBoat?: boolean;
+  peer?: OnlinePlayerBroadcast;
+  worldPlayer?: WorldLobbyPlayer;
+  statusLabel: string;
+}
+
+export const FRIEND_GIFT_DEFS: readonly FriendGiftDef[] = [
+  {
+    kind: 'bait_pack',
+    name: 'Túi Mồi Ngon',
+    shortName: 'Mồi Ngon',
+    emoji: '🦐',
+    color: '#38bdf8',
+    desc: 'Tặng miễn phí Mồi Tôm / Mực & Vàng · +15 Độ Thân Mật',
+    buildReward: (tier) => {
+      const items: Record<string, number> =
+        tier >= 4
+          ? { bait_squid: 3, bait_shrimp: 3 }
+          : tier >= 3
+            ? { bait_shrimp: 4, bait_squid: 1 }
+            : { bait_shrimp: 3 };
+      return {
+        reward: {
+          gold: 250 + tier * 90,
+          items,
+        },
+        xp: 25 + tier * 10,
+      };
+    },
+  },
+  {
+    kind: 'lucky_gold',
+    name: 'Lì Xì Tài Lộc',
+    shortName: 'Lì Xì Vàng',
+    emoji: '🪙',
+    color: '#fbbf24',
+    desc: 'Lì xì Vàng may mắn + XP · +15 Độ Thân Mật',
+    buildReward: (tier) => ({
+      reward: { gold: 520 + tier * 200 },
+      xp: 35 + tier * 15,
+    }),
+  },
+  {
+    kind: 'shell_pearl',
+    name: 'Hộp Ngọc Sò Biển',
+    shortName: 'Ngọc Sò',
+    emoji: '🐚',
+    color: '#c084fc',
+    desc: 'Tặng Sò Biển quý + Vàng · +15 Độ Thân Mật',
+    buildReward: (tier) => ({
+      reward: { shells: 1 + Math.floor((tier + 1) / 2), gold: 180 + tier * 70 },
+      xp: 30 + tier * 10,
+    }),
+  },
+];
+
+export const FRIEND_GIFT_BY_KIND: Record<FriendGiftKind, FriendGiftDef> = {
+  bait_pack: FRIEND_GIFT_DEFS[0],
+  lucky_gold: FRIEND_GIFT_DEFS[1],
+  shell_pearl: FRIEND_GIFT_DEFS[2],
+};
+
+export const AFFINITY_TIERS: readonly Omit<AffinityTierInfo, 'progressPct'>[] = [
+  {
+    level: 1,
+    name: 'Mới Quen',
+    emoji: '🌱',
+    color: '#94a3b8',
+    glow: 'rgba(148, 163, 184, 0.25)',
+    minXp: 0,
+    nextXp: 50,
+    perk: 'Mở Tặng Quà Hằng Ngày & Nhắn Riêng',
+  },
+  {
+    level: 2,
+    name: 'Đồng Hành',
+    emoji: '🤝',
+    color: '#34d399',
+    glow: 'rgba(52, 211, 153, 0.35)',
+    minXp: 50,
+    nextXp: 150,
+    perk: 'Khung Xanh Ngọc · Quà +20% thưởng',
+  },
+  {
+    level: 3,
+    name: 'Tri Kỷ',
+    emoji: '💙',
+    color: '#38bdf8',
+    glow: 'rgba(56, 189, 248, 0.42)',
+    minXp: 150,
+    nextXp: 350,
+    perk: 'Khung Tinh Tú · Quà thêm Mồi Hiếm',
+  },
+  {
+    level: 4,
+    name: 'Huynh Đệ',
+    emoji: '🌟',
+    color: '#fbbf24',
+    glow: 'rgba(251, 191, 36, 0.48)',
+    minXp: 350,
+    nextXp: 700,
+    perk: 'Khung Hoàng Kim · Quà thêm Sò & Mồi Mực',
+  },
+  {
+    level: 5,
+    name: 'Huyền Thoại Đôi',
+    emoji: '👑',
+    color: '#f472b6',
+    glow: 'rgba(244, 114, 182, 0.56)',
+    minXp: 700,
+    nextXp: null,
+    perk: 'Hào Quang Mythic · Quà tối đa cấp 5',
+  },
+];
+
+export function getAffinityInfo(rawXp: number | undefined): AffinityTierInfo {
+  const xp = Math.max(0, Math.floor(Number(rawXp) || 0));
+  let tier = AFFINITY_TIERS[0];
+  for (const t of AFFINITY_TIERS) {
+    if (xp >= t.minXp) tier = t;
+  }
+  const progressPct =
+    tier.nextXp === null
+      ? 100
+      : Math.min(100, Math.max(0, Math.round(((xp - tier.minXp) / Math.max(1, tier.nextXp - tier.minXp)) * 100)));
+  return { ...tier, progressPct };
+}
+
+export function getTodayDayKeyVn(): string {
+  const vnNow = new Date(Date.now() + 7 * 3600_000);
+  return vnNow.toISOString().slice(0, 10);
+}
+
+/** Mã Bạn Bè ngắn gọn dễ chia sẻ (VD: #A1B2C3D4) */
+export function getMyFriendCode(): string {
+  const u = getActiveUser();
+  if (u?.id) return `#${u.id.slice(0, 8).toUpperCase()}`;
+  const name = useGame.getState().game.profile?.name || 'angler';
+  const h = (hashStr(`code:${name}`) >>> 0).toString(16).padStart(8, '0').slice(0, 8).toUpperCase();
+  return `#${h}`;
+}
+
+export function formatLastSeen(iso?: string): string {
+  if (!iso) return 'Ngoại tuyến';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return 'Ngoại tuyến';
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60_000));
+  if (diffMin < 5) return 'Vừa online';
+  if (diffMin < 60) return `${diffMin} phút trước`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} giờ trước`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay} ngày trước`;
+  return 'Lâu chưa online';
+}
+
+const PRESENCE_MAP_SHORT: Record<string, string> = {
+  lake: 'Vịnh Thanh Bình',
+  coral_island: 'Đảo San Hô',
+  lantern_town: 'Phố Hoa Đăng',
+  aurora_fjord: 'Vịnh Cực Quang',
+  sunset_mirage: 'Ảo Ảnh Hoàng Hôn',
+  starfall_abyss: 'Đầm Sao Băng',
+};
+
+export function resolveFriendPresence(
+  userId: string,
+  peers: OnlinePlayerBroadcast[],
+  worldPlayers: WorldLobbyPlayer[],
+): FriendPresenceInfo {
+  const peer = peers.find((p) => p.userId === userId);
+  if (peer) {
+    const mapLabel = PRESENCE_MAP_SHORT[peer.map] ?? 'Hồ Thanh Bình';
+    const isReeling = peer.fishing?.phase === 'reel';
+    const isFishing = Boolean(peer.fishing);
+    const statusLabel = isReeling
+      ? `⚡ Đang giật cá · ${mapLabel}`
+      : isFishing
+        ? `🎣 Đang câu · ${mapLabel}`
+        : peer.inBoat
+          ? `⛵ Chèo thuyền · ${mapLabel}`
+          : `🟢 Cùng map · ${mapLabel}`;
+    return {
+      online: true,
+      sameMap: true,
+      mapId: peer.map,
+      tx: Math.round(peer.x / 16),
+      ty: Math.round(peer.y / 16),
+      isFishing,
+      isReeling,
+      inBoat: peer.inBoat,
+      peer,
+      statusLabel,
+    };
+  }
+  const wp = worldPlayers.find((w) => w.userId === userId);
+  if (wp) {
+    const mapLabel = PRESENCE_MAP_SHORT[wp.map] ?? 'Hồ Thanh Bình';
+    const statusLabel = wp.isFishing
+      ? `🎣 Đang câu · ${mapLabel}`
+      : wp.inBoat
+        ? `⛵ Chèo thuyền · ${mapLabel}`
+        : `🟢 Trực tuyến · ${mapLabel}`;
+    return {
+      online: true,
+      sameMap: false,
+      mapId: wp.map,
+      zoneId: wp.zoneId,
+      tx: wp.tx,
+      ty: wp.ty,
+      isFishing: wp.isFishing,
+      inBoat: wp.inBoat,
+      worldPlayer: wp,
+      statusLabel,
+    };
+  }
+  return {
+    online: false,
+    sameMap: false,
+    statusLabel: '⚪ Ngoại tuyến',
+  };
+}
+
 // ----------------------------------------------------------------------------
 // Helpers chuẩn hóa & tiện ích Avatar
 // ----------------------------------------------------------------------------
 
-const LOCAL_SOCIAL_KEY = 'ho-thanh-binh:social:v1';
+const LOCAL_SOCIAL_KEY_PREFIX = 'ho-thanh-binh:social:v2:';
+const LEGACY_LOCAL_SOCIAL_KEY = 'ho-thanh-binh:social:v1';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COSMETIC_SLOTS: CosmeticSlotKey[] = [
   'hat',
@@ -309,15 +618,44 @@ export function anglerToAvatarLook(
 
 interface LocalSocialStore {
   initialized: boolean;
-  friends: Record<string, { since: string; hint?: Partial<PublicAnglerSummary> }>;
+  friends: Record<string, { since: string; hint?: Partial<PublicAnglerSummary>; affinityXp?: number; pinned?: boolean }>;
   incoming: Record<string, { since: string; hint?: Partial<PublicAnglerSummary> }>;
   outgoing: Record<string, { since: string; hint?: Partial<PublicAnglerSummary> }>;
   likes: Record<string, boolean>;
+  /** dayKey -> danh sách userId đã gửi quà hôm nay (chế độ cục bộ) */
+  giftsSentByDay: Record<string, string[]>;
+  /** Hộp quà cục bộ (chế độ Offline) */
+  localGifts: IncomingFriendGift[];
+  /** Nhật ký tin nhắn riêng 1-1 theo peerId */
+  dms: Record<string, DirectMessage[]>;
+  /** Số tin nhắn riêng chưa đọc theo peerId */
+  unreadDmByUser: Record<string, number>;
+}
+
+function activeLocalSocialKey(): string {
+  const uid = getActiveUser()?.id;
+  return `${LOCAL_SOCIAL_KEY_PREFIX}${uid || 'local'}`;
+}
+
+function emptyLocalSocial(): LocalSocialStore {
+  return {
+    initialized: true,
+    friends: {},
+    incoming: {},
+    outgoing: {},
+    likes: {},
+    giftsSentByDay: {},
+    localGifts: [],
+    dms: {},
+    unreadDmByUser: {},
+  };
 }
 
 function readLocalSocial(): LocalSocialStore {
+  const key = activeLocalSocialKey();
+  const isOnlineAccount = Boolean(getActiveUser()?.id && ONLINE);
   try {
-    const raw = localStorage.getItem(LOCAL_SOCIAL_KEY);
+    const raw = localStorage.getItem(key) ?? (!isOnlineAccount ? localStorage.getItem(LEGACY_LOCAL_SOCIAL_KEY) : null);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<LocalSocialStore>;
       return {
@@ -326,19 +664,66 @@ function readLocalSocial(): LocalSocialStore {
         incoming: parsed.incoming && typeof parsed.incoming === 'object' ? parsed.incoming : {},
         outgoing: parsed.outgoing && typeof parsed.outgoing === 'object' ? parsed.outgoing : {},
         likes: parsed.likes && typeof parsed.likes === 'object' ? parsed.likes : {},
+        giftsSentByDay: parsed.giftsSentByDay && typeof parsed.giftsSentByDay === 'object' ? parsed.giftsSentByDay : {},
+        localGifts: Array.isArray(parsed.localGifts) ? parsed.localGifts : [],
+        dms: parsed.dms && typeof parsed.dms === 'object' ? parsed.dms : {},
+        unreadDmByUser: parsed.unreadDmByUser && typeof parsed.unreadDmByUser === 'object' ? parsed.unreadDmByUser : {},
       };
     }
   } catch {
     // bỏ qua lỗi localStorage
   }
+
+  // Tài khoản Online: KHÔNG bao giờ nhồi bot ảo chi_ha vào danh sách lời mời!
+  if (isOnlineAccount) {
+    const fresh = emptyLocalSocial();
+    writeLocalSocial(fresh);
+    return fresh;
+  }
+
+  // Chế độ Offline cục bộ: tặng sẵn 1 người bạn (Ông Năm) + 1 hộp quà chào mừng + 1 lời mời (Chị Hà) để trải nghiệm đầy đủ tính năng
+  const today = getTodayDayKeyVn();
   const seeded: LocalSocialStore = {
     initialized: true,
-    friends: {},
+    friends: {
+      ong_nam: { since: new Date(Date.now() - 86_400_000 * 3).toISOString(), affinityXp: 65, pinned: true },
+    },
     incoming: {
       chi_ha: { since: new Date(Date.now() - 3600_000).toISOString() },
     },
     outgoing: {},
     likes: {},
+    giftsSentByDay: {},
+    localGifts: [
+      {
+        id: 'welcome_gift_ong_nam',
+        senderId: 'ong_nam',
+        senderName: 'Ông Năm',
+        senderGender: 'm',
+        senderChibiId: 'm_angler',
+        senderCosmetics: normalizeCosmetics({ hat: 'hat_nonla', top: 'top_angler_vest' }, 'm'),
+        senderLevel: 46,
+        giftKind: 'bait_pack',
+        note: 'Chào mừng con ra bến Hồ Thanh Bình! Cầm ít mồi tôm đi câu cá lớn nhé!',
+        dayKey: today,
+        createdAt: new Date(Date.now() - 1800_000).toISOString(),
+        affinityXp: 65,
+      },
+    ],
+    dms: {
+      ong_nam: [
+        {
+          id: 'dm_seed_1',
+          peerId: 'ong_nam',
+          fromId: 'ong_nam',
+          fromName: 'Ông Năm',
+          text: 'Chào cháu! Hôm nay mặt hồ êm ả, thử sang Đầm Sen hoặc Đảo San Hô thả cần xem sao nhé 🎣',
+          at: Date.now() - 900_000,
+          isMine: false,
+        },
+      ],
+    },
+    unreadDmByUser: { ong_nam: 1 },
   };
   writeLocalSocial(seeded);
   return seeded;
@@ -346,7 +731,7 @@ function readLocalSocial(): LocalSocialStore {
 
 function writeLocalSocial(store: LocalSocialStore) {
   try {
-    localStorage.setItem(LOCAL_SOCIAL_KEY, JSON.stringify(store));
+    localStorage.setItem(activeLocalSocialKey(), JSON.stringify(store));
   } catch {
     // bỏ qua lỗi localStorage
   }
@@ -1238,6 +1623,9 @@ function mapDbProfile(raw: Record<string, unknown>, meId: string | null): Public
     aquariumCount: Math.max(0, Number(raw.aquarium_count) || 0),
     comboBest: Math.max(0, Number(raw.combo_best) || 0),
     isLikedByMe: Boolean(raw.is_liked_by_me),
+    affinityXp: Math.max(0, Number(raw.affinity_xp) || 0),
+    isPinned: Boolean(raw.is_pinned),
+    giftSentToday: Boolean(raw.gift_sent_today),
     topBadges: computeTopBadges({
       weekPoints: base.weekPoints,
       level: base.level,
@@ -1330,7 +1718,7 @@ export async function fetchRichLeaderboard(
               summary.bobberId = selfProfile.bobberId;
               summary.cosmetics = selfProfile.cosmetics;
               summary.chibiId = selfProfile.chibiId;
-              if (selfProfile.activeTitle) summary.activeTitle = selfProfile.activeTitle;
+              summary.activeTitle = selfProfile.activeTitle;
               score = Math.max(score, scoreForBoard({ ...selfProfile, rareScore: Math.max(rawRare, selfProfile.rareScore) }, board));
             }
             return {
@@ -1500,6 +1888,8 @@ export async function searchAnglers(query: string, gInput?: GameState): Promise<
 export async function fetchFriendsState(_gInput?: GameState): Promise<FriendsState> {
   const meId = getActiveUser()?.id ?? null;
   const localStore = readLocalSocial();
+  const todayKey = getTodayDayKeyVn();
+  const sentTodaySet = new Set(localStore.giftsSentByDay[todayKey] ?? []);
   const wk = weekKey(Date.now());
   const blueprints = buildShowcaseBlueprints(wk);
   const bpMap = new Map(blueprints.map((b) => [b.userId, b]));
@@ -1513,7 +1903,9 @@ export async function fetchFriendsState(_gInput?: GameState): Promise<FriendsSta
   if (isOnlineReady() && db) {
     try {
       const { data, error } = await db.rpc('list_friends');
-      if (!error && data && typeof data === 'object') {
+      if (error) {
+        console.warn('[socialApi] list_friends RPC error:', error.message);
+      } else if (data && typeof data === 'object') {
         source = 'db';
         const obj = data as Record<string, unknown>;
         const parseList = (arr: unknown, target: FriendEntry[]) => {
@@ -1526,6 +1918,10 @@ export async function fetchFriendsState(_gInput?: GameState): Promise<FriendsSta
             target.push({
               ...summary,
               since: typeof raw.since === 'string' ? raw.since : undefined,
+              affinityXp: Math.max(0, Number(raw.affinity_xp) || 0),
+              isPinned: Boolean(raw.is_pinned),
+              giftSentToday: Boolean(raw.gift_sent_today),
+              unclaimedGiftId: typeof raw.unclaimed_gift_id === 'string' ? raw.unclaimed_gift_id : null,
             });
           }
         };
@@ -1538,36 +1934,53 @@ export async function fetchFriendsState(_gInput?: GameState): Promise<FriendsSta
     }
   }
 
-  // Gộp các bạn bè / lời mời từ kho lưu cục bộ (chế độ Offline hoặc Tuyển Thủ Showcase)
+  // Gộp bạn bè cục bộ CHỈ khi đang ở chế độ Offline (hoặc các Tuyển Thủ Showcase do chính người chơi chủ động kết bạn)
+  // Ở chế độ Online DB: tuyệt đối KHÔNG bao giờ nhồi bot ảo chi_ha vào incoming!
   const resolveLocalEntry = (
     id: string,
-    meta: { since: string; hint?: Partial<PublicAnglerSummary> },
+    meta: { since: string; hint?: Partial<PublicAnglerSummary>; affinityXp?: number; pinned?: boolean },
     status: FriendStatus,
   ): FriendEntry => {
     const bp = bpMap.get(id);
     const prof = bp ? blueprintToProfile(bp, localStore, meta.hint) : synthesizeFallbackProfile(id, meta.hint, localStore);
+    const giftMatch = localStore.localGifts.find((x) => x.senderId === id);
     return {
       ...prof,
       friendStatus: status,
       since: meta.since,
+      affinityXp: Math.max(0, Math.floor(Number(meta.affinityXp) || 0)),
+      isPinned: Boolean(meta.pinned),
+      giftSentToday: sentTodaySet.has(id),
+      unclaimedGiftId: giftMatch?.id ?? null,
     };
   };
 
   for (const [id, meta] of Object.entries(localStore.friends)) {
+    if (source === 'db' && isUuid(id)) continue;
     if (seen.has(id)) continue;
     seen.add(id);
     friends.push(resolveLocalEntry(id, meta, 'accepted'));
   }
-  for (const [id, meta] of Object.entries(localStore.incoming)) {
-    if (seen.has(id)) continue;
-    seen.add(id);
-    incoming.push(resolveLocalEntry(id, meta, 'pending_received'));
+  if (source !== 'db') {
+    for (const [id, meta] of Object.entries(localStore.incoming)) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      incoming.push(resolveLocalEntry(id, meta, 'pending_received'));
+    }
+    for (const [id, meta] of Object.entries(localStore.outgoing)) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      outgoing.push(resolveLocalEntry(id, meta, 'pending_sent'));
+    }
   }
-  for (const [id, meta] of Object.entries(localStore.outgoing)) {
-    if (seen.has(id)) continue;
-    seen.add(id);
-    outgoing.push(resolveLocalEntry(id, meta, 'pending_sent'));
-  }
+
+  friends.sort(
+    (a, b) =>
+      Number(b.isPinned) - Number(a.isPinned) ||
+      b.affinityXp - a.affinityXp ||
+      b.weekPoints - a.weekPoints ||
+      b.level - a.level,
+  );
 
   return { friends, incoming, outgoing, source };
 }
@@ -1582,7 +1995,10 @@ export async function sendFriendRequest(
     return { ok: false, status: 'self', message: 'Không thể tự kết bạn với chính mình!' };
   }
 
-  if (isUuid(targetId) && isOnlineReady() && db) {
+  if (isUuid(targetId) && ONLINE) {
+    if (!isOnlineReady() || !db) {
+      return { ok: false, status: 'none', message: 'Đang mất kết nối máy chủ — thử lại sau giây lát nhé!' };
+    }
     try {
       const { data, error } = await db.rpc('send_friend_request', { p_target_id: targetId });
       if (error) {
@@ -1590,6 +2006,8 @@ export async function sendFriendRequest(
       }
       const status = normalizeFriendStatus((data as Record<string, unknown> | null)?.status ?? 'pending_sent');
       const label = summaryHint?.name || 'cần thủ';
+      sendFriendSignal(targetId, status === 'accepted' ? 'accepted' : 'request');
+      void useSocialStore.getState().refreshAll({ silent: true });
       return {
         ok: true,
         status,
@@ -1608,8 +2026,14 @@ export async function sendFriendRequest(
   const nowIso = new Date().toISOString();
   delete store.incoming[targetId];
   delete store.outgoing[targetId];
-  store.friends[targetId] = { since: nowIso, hint: summaryHint };
+  store.friends[targetId] = {
+    since: nowIso,
+    hint: summaryHint,
+    affinityXp: store.friends[targetId]?.affinityXp ?? 10,
+    pinned: store.friends[targetId]?.pinned ?? false,
+  };
   writeLocalSocial(store);
+  void useSocialStore.getState().refreshAll({ silent: true });
   const label = summaryHint?.name || 'cần thủ';
   return { ok: true, status: 'accepted', message: `💚 Đã kết bạn với ${label}!` };
 }
@@ -1618,13 +2042,19 @@ export async function sendFriendRequest(
 export async function acceptFriendRequest(
   requesterId: string,
 ): Promise<{ ok: boolean; status: FriendStatus; message: string }> {
-  if (isUuid(requesterId) && isOnlineReady() && db) {
+  if (isUuid(requesterId) && ONLINE) {
+    if (!isOnlineReady() || !db) {
+      return { ok: false, status: 'none', message: 'Đang mất kết nối máy chủ — thử lại sau giây lát nhé!' };
+    }
     try {
       const { data, error } = await db.rpc('accept_friend_request', { p_requester_id: requesterId });
       if (error) {
+        void useSocialStore.getState().refreshAll({ silent: true });
         return { ok: false, status: 'none', message: error.message || 'Không thể chấp nhận lời mời' };
       }
       const status = normalizeFriendStatus((data as Record<string, unknown> | null)?.status ?? 'accepted');
+      sendFriendSignal(requesterId, 'accepted');
+      void useSocialStore.getState().refreshAll({ silent: true });
       return { ok: true, status, message: '💚 Đã đồng ý kết bạn!' };
     } catch (e) {
       return { ok: false, status: 'none', message: e instanceof Error ? e.message : 'Lỗi kết nối máy chủ' };
@@ -1635,32 +2065,43 @@ export async function acceptFriendRequest(
   const prev = store.incoming[requesterId];
   delete store.incoming[requesterId];
   delete store.outgoing[requesterId];
-  store.friends[requesterId] = { since: new Date().toISOString(), hint: prev?.hint };
+  store.friends[requesterId] = {
+    since: new Date().toISOString(),
+    hint: prev?.hint,
+    affinityXp: 15,
+    pinned: false,
+  };
   writeLocalSocial(store);
+  void useSocialStore.getState().refreshAll({ silent: true });
   return { ok: true, status: 'accepted', message: '💚 Đã đồng ý kết bạn!' };
 }
 
-/** Hủy kết bạn / Từ chối lời mời / Rút lời mời đã gửi */
+/** Hủy kết bạn / Từ chối lời mời / Rút lời mời đã gửi (dọn sạch cả DB lẫn localStorage) */
 export async function removeFriend(
   otherId: string,
 ): Promise<{ ok: boolean; status: FriendStatus; message: string }> {
-  if (isUuid(otherId) && isOnlineReady() && db) {
+  if (isUuid(otherId) && ONLINE) {
+    if (!isOnlineReady() || !db) {
+      return { ok: false, status: 'none', message: 'Đang mất kết nối máy chủ — thử lại sau giây lát nhé!' };
+    }
     try {
       const { error } = await db.rpc('remove_friend', { p_other_id: otherId });
       if (error) {
         return { ok: false, status: 'none', message: error.message || 'Không thể cập nhật quan hệ bạn bè' };
       }
-      return { ok: true, status: 'none', message: 'Đã cập nhật danh sách bạn bè' };
+      sendFriendSignal(otherId, 'removed');
     } catch (e) {
       return { ok: false, status: 'none', message: e instanceof Error ? e.message : 'Lỗi kết nối máy chủ' };
     }
   }
 
+  // Luôn dọn luôn bản lưu cục bộ để tránh "bạn bè bóng ma" hồi sinh!
   const store = readLocalSocial();
   delete store.friends[otherId];
   delete store.incoming[otherId];
   delete store.outgoing[otherId];
   writeLocalSocial(store);
+  void useSocialStore.getState().refreshAll({ silent: true });
   return { ok: true, status: 'none', message: 'Đã cập nhật danh sách bạn bè' };
 }
 
@@ -1673,29 +2114,678 @@ export async function toggleAnglerLike(
     return { ok: false, liked: false, likesCount: 0 };
   }
 
-  if (isUuid(targetId) && isOnlineReady() && db) {
+  if (isUuid(targetId) && ONLINE) {
+    if (!isOnlineReady() || !db) {
+      return { ok: false, liked: false, likesCount: 0 };
+    }
     try {
       const { data, error } = await db.rpc('toggle_angler_like', { p_target_id: targetId });
-      if (!error && data && typeof data === 'object') {
-        const obj = data as Record<string, unknown>;
-        return {
-          ok: true,
-          liked: Boolean(obj.liked),
-          likesCount: Math.max(0, Number(obj.likes_count) || 0),
-        };
+      if (error || !data || typeof data !== 'object') {
+        console.warn('[socialApi] toggleAnglerLike RPC error:', error?.message);
+        return { ok: false, liked: false, likesCount: 0 };
       }
+      const obj = data as Record<string, unknown>;
+      void useSocialStore.getState().refreshAll({ silent: true });
+      return {
+        ok: true,
+        liked: Boolean(obj.liked),
+        likesCount: Math.max(0, Number(obj.likes_count) || 0),
+      };
     } catch (e) {
       console.warn('[socialApi] toggleAnglerLike error:', e);
+      return { ok: false, liked: false, likesCount: 0 };
     }
   }
 
   const store = readLocalSocial();
   const nextLiked = !store.likes[targetId];
-  if (nextLiked) store.likes[targetId] = true;
-  else delete store.likes[targetId];
+  if (nextLiked) {
+    store.likes[targetId] = true;
+    if (store.friends[targetId]) {
+      store.friends[targetId].affinityXp = (store.friends[targetId].affinityXp ?? 0) + 5;
+    }
+  } else {
+    delete store.likes[targetId];
+  }
   writeLocalSocial(store);
 
   const bp = buildShowcaseBlueprints(weekKey(Date.now())).find((b) => b.userId === targetId);
   const baseLikes = bp ? bp.baseLikes : 8 + (hashStr(`fallback:${targetId}:`) % 35);
+  void useSocialStore.getState().refreshAll({ silent: true });
   return { ok: true, liked: nextLiked, likesCount: baseLikes + (nextLiked ? 1 : 0) };
 }
+
+// ============================================================================
+// ⭐ GHIM BẠN THÂN, ĐỘ THÂN MẬT, QUÀ TẶNG HẰNG NGÀY, GỢI Ý & NHẮN RIÊNG 1-1
+// ============================================================================
+
+/** ⭐ Ghim hoặc bỏ ghim 1 người bạn thân lên đầu danh sách */
+export async function togglePinFriend(
+  friendId: string,
+): Promise<{ ok: boolean; pinned: boolean; message: string }> {
+  if (isUuid(friendId) && isOnlineReady() && db) {
+    try {
+      const { data, error } = await db.rpc('toggle_pin_friend', { p_friend_id: friendId });
+      if (error) {
+        return { ok: false, pinned: false, message: error.message || 'Không thể ghim bạn thân' };
+      }
+      const pinned = Boolean((data as Record<string, unknown> | null)?.pinned);
+      void useSocialStore.getState().refreshAll({ silent: true });
+      return { ok: true, pinned, message: pinned ? '⭐ Đã ghim lên đầu Bạn Thân!' : 'Đã bỏ ghim bạn bè' };
+    } catch (e) {
+      return { ok: false, pinned: false, message: e instanceof Error ? e.message : 'Lỗi kết nối' };
+    }
+  }
+
+  const store = readLocalSocial();
+  const entry = store.friends[friendId];
+  if (!entry) return { ok: false, pinned: false, message: 'Chưa kết bạn với cần thủ này!' };
+  entry.pinned = !entry.pinned;
+  writeLocalSocial(store);
+  void useSocialStore.getState().refreshAll({ silent: true });
+  return { ok: true, pinned: entry.pinned, message: entry.pinned ? '⭐ Đã ghim lên đầu Bạn Thân!' : 'Đã bỏ ghim bạn bè' };
+}
+
+/** 💖 Cộng điểm Độ Thân Mật khi đi câu chung, tổ đội hoặc thách đấu cùng nhau */
+export async function addFriendAffinity(friendId: string, points = 5): Promise<void> {
+  if (!friendId) return;
+  const pts = Math.max(1, Math.min(25, Math.floor(points)));
+  if (isUuid(friendId) && isOnlineReady() && db) {
+    try {
+      await db.rpc('add_friend_affinity', { p_friend_id: friendId, p_points: pts });
+      void useSocialStore.getState().refreshAll({ silent: true });
+      return;
+    } catch {
+      // bỏ qua âm thầm
+    }
+  }
+  const store = readLocalSocial();
+  if (store.friends[friendId]) {
+    store.friends[friendId].affinityXp = (store.friends[friendId].affinityXp ?? 0) + pts;
+    writeLocalSocial(store);
+    void useSocialStore.getState().refreshAll({ silent: true });
+  }
+}
+
+/** 🎁 Tải Hộp Quà Bạn Bè chờ nhận & danh sách đã gửi hôm nay */
+export async function fetchFriendGifts(): Promise<FriendGiftsState> {
+  const todayKey = getTodayDayKeyVn();
+  const localStore = readLocalSocial();
+  const localSent = localStore.giftsSentByDay[todayKey] ?? [];
+
+  if (isOnlineReady() && db) {
+    try {
+      const { data, error } = await db.rpc('list_friend_gifts');
+      if (!error && data && typeof data === 'object') {
+        const obj = data as Record<string, unknown>;
+        const rawIncoming = Array.isArray(obj.incoming) ? obj.incoming : [];
+        const incoming: IncomingFriendGift[] = rawIncoming
+          .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+          .map((r) => {
+            const gender: 'm' | 'f' = r.sender_gender === 'f' ? 'f' : 'm';
+            const kindRaw = String(r.gift_kind || 'bait_pack');
+            const giftKind: FriendGiftKind =
+              kindRaw === 'lucky_gold' || kindRaw === 'shell_pearl' ? kindRaw : 'bait_pack';
+            return {
+              id: String(r.id ?? ''),
+              senderId: String(r.sender_id ?? ''),
+              senderName: String(r.sender_name || 'Bạn Bè'),
+              senderGender: gender,
+              senderChibiId: normalizeChibiId(r.sender_chibi_id, gender),
+              senderCosmetics: normalizeCosmetics(r.sender_cosmetics, gender),
+              senderLevel: Math.max(1, Number(r.sender_level) || 1),
+              giftKind,
+              note: typeof r.note === 'string' ? r.note : '',
+              dayKey: typeof r.day_key === 'string' ? r.day_key : todayKey,
+              createdAt: typeof r.created_at === 'string' ? r.created_at : new Date().toISOString(),
+              affinityXp: Math.max(0, Number(r.affinity_xp) || 0),
+            };
+          })
+          .filter((x) => Boolean(x.id));
+
+        const sentDb = Array.isArray(obj.sent_today_ids)
+          ? obj.sent_today_ids.filter((x): x is string => typeof x === 'string')
+          : [];
+        return {
+          incoming,
+          sentTodayIds: Array.from(new Set([...sentDb, ...localSent])),
+          dailySent: Math.max(Number(obj.daily_sent) || 0, sentDb.length),
+          dayKey: typeof obj.day_key === 'string' ? obj.day_key : todayKey,
+          source: 'db',
+        };
+      }
+    } catch (e) {
+      console.warn('[socialApi] fetchFriendGifts error:', e);
+    }
+  }
+
+  return {
+    incoming: localStore.localGifts,
+    sentTodayIds: localSent,
+    dailySent: localSent.length,
+    dayKey: todayKey,
+    source: 'local',
+  };
+}
+
+/** 🎁 Gửi Quà Miễn Phí Hằng Ngày cho bạn bè (+15 Độ Thân Mật) */
+export async function sendFriendGift(
+  targetId: string,
+  kind: FriendGiftKind = 'bait_pack',
+  note = '',
+  targetName?: string,
+): Promise<{ ok: boolean; message: string; affinityXp?: number }> {
+  const def = FRIEND_GIFT_BY_KIND[kind] ?? FRIEND_GIFT_DEFS[0];
+  const label = targetName || 'bạn bè';
+
+  if (isUuid(targetId) && ONLINE) {
+    if (!isOnlineReady() || !db) {
+      return { ok: false, message: 'Đang mất kết nối máy chủ — thử lại sau nhé!' };
+    }
+    try {
+      const { data, error } = await db.rpc('send_friend_gift', {
+        p_target_id: targetId,
+        p_gift_kind: def.kind,
+        p_note: note.trim().slice(0, 80),
+      });
+      if (error) {
+        return { ok: false, message: error.message || 'Không gửi được quà hôm nay' };
+      }
+      const aff = Math.max(0, Number((data as Record<string, unknown> | null)?.affinity_xp) || 0);
+      sendFriendSignal(targetId, 'gift', { giftKind: def.kind, note });
+      void useSocialStore.getState().refreshAll({ silent: true });
+      return {
+        ok: true,
+        affinityXp: aff,
+        message: `🎁 Đã gửi ${def.emoji} ${def.name} cho ${label} (+15 💖 Thân Mật)!`,
+      };
+    } catch (e) {
+      return { ok: false, message: e instanceof Error ? e.message : 'Lỗi kết nối máy chủ' };
+    }
+  }
+
+  // Offline / Showcase friend gift
+  const store = readLocalSocial();
+  const today = getTodayDayKeyVn();
+  const sentToday = store.giftsSentByDay[today] ?? [];
+  if (sentToday.includes(targetId)) {
+    return { ok: false, message: `Hôm nay bạn đã gửi quà cho ${label} rồi!` };
+  }
+  if (sentToday.length >= 20) {
+    return { ok: false, message: 'Bạn đã gửi tối đa 20 phần quà hôm nay!' };
+  }
+  store.giftsSentByDay[today] = [...sentToday, targetId];
+  const fMeta = store.friends[targetId];
+  if (fMeta) {
+    fMeta.affinityXp = (fMeta.affinityXp ?? 0) + 15;
+  }
+  // Bạn Showcase thân thiện gửi đáp lễ lại 1 hộp quà nếu hôm nay chưa có quà từ họ!
+  const alreadyBack = store.localGifts.some((g) => g.senderId === targetId && g.dayKey === today);
+  if (!alreadyBack && !isUuid(targetId)) {
+    const bp = buildShowcaseBlueprints(weekKey(Date.now())).find((b) => b.userId === targetId);
+    const backKinds: FriendGiftKind[] = ['bait_pack', 'lucky_gold', 'shell_pearl'];
+    const backKind = backKinds[hashStr(`${targetId}:${today}`) % backKinds.length];
+    store.localGifts = [
+      {
+        id: `local_gift_${targetId}_${today}`,
+        senderId: targetId,
+        senderName: bp?.name ?? label,
+        senderGender: bp?.gender ?? 'm',
+        senderChibiId: bp?.chibiId ?? 'm_angler',
+        senderCosmetics: normalizeCosmetics(bp?.cosmetics ?? {}, bp?.gender ?? 'm'),
+        senderLevel: bp?.level ?? 32,
+        giftKind: backKind,
+        note: `Cảm ơn ${useGame.getState().game.profile?.name || 'bạn'} nhiều nha! Tặng lại chút quà đi câu 🎣`,
+        dayKey: today,
+        createdAt: new Date().toISOString(),
+        affinityXp: fMeta?.affinityXp ?? 15,
+      },
+      ...store.localGifts,
+    ].slice(0, 30);
+  }
+  writeLocalSocial(store);
+  void useSocialStore.getState().refreshAll({ silent: true });
+  return {
+    ok: true,
+    affinityXp: fMeta?.affinityXp ?? 15,
+    message: `🎁 Đã gửi ${def.emoji} ${def.name} cho ${label} (+15 💖 Thân Mật)!`,
+  };
+}
+
+/** 🎁 Mở & Nhận 1 phần quà từ bạn bè (cộng Vàng/Sò/Mồi/XP thật vào tài khoản!) */
+export async function claimFriendGift(gift: IncomingFriendGift): Promise<{ ok: boolean; message: string }> {
+  const tier = getAffinityInfo(gift.affinityXp).level;
+  const def = FRIEND_GIFT_BY_KIND[gift.giftKind] ?? FRIEND_GIFT_DEFS[0];
+  const { reward, xp } = def.buildReward(tier);
+
+  if (isUuid(gift.id) && ONLINE) {
+    if (!isOnlineReady() || !db) {
+      return { ok: false, message: 'Đang mất kết nối máy chủ — thử lại sau nhé!' };
+    }
+    try {
+      const { error } = await db.rpc('claim_friend_gift', { p_gift_id: gift.id });
+      if (error) {
+        return { ok: false, message: error.message || 'Không thể nhận phần quà này' };
+      }
+    } catch (e) {
+      return { ok: false, message: e instanceof Error ? e.message : 'Lỗi kết nối máy chủ' };
+    }
+  } else {
+    const store = readLocalSocial();
+    const idx = store.localGifts.findIndex((x) => x.id === gift.id);
+    if (idx < 0) return { ok: false, message: 'Phần quà này đã được nhận rồi!' };
+    store.localGifts.splice(idx, 1);
+    if (store.friends[gift.senderId]) {
+      store.friends[gift.senderId].affinityXp = (store.friends[gift.senderId].affinityXp ?? 0) + 10;
+    }
+    writeLocalSocial(store);
+  }
+
+  useGame.getState().apply((draft) => {
+    giveReward(draft, reward);
+    gainXp(draft, xp);
+  });
+  useGame.getState().saveNow();
+  pushAllDebounced(400);
+  void useSocialStore.getState().refreshAll({ silent: true });
+  return {
+    ok: true,
+    message: `🎁 Quà từ ${gift.senderName}: ${rewardText(reward)} · +${xp} XP (+10 💖)!`,
+  };
+}
+
+/** 🎁 Nhận Nhanh Tất Cả quà đang chờ trong hộp quà */
+export async function claimAllFriendGifts(): Promise<{ ok: boolean; claimed: number; message: string }> {
+  const list = [...useSocialStore.getState().incomingGifts];
+  if (list.length === 0) return { ok: false, claimed: 0, message: 'Hộp quà hiện đang trống!' };
+  let claimed = 0;
+  for (const g of list) {
+    const res = await claimFriendGift(g);
+    if (res.ok) claimed++;
+  }
+  return {
+    ok: claimed > 0,
+    claimed,
+    message: claimed > 0 ? `🎁 Đã mở thành công ${claimed} hộp quà bạn bè!` : 'Không có quà nào nhận được',
+  };
+}
+
+/** ✨ Tặng Nhanh Tất Cả bạn bè chưa nhận quà hôm nay (1 chạm!) */
+export async function sendAllFriendGifts(
+  kind: FriendGiftKind = 'bait_pack',
+): Promise<{ ok: boolean; sent: number; message: string }> {
+  const st = useSocialStore.getState();
+  const sentSet = new Set(st.sentTodayIds);
+  const eligible = st.friends.filter((f) => !f.giftSentToday && !sentSet.has(f.userId)).slice(0, Math.max(0, 20 - st.dailySent));
+  if (eligible.length === 0) {
+    return { ok: false, sent: 0, message: 'Bạn đã tặng quà cho tất cả bạn bè hôm nay rồi!' };
+  }
+  let sent = 0;
+  for (const f of eligible) {
+    const res = await sendFriendGift(f.userId, kind, 'Chúc bạn câu toàn cá Thần Thoại! 🎣', f.name);
+    if (res.ok) sent++;
+  }
+  return {
+    ok: sent > 0,
+    sent,
+    message: sent > 0 ? `🎁 Đã gửi quà cho ${sent} người bạn (+${sent * 15} 💖 Thân Mật)!` : 'Không gửi được quà nào',
+  };
+}
+
+/** ✨ Gợi ý kết bạn thông minh: ưu tiên người đang Online + cần thủ thật năng động + Showcase */
+export async function fetchSuggestedAnglers(gInput?: GameState): Promise<PublicAnglerSummary[]> {
+  const g = gInput ?? useGame.getState().game;
+  const meId = getActiveUser()?.id ?? null;
+  const localStore = readLocalSocial();
+  const selfNameNorm = stripVietnamese(g.profile?.name || '');
+  const st = useSocialStore.getState();
+  const excludedIds = new Set<string>([
+    ...st.friends.map((x) => x.userId),
+    ...st.incoming.map((x) => x.userId),
+    ...st.outgoing.map((x) => x.userId),
+  ]);
+  if (meId) excludedIds.add(meId);
+
+  const out: PublicAnglerSummary[] = [];
+  const seen = new Set<string>(excludedIds);
+
+  // 1. Ưu tiên cần thủ đang online ngay trong thế giới!
+  const { peers, worldPlayers } = useOnline.getState();
+  for (const p of peers) {
+    if (seen.has(p.userId)) continue;
+    seen.add(p.userId);
+    out.push({
+      userId: p.userId,
+      name: p.name,
+      gender: p.appearance.gender,
+      chibiId: normalizeChibiId(p.appearance.chibiId, p.appearance.gender),
+      cosmetics: normalizeCosmetics(p.appearance.cosmetics, p.appearance.gender),
+      rodId: p.appearance.rodId && ROD_BY_ID[p.appearance.rodId] ? p.appearance.rodId : 'rod_bamboo',
+      rodEnchant: normalizeEnchant(p.meta?.rodEnchant),
+      reelId: p.meta?.reelId || 'reel_wood',
+      bobberId: p.meta?.bobberId || 'bobber_classic',
+      level: p.level,
+      activeTitle: p.titleId ?? null,
+      fishCount: p.meta?.totalFish ?? 0,
+      speciesCount: p.meta?.speciesCount ?? 0,
+      biggestCm: p.meta?.biggestCm ?? 0,
+      biggestFishId: p.meta?.biggestId ?? null,
+      weekPoints: 0,
+      likesCount: 0,
+      friendStatus: 'none',
+      isBot: false,
+      isSelf: false,
+    });
+  }
+  for (const wp of worldPlayers) {
+    if (seen.has(wp.userId)) continue;
+    seen.add(wp.userId);
+    const gender: 'm' | 'f' = wp.chibiId?.startsWith('f_') ? 'f' : 'm';
+    out.push({
+      userId: wp.userId,
+      name: wp.name,
+      gender,
+      chibiId: normalizeChibiId(wp.chibiId, gender),
+      cosmetics: emptyCosmetics(),
+      rodId: wp.rodId && ROD_BY_ID[wp.rodId] ? wp.rodId : 'rod_bamboo',
+      rodEnchant: null,
+      reelId: 'reel_wood',
+      bobberId: 'bobber_classic',
+      level: wp.level,
+      activeTitle: wp.titleId ?? null,
+      fishCount: 0,
+      speciesCount: 0,
+      biggestCm: 0,
+      biggestFishId: null,
+      weekPoints: 0,
+      likesCount: 0,
+      friendStatus: 'none',
+      isBot: false,
+      isSelf: false,
+    });
+  }
+
+  // 2. Lấy thêm cần thủ thật hoạt động gần đây từ DB
+  if (isOnlineReady() && db) {
+    try {
+      const { data, error } = await db.rpc('list_suggested_anglers', { p_limit: 12 });
+      if (!error && Array.isArray(data)) {
+        for (const raw of data) {
+          if (!raw || typeof raw !== 'object') continue;
+          const mapped = mapDbSummary(raw as Record<string, unknown>, meId);
+          if (seen.has(mapped.userId) || mapped.isSelf) continue;
+          seen.add(mapped.userId);
+          out.push(mapped);
+        }
+      }
+    } catch (e) {
+      console.warn('[socialApi] list_suggested_anglers error:', e);
+    }
+  }
+
+  // 3. Nếu đang Offline (hoặc server ít người) thì thêm Tuyển Thủ Showcase để luôn vui
+  if (out.length < 6) {
+    const blueprints = buildShowcaseBlueprints(weekKey(Date.now()));
+    for (const bp of blueprints) {
+      if (seen.has(bp.userId)) continue;
+      if (selfNameNorm && stripVietnamese(bp.name) === selfNameNorm) continue;
+      if (localFriendStatusOf(localStore, bp.userId) !== 'none') continue;
+      seen.add(bp.userId);
+      out.push(blueprintToProfile(bp, localStore));
+      if (out.length >= 10) break;
+    }
+  }
+
+  return out.slice(0, 12);
+}
+
+// ============================================================================
+// 💬 TIN NHẮN RIÊNG 1-1 (PRIVATE WHISPER DM — CROSS-WORLD REALTIME + OFFLINE)
+// ============================================================================
+
+const NPC_DM_REPLIES = [
+  'Haha nghe tuyệt quá! Lúc nào rảnh qua Đầm Sen câu cá Thần Thoại chung nha 🎣✨',
+  'Mình mới đổi cần xịn xong, hôm nay nhất định phá kỷ lục 400cm! 🏆',
+  'Cảm ơn bạn nhiều nhé! Nhớ nhận quà hằng ngày trong hộp quà bạn bè nha 🎁',
+  'Trời đang đẹp quá, rủ nhau lập Tổ Đội +15% cá hiếm liền thôi! 🤝',
+  'Đỉnh thật sự! Gặp nhau ở Bến Đảo San Hô nhé 🏝️🌊',
+];
+
+let dmSeq = 0;
+
+export function sendDirectMessage(
+  targetId: string,
+  targetName: string,
+  rawText: string,
+): { ok: boolean; msg?: DirectMessage; error?: string } {
+  const clean = rawText.replace(/\s+/g, ' ').trim().slice(0, 140);
+  if (!clean) return { ok: false, error: 'Hãy nhập nội dung tin nhắn!' };
+  const g = useGame.getState().game;
+  const meId = getActiveUser()?.id ?? 'self';
+  const myName = g.profile?.name || 'Bạn';
+  const now = Date.now();
+
+  const msg: DirectMessage = {
+    id: `dm_${now}_${++dmSeq}`,
+    peerId: targetId,
+    fromId: meId,
+    fromName: myName,
+    text: clean,
+    at: now,
+    isMine: true,
+  };
+
+  // Lưu lịch sử DM cục bộ theo tài khoản
+  const store = readLocalSocial();
+  const prev = store.dms[targetId] ?? [];
+  store.dms[targetId] = [...prev.slice(-39), msg];
+  writeLocalSocial(store);
+
+  // Phát Realtime xuyên toàn 6 thế giới nếu là tài khoản thật online
+  if (isUuid(targetId) && isOnlineReady()) {
+    sendFriendWhisper(targetId, targetName, clean);
+  } else if (!isUuid(targetId)) {
+    // Bạn Showcase hồi âm tự nhiên sau 1.1s để trải nghiệm chat cực sinh động!
+    window.setTimeout(() => {
+      const replyText = NPC_DM_REPLIES[hashStr(`${targetId}:${clean}:${now}`) % NPC_DM_REPLIES.length];
+      const reply: DirectMessage = {
+        id: `dm_bot_${Date.now()}_${++dmSeq}`,
+        peerId: targetId,
+        fromId: targetId,
+        fromName: targetName,
+        text: replyText,
+        at: Date.now(),
+        isMine: false,
+      };
+      useSocialStore.getState().receiveDirectMessage(reply, false);
+    }, 1100);
+  }
+
+  useSocialStore.setState((s) => ({
+    dms: { ...s.dms, [targetId]: [...(s.dms[targetId] ?? []).slice(-39), msg] },
+  }));
+
+  return { ok: true, msg };
+}
+
+// ============================================================================
+// ⚡ CENTRALIZED REACTIVE SOCIAL STORE (ĐỒNG BỘ TỨC THÌ TOÀN GAME)
+// ============================================================================
+
+export interface SocialStoreState {
+  friends: FriendEntry[];
+  incoming: FriendEntry[];
+  outgoing: FriendEntry[];
+  source: 'db' | 'local';
+  loading: boolean;
+  loadedAt: number;
+  incomingGifts: IncomingFriendGift[];
+  sentTodayIds: string[];
+  dailySent: number;
+  suggestions: PublicAnglerSummary[];
+  dms: Record<string, DirectMessage[]>;
+  unreadDmByUser: Record<string, number>;
+  activeDmUserId: string | null;
+  rev: number;
+  refreshAll: (opts?: { silent?: boolean; withSuggestions?: boolean }) => Promise<void>;
+  refreshSuggestions: () => Promise<void>;
+  setActiveDmUser: (userId: string | null) => void;
+  markDmRead: (userId: string) => void;
+  receiveDirectMessage: (msg: DirectMessage, countUnread?: boolean) => void;
+  bumpRev: () => void;
+  reset: () => void;
+}
+
+function hydrateLocalDms(): { dms: Record<string, DirectMessage[]>; unreadDmByUser: Record<string, number> } {
+  const s = readLocalSocial();
+  return { dms: s.dms ?? {}, unreadDmByUser: s.unreadDmByUser ?? {} };
+}
+
+export const useSocialStore = create<SocialStoreState>()((set, get) => ({
+  friends: [],
+  incoming: [],
+  outgoing: [],
+  source: 'local',
+  loading: false,
+  loadedAt: 0,
+  incomingGifts: [],
+  sentTodayIds: [],
+  dailySent: 0,
+  suggestions: [],
+  dms: {},
+  unreadDmByUser: {},
+  activeDmUserId: null,
+  rev: 0,
+
+  refreshAll: async (opts) => {
+    if (!opts?.silent) set({ loading: true });
+    try {
+      const [fr, gifts] = await Promise.all([fetchFriendsState(), fetchFriendGifts()]);
+      const dmSnap = hydrateLocalDms();
+      const sentSet = new Set(gifts.sentTodayIds);
+      const enrichedFriends = fr.friends.map((f) => ({
+        ...f,
+        giftSentToday: f.giftSentToday || sentSet.has(f.userId),
+      }));
+      set((s) => ({
+        friends: enrichedFriends,
+        incoming: fr.incoming,
+        outgoing: fr.outgoing,
+        source: fr.source,
+        incomingGifts: gifts.incoming,
+        sentTodayIds: gifts.sentTodayIds,
+        dailySent: gifts.dailySent,
+        dms: dmSnap.dms,
+        unreadDmByUser: dmSnap.unreadDmByUser,
+        loadedAt: Date.now(),
+        rev: s.rev + 1,
+      }));
+      if (opts?.withSuggestions) {
+        const sug = await fetchSuggestedAnglers();
+        set({ suggestions: sug });
+      }
+    } finally {
+      if (!opts?.silent) set({ loading: false });
+    }
+  },
+
+  refreshSuggestions: async () => {
+    const sug = await fetchSuggestedAnglers();
+    set({ suggestions: sug });
+  },
+
+  setActiveDmUser: (userId) => {
+    set({ activeDmUserId: userId });
+    if (userId) get().markDmRead(userId);
+  },
+
+  markDmRead: (userId) => {
+    const cur = get().unreadDmByUser;
+    if (!cur[userId]) return;
+    const next = { ...cur };
+    delete next[userId];
+    const store = readLocalSocial();
+    store.unreadDmByUser = next;
+    writeLocalSocial(store);
+    set({ unreadDmByUser: next });
+  },
+
+  receiveDirectMessage: (msg, countUnread = true) => {
+    const active = get().activeDmUserId;
+    const shouldCount = countUnread && active !== msg.peerId;
+    const store = readLocalSocial();
+    const prev = store.dms[msg.peerId] ?? [];
+    store.dms[msg.peerId] = [...prev.slice(-39), msg];
+    if (shouldCount) {
+      store.unreadDmByUser[msg.peerId] = Math.min(99, (store.unreadDmByUser[msg.peerId] ?? 0) + 1);
+    }
+    writeLocalSocial(store);
+    set((s) => ({
+      dms: { ...s.dms, [msg.peerId]: [...(s.dms[msg.peerId] ?? []).slice(-39), msg] },
+      unreadDmByUser: shouldCount
+        ? { ...s.unreadDmByUser, [msg.peerId]: Math.min(99, (s.unreadDmByUser[msg.peerId] ?? 0) + 1) }
+        : s.unreadDmByUser,
+    }));
+  },
+
+  bumpRev: () => set((s) => ({ rev: s.rev + 1 })),
+
+  reset: () =>
+    set({
+      friends: [],
+      incoming: [],
+      outgoing: [],
+      source: 'local',
+      loading: false,
+      loadedAt: 0,
+      incomingGifts: [],
+      sentTodayIds: [],
+      dailySent: 0,
+      suggestions: [],
+      dms: {},
+      unreadDmByUser: {},
+      activeDmUserId: null,
+      rev: 0,
+    }),
+}));
+
+/** Đếm tổng thông báo Bạn Bè chưa xử lý (Lời mời đến + Quà chưa mở + Tin nhắn riêng chưa đọc) */
+export function selectSocialAlertCount(s: SocialStoreState): number {
+  const unreadDm = Object.values(s.unreadDmByUser).reduce((acc, n) => acc + (n || 0), 0);
+  return s.incoming.length + s.incomingGifts.length + unreadDm;
+}
+
+// Lắng nghe tín hiệu Realtime xuyên bản đồ + đăng nhập/đăng xuất để đồng bộ tức thì toàn UI!
+bus.on('social_signal', (ev) => {
+  if (ev.kind === 'auth_out') {
+    useSocialStore.getState().reset();
+    return;
+  }
+  if (ev.kind === 'auth_in') {
+    void useSocialStore.getState().refreshAll({ silent: true });
+    return;
+  }
+  if (ev.kind === 'whisper' && ev.fromId && ev.text) {
+    useSocialStore.getState().receiveDirectMessage(
+      {
+        id: `dm_in_${ev.at}_${++dmSeq}`,
+        peerId: ev.fromId,
+        fromId: ev.fromId,
+        fromName: ev.fromName || 'Bạn Bè',
+        text: ev.text,
+        at: ev.at,
+        isMine: false,
+      },
+      true,
+    );
+    return;
+  }
+  if (
+    ev.kind === 'friend_request' ||
+    ev.kind === 'friend_accepted' ||
+    ev.kind === 'friend_gift' ||
+    ev.kind === 'friend_removed'
+  ) {
+    void useSocialStore.getState().refreshAll({ silent: true });
+  }
+});

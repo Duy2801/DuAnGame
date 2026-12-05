@@ -110,8 +110,9 @@ try {
     from pg_proc p where p.pronamespace = 'public'::regnamespace
       and p.proname in ('get_chest', 'sync_wallet', 'buy_item', 'open_box', 'equip', 'discard_item', 'sell_item',
                         'fish_start', 'fish_finish', 'fishing_top', 'redeem_giftcode',
-                        'get_leaderboard_rich', 'get_public_angler_profile', 'search_anglers',
-                        'send_friend_request', 'accept_friend_request', 'remove_friend', 'list_friends', 'toggle_angler_like')
+                        'get_leaderboard_rich', 'get_public_angler_profile', 'search_anglers', 'list_suggested_anglers',
+                        'send_friend_request', 'accept_friend_request', 'remove_friend', 'list_friends', 'toggle_angler_like',
+                        'toggle_pin_friend', 'add_friend_affinity', 'send_friend_gift', 'list_friend_gifts', 'claim_friend_gift')
     order by 1`);
   console.log('== RPC câu cá');
   console.table(rpcs.rows);

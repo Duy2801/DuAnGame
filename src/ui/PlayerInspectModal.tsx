@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import { FishVisual } from '../art/fishArt';
 import { BobberVisual, ReelVisual, RodEnchantBadge, RodVisual } from '../art/fishingVisuals';
 import { isNight, isRaining } from '../game/clock';
-import { FISH_MUTATIONS } from '../game/config/events';
-import { FISHING_ZONES } from '../game/config/fishingZones';
+import { FISH_MUTATIONS, formatLongCountdown, getTimedMapStatus, isTimedMap } from '../game/config/events';
+import { detectFishingZone } from '../game/config/fishingZones';
 import { FISH_BY_ID, fishKg } from '../game/config/life';
 import { buildDuelOpponentFromProfile } from '../game/logic/phase7Events';
 import {
@@ -16,13 +17,16 @@ import {
 import { BOBBER_BY_ID, REEL_BY_ID } from '../game/config/tackle';
 import { TIER_COLOR, TITLE_BY_ID } from '../game/config/titles';
 import { fmt } from '../game/utils';
-import { inviteToParty, sendPvpDuelInvite, useOnlineStore } from '../services/online';
+import { inviteToParty, sendFishingInvite, sendPvpDuelInvite, useOnlineStore } from '../services/online';
 import {
   acceptFriendRequest,
   anglerToAvatarLook,
   buildSelfAnglerProfile,
   fetchAnglerProfile,
+  getAffinityInfo,
   removeFriend,
+  resolveFriendPresence,
+  sendFriendGift,
   sendFriendRequest,
   toggleAnglerLike,
   type CosmeticSlotKey,
@@ -31,6 +35,7 @@ import {
 } from '../services/socialApi';
 import { useGame } from '../store';
 import { bus, worldInfo } from '../world/bus';
+import { MAPS, isMapOpen, type TownMapId } from '../world/map';
 import { sfx } from '../world/sfx';
 import { HeroDoll, type DollView } from './HeroDoll';
 import { CosmeticThumb } from './WardrobeView';
@@ -79,24 +84,44 @@ export function PlayerInspectModal({
   onClose,
   onSocialChange,
 }: PlayerInspectModalProps) {
-  const g = useGame((s) => s.game);
+  const gLevel = useGame((s) => s.game.player.level);
+  const gFish = useGame((s) => s.game.stats.fish);
+  const gBiggestCm = useGame((s) => s.game.fishing.biggest?.cm ?? 0);
+  const gGold = useGame((s) => s.game.gold);
   const toast = useGame((s) => s.toast);
   const onlinePeers = useOnlineStore((s) => s.peers);
   const worldPlayers = useOnlineStore((s) => s.worldPlayers);
 
   const [profile, setProfile] = useState<PublicAnglerProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reloadSeq, setReloadSeq] = useState(0);
   const [busyFriend, setBusyFriend] = useState(false);
   const [busyLike, setBusyLike] = useState(false);
+  const [busyGift, setBusyGift] = useState(false);
   const [likePop, setLikePop] = useState(false);
   const [confirmUnfriend, setConfirmUnfriend] = useState(false);
   const [dir, setDir] = useState<DollView>('down');
+  const [compactLandscape, setCompactLandscape] = useState(
+    () => typeof window !== 'undefined' && window.innerHeight <= 500,
+  );
+  const hintRef = useRef(fallbackHint);
+  hintRef.current = fallbackHint;
 
-  const mySelf = useMemo(() => buildSelfAnglerProfile(g), [g]);
+  useEffect(() => {
+    const onResize = () => setCompactLandscape(window.innerHeight <= 500);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const mySelf = useMemo(
+    () => buildSelfAnglerProfile(useGame.getState().game),
+    [gLevel, gFish, gBiggestCm],
+  );
 
   useEffect(() => {
     if (!confirmUnfriend) return;
-    const id = window.setTimeout(() => setConfirmUnfriend(false), 3500);
+    const id = window.setTimeout(() => setConfirmUnfriend(false), 4000);
     return () => window.clearTimeout(id);
   }, [confirmUnfriend]);
 
@@ -114,14 +139,20 @@ export function PlayerInspectModal({
     return () => window.removeEventListener('keydown', onKeyCapture, true);
   }, [onClose]);
 
+  // Chỉ tải hồ sơ khi targetId hoặc reloadSeq thay đổi (tuyệt đối KHÔNG phụ thuộc `g` đang tick mỗi giây!)
   useEffect(() => {
     let alive = true;
     setLoading(true);
+    setLoadFailed(false);
     setConfirmUnfriend(false);
-    void fetchAnglerProfile(targetId, fallbackHint ?? undefined, g)
+    void fetchAnglerProfile(targetId, hintRef.current ?? undefined, useGame.getState().game)
       .then((res) => {
         if (!alive) return;
         setProfile(res);
+        if (!res) setLoadFailed(true);
+      })
+      .catch(() => {
+        if (alive) setLoadFailed(true);
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -129,7 +160,7 @@ export function PlayerInspectModal({
     return () => {
       alive = false;
     };
-  }, [targetId, fallbackHint, g]);
+  }, [targetId, reloadSeq]);
 
   const avatarLook = useMemo(() => (profile ? anglerToAvatarLook(profile) : null), [profile]);
   const stageAura = useMemo(() => (profile ? highestCosmeticTier(profile.cosmetics) : null), [profile]);
@@ -148,11 +179,17 @@ export function PlayerInspectModal({
   }, [profile]);
 
   const isViewingSelf = Boolean(profile && (profile.isSelf || profile.friendStatus === 'self'));
-  const isTargetOnline = Boolean(
-    profile &&
-      !isViewingSelf &&
-      (onlinePeers.some((p) => p.userId === profile.userId) ||
-        worldPlayers.some((w) => w.userId === profile.userId)),
+  const targetPresence = useMemo(
+    () =>
+      profile && !isViewingSelf
+        ? resolveFriendPresence(profile.userId, onlinePeers, worldPlayers)
+        : null,
+    [profile, isViewingSelf, onlinePeers, worldPlayers],
+  );
+  const isTargetOnline = Boolean(targetPresence?.online);
+  const affinityInfo = useMemo(
+    () => (profile?.friendStatus === 'accepted' ? getAffinityInfo(profile.affinityXp) : null),
+    [profile?.friendStatus, profile?.affinityXp],
   );
 
   const handleToggleLike = async () => {
@@ -171,10 +208,69 @@ export function PlayerInspectModal({
           toast(`❤️ Đã thả tim cho ${profile.name}!`);
         }
         onSocialChange?.();
+      } else {
+        toast('Không thể thả tim lúc này — thử lại sau nhé!', 'err');
       }
     } finally {
       setBusyLike(false);
     }
+  };
+
+  const handleQuickGift = async () => {
+    if (!profile || isViewingSelf || busyGift || profile.giftSentToday) return;
+    setBusyGift(true);
+    sfx.click();
+    try {
+      const res = await sendFriendGift(profile.userId, 'bait_pack', 'Gửi bạn chút mồi ngon! 🎣', profile.name);
+      if (res.ok) {
+        sfx.coin();
+        setProfile((cur) =>
+          cur
+            ? {
+                ...cur,
+                giftSentToday: true,
+                affinityXp: res.affinityXp ?? (cur.affinityXp ?? 0) + 15,
+              }
+            : cur,
+        );
+        toast(res.message);
+        onSocialChange?.();
+      } else {
+        toast(res.message, 'err');
+      }
+    } finally {
+      setBusyGift(false);
+    }
+  };
+
+  const handleWarpToTarget = () => {
+    if (!profile || !targetPresence?.online || !targetPresence.mapId) return;
+    const raw = targetPresence.mapId;
+    const mapId: TownMapId =
+      raw === 'coral_island' ||
+      raw === 'lantern_town' ||
+      raw === 'aurora_fjord' ||
+      raw === 'sunset_mirage' ||
+      raw === 'starfall_abyss'
+        ? raw
+        : 'lake';
+    if (!isMapOpen(mapId)) return;
+    if (isTimedMap(mapId)) {
+      const st = getTimedMapStatus(mapId, Date.now(), useGame.getState().game.mapPasses);
+      if (!st.open) {
+        toast(`🔒 Bản đồ này đang đóng (mở sau ${formatLongCountdown(st.nextOpenMs)}). Dùng Vé Mở Cổng 15p để sang gặp!`, 'err');
+        onClose();
+        bus.emit('panel', 'events');
+        return;
+      }
+    }
+    const info = MAPS[mapId];
+    const tx = typeof targetPresence.tx === 'number' && targetPresence.tx >= 2 ? targetPresence.tx : info.spawn[0];
+    const ty = typeof targetPresence.ty === 'number' && targetPresence.ty >= 2 ? targetPresence.ty : info.spawn[1];
+    sfx.open();
+    onClose();
+    bus.emit('teleport', { map: mapId, x: tx, y: ty });
+    toast(`📍 Đang sang gặp ${profile.name}!`);
   };
 
   const handleFriendPrimary = async () => {
@@ -249,7 +345,7 @@ export function PlayerInspectModal({
         { label: 'Cấp độ', icon: '⭐', theirs: profile.level, mine: mySelf.level, suffix: '' },
         { label: 'Tổng cá', icon: '🐟', theirs: profile.fishCount, mine: mySelf.fishCount, suffix: '' },
         { label: 'Loài mở', icon: '📖', theirs: profile.speciesCount, mine: mySelf.speciesCount, suffix: '' },
-        { label: 'Cá lớn nhất', icon: '📏', theirs: Math.round(profile.biggestCm), mine: Math.round(mySelf.biggestCm), suffix: 'cm' },
+        { label: 'Cá lớn nhất', icon: '📏', theirs: Number(profile.biggestCm.toFixed(1)), mine: Number(mySelf.biggestCm.toFixed(1)), suffix: 'cm' },
       ]
     : [];
 
@@ -262,7 +358,7 @@ export function PlayerInspectModal({
       .slice(0, 6);
   }, [profile]);
 
-  return (
+  const modalNode = (
     <div className="pim-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="Hồ sơ cần thủ">
       <style>{INSPECT_MODAL_CSS}</style>
       <div className="pim-shell" onClick={(e) => e.stopPropagation()}>
@@ -270,10 +366,23 @@ export function PlayerInspectModal({
           ✕
         </button>
 
-        {loading || !profile || !avatarLook ? (
+        {loading ? (
           <div className="pim-loading">
             <span className="pim-spinner" aria-hidden="true" />
             <b>Đang tải hồ sơ cần thủ…</b>
+          </div>
+        ) : loadFailed || !profile || !avatarLook ? (
+          <div className="pim-loading">
+            <span style={{ fontSize: 30 }}>🌊</span>
+            <b>Không thể tải hồ sơ cần thủ này</b>
+            <button
+              type="button"
+              className="pim-btn duel"
+              style={{ width: 'auto', padding: '0 18px' }}
+              onClick={() => setReloadSeq((n) => n + 1)}
+            >
+              ↻ Thử lại
+            </button>
           </div>
         ) : (
           <div className="pim-grid">
@@ -287,7 +396,7 @@ export function PlayerInspectModal({
                   held={profile.rodId}
                   wings={profile.cosmetics.wings}
                   pet={profile.cosmetics.pet}
-                  scale={3.85}
+                  scale={compactLandscape ? 2.85 : 3.65}
                   dir={dir}
                   onDirChange={setDir}
                   rarityAura={stageAura}
@@ -304,7 +413,7 @@ export function PlayerInspectModal({
                     }}
                     title="Xoay trước / nghiêng"
                   >
-                    Trước
+                    {dir === 'side' ? 'Nghiêng ▶' : dir === 'left' ? '◀ Nghiêng' : 'Trước'}
                   </button>
                   <button
                     type="button"
@@ -326,6 +435,22 @@ export function PlayerInspectModal({
                   <span className="pim-lv">Lv.{profile.level}</span>
                   {isViewingSelf && <span className="pim-self-tag">BẠN</span>}
                 </div>
+
+                {!isViewingSelf && targetPresence && (
+                  <span className={`pim-live-tag ${targetPresence.online ? 'on' : 'off'}`}>
+                    {targetPresence.statusLabel}
+                  </span>
+                )}
+
+                {affinityInfo && (
+                  <span
+                    className="pim-aff-pill"
+                    style={{ color: affinityInfo.color, borderColor: `${affinityInfo.color}66` }}
+                    title={affinityInfo.perk}
+                  >
+                    {affinityInfo.emoji} Thân Mật Lv.{affinityInfo.level} · {affinityInfo.name} ({fmt(profile.affinityXp ?? 0)}💖)
+                  </span>
+                )}
 
                 {activeTitleDef && (
                   <span
@@ -353,28 +478,69 @@ export function PlayerInspectModal({
               {/* Social Actions (Hidden when viewing self) */}
               {!isViewingSelf && (
                 <div className="pim-social-actions">
-                  <button
-                    type="button"
-                    className="pim-btn duel"
-                    onClick={() => {
-                      sfx.open();
-                      const nowMs = Date.now();
-                      const curMap = worldInfo.map || g.player.map || 'lake';
-                      const zoneId = FISHING_ZONES.find((z) => z.mapId === curMap)?.id ?? 1;
-                      const duel = buildDuelOpponentFromProfile(profile, 500);
-                      onClose();
-                      bus.emit('fishing', {
-                        privatePond: false,
-                        night: isNight(nowMs),
-                        rain: isRaining(nowMs),
-                        zoneId,
-                        duel,
-                      });
-                    }}
-                    title="Thách đấu câu cá 1v1 (3 lượt · cược 500🪙) ngay với cần thủ này!"
-                  >
-                    ⚔️ Thách Đấu 1v1
-                  </button>
+                  {isTargetOnline && (
+                    <div className="pim-online-split">
+                      <button
+                        type="button"
+                        className="pim-btn accept"
+                        onClick={handleWarpToTarget}
+                        title={`Dịch chuyển sang gặp ${profile.name}`}
+                      >
+                        📍 Sang Gặp
+                      </button>
+                      <button
+                        type="button"
+                        className="pim-btn live-pvp"
+                        onClick={() => {
+                          sfx.open();
+                          sendFishingInvite(profile.userId, profile.name);
+                        }}
+                        title={`Rủ ${profile.name} tới câu cá cùng bạn`}
+                      >
+                        🎣 Rủ Câu
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="pim-online-split">
+                    <button
+                      type="button"
+                      className="pim-btn duel"
+                      onClick={() => {
+                        const stake = gGold >= 500 ? 500 : 0;
+                        sfx.open();
+                        const nowMs = Date.now();
+                        const curMap = worldInfo.map || useGame.getState().game.player.map || 'lake';
+                        const tx = Math.max(2, Math.round(worldInfo.px > 0 ? worldInfo.px : useGame.getState().game.player.x / 16));
+                        const ty = Math.max(2, Math.round(worldInfo.py > 0 ? worldInfo.py : useGame.getState().game.player.y / 16));
+                        const zone = detectFishingZone(curMap, tx, ty);
+                        const duel = buildDuelOpponentFromProfile(profile, stake);
+                        onClose();
+                        bus.emit('fishing', {
+                          privatePond: false,
+                          night: isNight(nowMs),
+                          rain: isRaining(nowMs),
+                          zoneId: zone.id,
+                          duel,
+                        });
+                      }}
+                      title="Thách đấu câu cá 1v1 (3 lượt) ngay với cần thủ này!"
+                    >
+                      ⚔️ Đấu 1v1
+                    </button>
+                    <button
+                      type="button"
+                      className="pim-btn party-inv"
+                      onClick={() => {
+                        sfx.click();
+                        onClose();
+                        bus.emit('friends_tab', { tab: 'chat', dmUserId: profile.userId });
+                      }}
+                      title={`Nhắn riêng 1-1 cho ${profile.name}`}
+                    >
+                      💬 Nhắn Riêng
+                    </button>
+                  </div>
 
                   {isTargetOnline && (
                     <div className="pim-online-split">
@@ -382,14 +548,15 @@ export function PlayerInspectModal({
                         type="button"
                         className="pim-btn live-pvp"
                         onClick={() => {
+                          const stake = gGold >= 500 ? 500 : 0;
                           sfx.open();
-                          const opp = buildDuelOpponentFromProfile(profile, 500);
-                          sendPvpDuelInvite(profile.userId, profile.name, 500, opp);
+                          const opp = buildDuelOpponentFromProfile(profile, stake);
+                          sendPvpDuelInvite(profile.userId, profile.name, stake, opp);
                           onClose();
                         }}
                         title="Gửi lời mời Thách Đấu 1v1 Trực Tuyến (Live Realtime)"
                       >
-                        ⚡ Mời 1v1 Live
+                        ⚡ 1v1 Live
                       </button>
                       <button
                         type="button"
@@ -400,9 +567,20 @@ export function PlayerInspectModal({
                         }}
                         title="Mời gia nhập Tổ Đội Câu Cá (+15% Hiếm · +15% Vàng)"
                       >
-                        🤝 Mời Tổ Đội
+                        🤝 Tổ Đội
                       </button>
                     </div>
+                  )}
+
+                  {profile.friendStatus === 'accepted' && (
+                    <button
+                      type="button"
+                      className={`pim-btn ${profile.giftSentToday ? 'friend st-pending_sent' : 'duel'}`}
+                      disabled={busyGift || profile.giftSentToday}
+                      onClick={() => void handleQuickGift()}
+                    >
+                      {profile.giftSentToday ? '✅ Đã Tặng Quà Hôm Nay' : '🎁 Tặng Quà Miễn Phí (+15 💖)'}
+                    </button>
                   )}
 
                   {profile.friendStatus === 'pending_received' ? (
@@ -431,14 +609,13 @@ export function PlayerInspectModal({
                       className={`pim-btn friend st-${profile.friendStatus} ${confirmUnfriend ? 'confirm' : ''}`}
                       disabled={busyFriend}
                       onClick={() => void handleFriendPrimary()}
-                      onMouseLeave={() => setConfirmUnfriend(false)}
                     >
                       {profile.friendStatus === 'none'
                         ? '➕ Kết Bạn'
                         : profile.friendStatus === 'pending_sent'
-                          ? '⏳ Đã Gửi (Hủy)'
+                          ? '⏳ Đã Gửi (Thu hồi)'
                           : confirmUnfriend
-                            ? '✕ Hủy Kết Bạn?'
+                            ? '✕ Bấm Lần Nữa Để Hủy Bạn'
                             : '💚 Bạn Bè'}
                     </button>
                   )}
@@ -449,8 +626,8 @@ export function PlayerInspectModal({
                     disabled={busyLike}
                     onClick={() => void handleToggleLike()}
                   >
-                    <span>{profile.isLikedByMe ? '❤️' : '🤍'}</span>
-                    <span>Thả Tim ({fmt(profile.likesCount)})</span>
+                    <span>{profile.isLikedByMe ? '💖' : '🤍'}</span>
+                    <span>{profile.isLikedByMe ? `Đã Thích (${fmt(profile.likesCount)})` : `Thả Tim (${fmt(profile.likesCount)})`}</span>
                   </button>
                 </div>
               )}
@@ -682,6 +859,8 @@ export function PlayerInspectModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 }
 
 const INSPECT_MODAL_CSS = `
@@ -1374,6 +1553,61 @@ const INSPECT_MODAL_CSS = `
   text-overflow: ellipsis;
 }
 
+.pim-live-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2.5px 9px;
+  border-radius: 999px;
+  font-size: 10.6px;
+  font-weight: 800;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pim-live-tag.on {
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(52, 211, 153, 0.52);
+  color: #a7f3d0;
+}
+.pim-live-tag.off {
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #94a3b8;
+}
+.pim-aff-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2.5px 9px;
+  border-radius: 999px;
+  font-size: 10.4px;
+  font-weight: 800;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pim-btn {
+  min-height: 36px;
+  height: auto !important;
+  padding: 6px 9px !important;
+  line-height: 1.2;
+}
+.pim-legend .lg-them {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pim-h2h-top {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
 @media (max-width: 760px) {
   .pim-backdrop {
     padding:
@@ -1443,8 +1677,11 @@ const INSPECT_MODAL_CSS = `
     padding: 10px;
     gap: 10px;
   }
+  .pim-right > .pim-card:first-child > .pim-card-head {
+    padding-right: 40px;
+  }
   .pim-stage {
-    min-height: 170px;
+    min-height: 164px;
   }
   .pim-gear-grid {
     grid-template-columns: 1fr;

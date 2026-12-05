@@ -27,6 +27,7 @@ import { currentStory, goalText } from '../game/logic/story';
 import { fmt, fmtTime } from '../game/utils';
 import { ONLINE } from '../services/config';
 import { useOnline } from '../services/online';
+import { resolveFriendPresence, selectSocialAlertCount, useSocialStore } from '../services/socialApi';
 import { useGame } from '../store';
 import { bus, worldInfo, type PanelId } from '../world/bus';
 import { MAPS, isMapOpen, type TownMapId } from '../world/map';
@@ -47,6 +48,7 @@ const MORE_ITEMS: {
   label: string;
   keyLabel?: string;
 }[] = [
+  { id: 'friends', icon: '🤝', label: 'Bạn Bè', keyLabel: 'H' },
   { id: 'forge', icon: '⛵', label: 'Xưởng & Rèn', keyLabel: 'O' },
   { id: 'traps', icon: '🦀', label: 'Lồng Cua' },
   { id: 'aquarium', icon: '🏛️', label: 'Thủy Cung' },
@@ -245,7 +247,28 @@ export function Hud() {
   const worldPlayers = useOnline((s) => s.worldPlayers);
   const roomStatus = useOnline((s) => s.roomStatus);
   const activeParty = useOnline((s) => s.party);
+  const socialFriends = useSocialStore((s) => s.friends);
+  const socialAlertCount = useSocialStore(selectSocialAlertCount);
   const [zone, setZone] = useState<{ name: string; level: string; mapId: TownMapId } | null>(null);
+
+  useEffect(() => {
+    void useSocialStore.getState().refreshAll({ silent: true });
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const rawCode = params.get('add_friend')?.trim();
+      if (rawCode && rawCode.length >= 2 && rawCode.length <= 40) {
+        sessionStorage.setItem('htb:pending_add_friend', rawCode);
+        params.delete('add_friend');
+        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+        window.setTimeout(() => {
+          bus.emit('friends_tab', { tab: 'discover' });
+        }, 450);
+      }
+    } catch {
+      /* ignore URL parsing issues */
+    }
+  }, []);
   const [activeMap, setActiveMap] = useState<TownMapId>(() => normalizeHudMap(worldInfo.map || g.player.map));
   const [settings, setSettings] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -343,7 +366,7 @@ export function Hud() {
           bus.emit('photomode', { active: false });
           return;
         }
-        if (document.querySelector('.panel-backdrop, .backdrop, .dialog-backdrop, .fish-hud')) return;
+        if (document.querySelector('.panel-backdrop, .backdrop, .dialog-backdrop, .fish-hud, .pim-backdrop')) return;
         sfx.open();
         setMoreOpen(false);
         useEmoteWheel.getState().close();
@@ -352,7 +375,7 @@ export function Hud() {
       }
 
       if (e.code === 'KeyT' && !photoMode) {
-        if (document.querySelector('.panel-backdrop, .backdrop, .dialog-backdrop, .fish-hud')) return;
+        if (document.querySelector('.panel-backdrop, .backdrop, .dialog-backdrop, .fish-hud, .pim-backdrop')) return;
         e.preventDefault();
         sfx.click();
         setMoreOpen(false);
@@ -426,11 +449,21 @@ export function Hud() {
     onlineGiftReadyCount(g) +
     (wheelFree(g, now) ? 1 : 0);
   const starterVaultReady = hasUnclaimedStarterVault(g);
-  const hasMoreAlert = questBadge > 0 || starterVaultReady || readyTraps > 0 || museumReady;
+  const hasMoreAlert = questBadge > 0 || starterVaultReady || readyTraps > 0 || museumReady || socialAlertCount > 0;
+  const onlineFriendsCount = socialFriends.filter((f) => resolveFriendPresence(f.userId, peers, worldPlayers).online).length;
 
   const totalWorldOnline = ONLINE ? Math.max(worldPlayers.length, peers.length) + 1 : 1;
   const hasMicroPills = Boolean(
-    ONLINE || nearbyPeers > 0 || nearCampfire || activeTotem || lakeEvent.active || openTimedPill || readyTraps > 0 || buffs.length > 0,
+    ONLINE ||
+      socialAlertCount > 0 ||
+      onlineFriendsCount > 0 ||
+      nearbyPeers > 0 ||
+      nearCampfire ||
+      activeTotem ||
+      lakeEvent.active ||
+      openTimedPill ||
+      readyTraps > 0 ||
+      buffs.length > 0,
   );
 
   const handleMoreAction = (id: MoreItemId) => {
@@ -525,6 +558,25 @@ export function Hud() {
                 {roomStatus === 'connected' ? '🟢' : roomStatus === 'connecting' ? '🟡' : '⚪'}{' '}
                 {peers.length + 1} tại đây
                 {totalWorldOnline > peers.length + 1 ? ` · ${totalWorldOnline} online` : ''}
+              </button>
+            )}
+
+            {(socialAlertCount > 0 || onlineFriendsCount > 0) && (
+              <button
+                type="button"
+                className="gh-ribbon"
+                style={{ ['--rib' as string]: socialAlertCount > 0 ? '#f43f5e' : '#10b981' } as CSSProperties}
+                onClick={() => {
+                  sfx.open();
+                  bus.emit('panel', 'friends');
+                }}
+                title={
+                  socialAlertCount > 0
+                    ? `Hội Bạn Bè (H): ${socialAlertCount} thông báo mới (Lời mời / Quà / Tin nhắn)`
+                    : `Hội Bạn Bè (H): ${onlineFriendsCount} bạn đang trực tuyến`
+                }
+              >
+                {socialAlertCount > 0 ? `💌 ${socialAlertCount} Bạn Bè` : `💚 ${onlineFriendsCount} Bạn Online`}
               </button>
             )}
 
@@ -847,7 +899,13 @@ export function Hud() {
             <div className="gh-more-drawer" role="menu" aria-label="Menu chức năng mở rộng">
               {MORE_ITEMS.map((it) => {
                 const count =
-                  it.id === 'traps' ? readyTraps : it.id === 'quests' ? questBadge : 0;
+                  it.id === 'friends'
+                    ? socialAlertCount
+                    : it.id === 'traps'
+                      ? readyTraps
+                      : it.id === 'quests'
+                        ? questBadge
+                        : 0;
                 const dot =
                   (it.id === 'aquarium' && museumReady) ||
                   (it.id === 'giftcode' && starterVaultReady);
@@ -856,7 +914,7 @@ export function Hud() {
                     key={it.id}
                     type="button"
                     role="menuitem"
-                    className={`gh-more-item ${it.id === 'forge' ? 'is-featured' : ''} ${count > 0 || dot ? 'has-alert' : ''}`}
+                    className={`gh-more-item ${it.id === 'friends' || it.id === 'forge' ? 'is-featured' : ''} ${count > 0 || dot ? 'has-alert' : ''}`}
                     onClick={() => handleMoreAction(it.id)}
                   >
                     <span className="gh-mi-ico" aria-hidden="true">
@@ -1789,9 +1847,9 @@ body.fishing-active .hud-boat-pills {
   .gh-dock-btn svg { width: 15px; height: 15px; }
   .gh-more-drawer {
     right: calc(100% + 8px);
-    top: 0;
-    bottom: auto;
-    width: min(300px, calc(100vw - 168px));
+    top: auto;
+    bottom: 0;
+    width: min(310px, calc(100vw - 168px));
     max-height: calc(100dvh - 16px);
     overflow-y: auto;
     overscroll-behavior: contain;

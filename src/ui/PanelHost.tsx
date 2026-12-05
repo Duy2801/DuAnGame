@@ -17,6 +17,7 @@ import { FishingGame } from './FishingGame';
 import { FishingShop } from './FishingShopView';
 import { FishRankView } from './FishRankView';
 import { ForgeShipyardView, type ForgeShipyardTab } from './ForgeShipyardView';
+import { FriendsHubView, type FriendsHubTab } from './FriendsHubView';
 import { GiftcodeView } from './GiftcodeView';
 import { KalimbaOverlay } from './KalimbaOverlay';
 import { KitchenOrdersView } from './KitchenOrdersView';
@@ -48,6 +49,7 @@ const PANELS: Partial<Record<PanelId, PanelConfig>> = {
   album: { title: '🐟 Kho Cá', view: FishBagView, wide: true, cinema: true },
   fishrank: { title: '🏆 Xếp Hạng', view: FishRankView, wide: true, cinema: true },
   rank: { title: '🏆 Xếp Hạng', view: FishRankView, wide: true, cinema: true },
+  friends: { title: '🤝 Hội Bạn Bè', view: FriendsHubView, wide: true, cinema: true },
   character: { title: '👤 Hồ Sơ', view: CharacterView, wide: true, cinema: true },
   moments: { title: '📸 Lưu Niệm', view: MomentsView, wide: true, cinema: true },
   traps: { title: '🦀 Lồng Cua', view: CrabTrapView, wide: true, cinema: true },
@@ -70,6 +72,7 @@ const HOTKEY_PANELS: Record<string, PanelId> = {
   KeyB: 'fishbag',
   KeyM: 'map',
   KeyR: 'fishrank',
+  KeyH: 'friends',
   KeyN: 'quests',
   KeyK: 'events',
   KeyO: 'forge',
@@ -85,6 +88,7 @@ export function PanelHost() {
   const [shopTab, setShopTab] = useState<string | undefined>(undefined);
   const [eventsTab, setEventsTab] = useState<EventsHubTab | undefined>(undefined);
   const [forgeTab, setForgeTab] = useState<ForgeShipyardTab | undefined>(undefined);
+  const [friendsNav, setFriendsNav] = useState<{ tab?: FriendsHubTab; dmUserId?: string } | undefined>(undefined);
   const [dialog, setDialog] = useState<string | null>(null);
   const [fishing, setFishing] = useState<FishingRequest | null>(null);
   const [photoMode, setPhotoMode] = useState(false);
@@ -106,10 +110,16 @@ export function PanelHost() {
         setForgeTab(tab);
         setPanel('forge');
       }),
+      bus.on('friends_tab', (opts) => {
+        setDialog(null);
+        setFriendsNav(opts);
+        setPanel('friends');
+      }),
       bus.on('panel', (p) => {
         setDialog(null);
         if (p !== 'events') setEventsTab(undefined);
         if (p !== 'forge' && p !== 'shipyard') setForgeTab(undefined);
+        if (p !== 'friends') setFriendsNav(undefined);
         setPanel(p);
       }),
       bus.on('dialog', setDialog),
@@ -139,6 +149,8 @@ export function PanelHost() {
       const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
 
       if (e.key === 'Escape' && open && !fishing) {
+        if (isInput) return;
+        if (document.querySelector('.pim-backdrop')) return;
         if (useChest.getState().open) {
           closeChest();
           return;
@@ -149,6 +161,7 @@ export function PanelHost() {
       }
 
       if (open || photoMode || isInput || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (document.querySelector('.pim-backdrop, .soc-roster-backdrop, .soc-inspect-backdrop')) return;
       // Khi đang lái thuyền trên mặt nước, phím R dành cho Radar Sóng Âm dò Rương Chìm!
       if (e.code === 'KeyR' && worldInfo.onBoat) return;
       const targetPanel = HOTKEY_PANELS[e.code];
@@ -199,6 +212,7 @@ export function PanelHost() {
     setShopTab(undefined);
     setEventsTab(undefined);
     setForgeTab(undefined);
+    setFriendsNav(undefined);
   };
   let panelEl: JSX.Element | null = null;
   if (panel === 'map') {
@@ -207,6 +221,14 @@ export function PanelHost() {
     panelEl = frame('🎣 Tiệm Câu Ông Năm', <FishingShop initialTab={shopTab} onClose={closePanel} />, closePanel, true, true);
   } else if (panel === 'events') {
     panelEl = frame('🎉 Trung Tâm Sự Kiện', <EventsHubView initialTab={eventsTab} onClose={closePanel} />, closePanel, true, true);
+  } else if (panel === 'friends') {
+    panelEl = frame(
+      '🤝 Hội Bạn Bè',
+      <FriendsHubView initialTab={friendsNav?.tab} initialDmUserId={friendsNav?.dmUserId} onClose={closePanel} />,
+      closePanel,
+      true,
+      true,
+    );
   } else if (panel === 'forge' || panel === 'shipyard') {
     panelEl = frame(
       '⛵ Xưởng Thuyền & Lò Rèn',

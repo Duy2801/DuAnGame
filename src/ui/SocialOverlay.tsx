@@ -48,8 +48,13 @@ import {
 } from '../services/online';
 import {
   acceptFriendRequest,
-  fetchFriendsState,
+  anglerToAvatarLook,
+  removeFriend,
+  resolveFriendPresence,
+  selectSocialAlertCount,
   sendFriendRequest,
+  toggleAnglerLike,
+  useSocialStore,
   type FriendStatus,
   type PublicAnglerSummary,
 } from '../services/socialApi';
@@ -178,22 +183,49 @@ export function SocialOverlay() {
   const [chatOpen, setChatOpen] = useState(false);
   const [chatInput, setChatInput] = useState('');
   const [rosterOpen, setRosterOpen] = useState(false);
-  const [rosterTab, setRosterTab] = useState<'room' | 'world'>('room');
+  const [rosterTab, setRosterTab] = useState<'room' | 'world' | 'friends'>('room');
   const [partyPopOpen, setPartyPopOpen] = useState(false);
   const [festivalPopOpen, setFestivalPopOpen] = useState(false);
   const [inspectId, setInspectId] = useState<string | null>(null);
-  const [fullInspectId, setFullInspectId] = useState<string | null>(null);
+  const [fullInspectTarget, setFullInspectTarget] = useState<{
+    userId: string;
+    hint?: Partial<PublicAnglerSummary>;
+  } | null>(null);
   const [inspectDir, setInspectDir] = useState<DollView>('down');
-  const [friendStatusMap, setFriendStatusMap] = useState<Record<string, FriendStatus>>({});
   const [busyFriendId, setBusyFriendId] = useState<string | null>(null);
   const [catchBanner, setCatchBanner] = useState<{ text: string; at: number; rarity?: string } | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [compactScreen, setCompactScreen] = useState(
-    () => typeof window !== 'undefined' && window.innerWidth <= 680,
+    () => typeof window !== 'undefined' && (window.innerWidth <= 680 || window.innerHeight <= 500),
+  );
+
+  const storeFriends = useSocialStore((s) => s.friends);
+  const storeIncoming = useSocialStore((s) => s.incoming);
+  const storeOutgoing = useSocialStore((s) => s.outgoing);
+  const socialAlertCount = useSocialStore(selectSocialAlertCount);
+
+  const friendStatusMap = useMemo(() => {
+    const next: Record<string, FriendStatus> = {};
+    for (const f of storeFriends) next[f.userId] = 'accepted';
+    for (const f of storeIncoming) next[f.userId] = 'pending_received';
+    for (const f of storeOutgoing) next[f.userId] = 'pending_sent';
+    return next;
+  }, [storeFriends, storeIncoming, storeOutgoing]);
+
+  const onlineFriendsList = useMemo(
+    () =>
+      storeFriends
+        .map((f) => ({ friend: f, presence: resolveFriendPresence(f.userId, peers, worldPlayers) }))
+        .sort((a, b) => Number(b.presence.online) - Number(a.presence.online) || Number(b.friend.isPinned) - Number(a.friend.isPinned)),
+    [storeFriends, peers, worldPlayers],
+  );
+  const onlineFriendsCount = useMemo(
+    () => onlineFriendsList.filter((x) => x.presence.online).length,
+    [onlineFriendsList],
   );
 
   useEffect(() => {
-    const onResize = () => setCompactScreen(window.innerWidth <= 680);
+    const onResize = () => setCompactScreen(window.innerWidth <= 680 || window.innerHeight <= 500);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -205,24 +237,23 @@ export function SocialOverlay() {
     };
   }, [chatOpen]);
 
-  const refreshFriendStatuses = async () => {
-    try {
-      const res = await fetchFriendsState(useGame.getState().game);
-      const next: Record<string, FriendStatus> = {};
-      for (const f of res.friends) next[f.userId] = 'accepted';
-      for (const f of res.incoming) next[f.userId] = 'pending_received';
-      for (const f of res.outgoing) next[f.userId] = 'pending_sent';
-      setFriendStatusMap(next);
-    } catch {
-      // bỏ qua khi chưa sẵn sàng
-    }
-  };
-
+  const wasSocialModalRef = useRef(false);
   useEffect(() => {
-    if (rosterOpen || inspectId) {
-      void refreshFriendStatuses();
+    const modalOpen = Boolean(rosterOpen || inspectId || fullInspectTarget);
+    if (modalOpen) {
+      wasSocialModalRef.current = true;
+      bus.emit('pause', true);
+      void useSocialStore.getState().refreshAll({ silent: true });
+    } else if (wasSocialModalRef.current) {
+      wasSocialModalRef.current = false;
+      const otherUiOpen = Boolean(
+        document.querySelector('.panel-backdrop, .dialog-backdrop, .fish-hud, .chest-backdrop, .pim-backdrop'),
+      );
+      if (!otherUiOpen) {
+        bus.emit('pause', false);
+      }
     }
-  }, [rosterOpen, inspectId]);
+  }, [rosterOpen, inspectId, fullInspectTarget]);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
@@ -275,7 +306,15 @@ export function SocialOverlay() {
       setPartyPopOpen(false);
       setFestivalPopOpen(false);
       setInspectId(null);
-      setFullInspectId(null);
+      setFullInspectTarget(null);
+    });
+    const offFriendsTab = bus.on('friends_tab', () => {
+      setRosterOpen(false);
+      setPartyPopOpen(false);
+      setFestivalPopOpen(false);
+      setInspectId(null);
+      setFullInspectTarget(null);
+      setChatOpen(false);
     });
     const offPhoto = bus.on('photomode', (ev) => {
       if (ev.active) {
@@ -283,7 +322,7 @@ export function SocialOverlay() {
         setPartyPopOpen(false);
         setFestivalPopOpen(false);
         setInspectId(null);
-        setFullInspectId(null);
+        setFullInspectTarget(null);
         setChatOpen(false);
       }
     });
@@ -292,6 +331,7 @@ export function SocialOverlay() {
       offChat();
       offRoster();
       offPanel();
+      offFriendsTab();
       offPhoto();
     };
   }, []);
@@ -313,6 +353,13 @@ export function SocialOverlay() {
       );
 
       if (e.key === 'Escape') {
+        if (document.querySelector('.pim-backdrop')) return;
+        if (partyPopOpen || festivalPopOpen) {
+          e.stopPropagation();
+          setPartyPopOpen(false);
+          setFestivalPopOpen(false);
+          return;
+        }
         if (inspectId) {
           e.stopPropagation();
           setInspectId(null);
@@ -334,7 +381,7 @@ export function SocialOverlay() {
 
       if (isInput || e.ctrlKey || e.metaKey || e.altKey) return;
       if (document.body.classList.contains('photo-mode-active')) return;
-      if (document.querySelector('.panel-backdrop, .backdrop, .dialog-backdrop, .fish-hud')) return;
+      if (document.querySelector('.panel-backdrop, .backdrop, .dialog-backdrop, .fish-hud, .pim-backdrop')) return;
 
       if (e.code === 'Enter') {
         e.preventDefault();
@@ -352,7 +399,7 @@ export function SocialOverlay() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [chatOpen, rosterOpen, inspectId]);
+  }, [chatOpen, rosterOpen, inspectId, partyPopOpen, festivalPopOpen]);
 
   // Đảm bảo mở khóa điều khiển bàn phím khi unmount
   useEffect(() => {
@@ -419,10 +466,12 @@ export function SocialOverlay() {
     useGame.getState().toast(`🧭 Đã tới cạnh ${peer.name}!`, 'ok');
   };
 
-  const teleportToWorld = (rawMap: string, whoName: string, tx?: number, ty?: number) => {
+  const teleportToWorld = (rawMap: string, whoName: string, tx?: number, ty?: number, userId?: string) => {
     const targetMap = normalizeMap(rawMap);
     if (!isMapOpen(targetMap)) return;
-    const peerOnThisMap = peers.find((p) => p.map === targetMap && p.name === whoName);
+    const peerOnThisMap = userId
+      ? peers.find((p) => p.userId === userId)
+      : peers.find((p) => p.map === targetMap && p.name === whoName);
     if (peerOnThisMap) {
       teleportNearPeer(peerOnThisMap);
       return;
@@ -438,7 +487,7 @@ export function SocialOverlay() {
             'err',
           );
         setRosterOpen(false);
-        bus.emit('panel', 'map');
+        bus.emit('panel', 'events');
         return;
       }
     }
@@ -489,27 +538,23 @@ export function SocialOverlay() {
     }
   };
 
-  const handleFriendAction = async (peer: OnlinePlayerBroadcast) => {
+  const handleFriendQuickAction = async (
+    targetId: string,
+    hint: Partial<PublicAnglerSummary>,
+  ) => {
     if (busyFriendId) return;
-    const cur = friendStatusMap[peer.userId] ?? 'none';
-    if (cur === 'accepted' || cur === 'pending_sent') return;
-    setBusyFriendId(peer.userId);
+    const cur = friendStatusMap[targetId] ?? 'none';
+    if (cur === 'accepted') return;
+    setBusyFriendId(targetId);
     sfx.click();
     try {
-      const hint: Partial<PublicAnglerSummary> = {
-        userId: peer.userId,
-        name: peer.name,
-        gender: peer.appearance.gender,
-        chibiId: isPlayableChibiId(peer.appearance.chibiId) ? peer.appearance.chibiId : 'm_angler',
-        level: peer.level,
-        activeTitle: peer.titleId ?? null,
-      };
       const res =
         cur === 'pending_received'
-          ? await acceptFriendRequest(peer.userId)
-          : await sendFriendRequest(peer.userId, hint);
+          ? await acceptFriendRequest(targetId)
+          : cur === 'pending_sent'
+            ? await removeFriend(targetId)
+            : await sendFriendRequest(targetId, hint);
       if (res.ok) {
-        setFriendStatusMap((m) => ({ ...m, [peer.userId]: res.status }));
         useGame.getState().toast(res.message, 'ok');
       } else {
         useGame.getState().toast(res.message, 'err');
@@ -517,6 +562,17 @@ export function SocialOverlay() {
     } finally {
       setBusyFriendId(null);
     }
+  };
+
+  const handleFriendAction = async (peer: OnlinePlayerBroadcast) => {
+    await handleFriendQuickAction(peer.userId, {
+      userId: peer.userId,
+      name: peer.name,
+      gender: peer.appearance.gender,
+      chibiId: isPlayableChibiId(peer.appearance.chibiId) ? peer.appearance.chibiId : 'm_angler',
+      level: peer.level,
+      activeTitle: peer.titleId ?? null,
+    });
   };
 
   const recentIdleMsgs = chatMessages.slice(-4);
@@ -964,6 +1020,28 @@ export function SocialOverlay() {
               </button>
               <button
                 type="button"
+                className={`soc-p8-mini-btn is-friends-btn ${socialAlertCount > 0 ? 'is-ready' : ''}`}
+                onClick={() => {
+                  sfx.open();
+                  setPartyPopOpen(false);
+                  setFestivalPopOpen(false);
+                  bus.emit('panel', 'friends');
+                }}
+                title={
+                  socialAlertCount > 0
+                    ? `Hội Bạn Bè (H) — ${socialAlertCount} thông báo mới (Lời mời / Quà / Tin nhắn)`
+                    : `Hội Bạn Bè (H) · ${onlineFriendsCount}/${storeFriends.length} bạn online`
+                }
+              >
+                <span>💚</span>
+                {socialAlertCount > 0 ? (
+                  <em className="soc-unread">{socialAlertCount > 9 ? '9+' : socialAlertCount}</em>
+                ) : (
+                  <b>{storeFriends.length}</b>
+                )}
+              </button>
+              <button
+                type="button"
                 className={`soc-p8-mini-btn ${party ? 'is-on' : ''} ${party?.chestReady ? 'is-ready' : ''}`}
                 onClick={() => {
                   sfx.click();
@@ -1114,7 +1192,7 @@ export function SocialOverlay() {
               </button>
             </div>
 
-            <div className="soc-roster-tabs">
+            <div className="soc-roster-tabs is-3">
               <button
                 type="button"
                 className={rosterTab === 'room' ? 'on' : ''}
@@ -1123,7 +1201,7 @@ export function SocialOverlay() {
                   setRosterTab('room');
                 }}
               >
-                📍 Tại {MAP_META[curMap].name} ({peers.length + 1})
+                📍 Map này ({peers.length + 1})
               </button>
               <button
                 type="button"
@@ -1133,7 +1211,17 @@ export function SocialOverlay() {
                   setRosterTab('world');
                 }}
               >
-                🌍 Toàn 6 Thế Giới ({totalOnline})
+                🌍 6 Thế Giới ({totalOnline})
+              </button>
+              <button
+                type="button"
+                className={rosterTab === 'friends' ? 'on is-fr' : ''}
+                onClick={() => {
+                  sfx.click();
+                  setRosterTab('friends');
+                }}
+              >
+                💚 Bạn Bè ({onlineFriendsCount}/{storeFriends.length})
               </button>
             </div>
 
@@ -1286,6 +1374,23 @@ export function SocialOverlay() {
                             </div>
                           </div>
                           <div className="soc-peer-acts">
+                            {(() => {
+                              const fSt = friendStatusMap[peer.userId] ?? 'none';
+                              if (fSt === 'none' || fSt === 'pending_received') {
+                                return (
+                                  <button
+                                    type="button"
+                                    className="soc-act-btn is-party"
+                                    disabled={busyFriendId === peer.userId}
+                                    onClick={() => void handleFriendAction(peer)}
+                                    title={fSt === 'pending_received' ? `Đồng ý kết bạn với ${peer.name}` : `Gửi lời mời kết bạn tới ${peer.name}`}
+                                  >
+                                    {fSt === 'pending_received' ? '✅' : '➕'}
+                                  </button>
+                                );
+                              }
+                              return null;
+                            })()}
                             <button
                               type="button"
                               className="soc-act-btn is-pvp"
@@ -1358,7 +1463,7 @@ export function SocialOverlay() {
                     })
                   )}
                 </>
-              ) : (
+              ) : rosterTab === 'world' ? (
                 <>
                   {/* Thẻ bản thân để tổng số hiển thị khớp 100% với badge (N) */}
                   <div className="soc-peer-row is-self">
@@ -1404,11 +1509,30 @@ export function SocialOverlay() {
                       const sameMap = mId === curMap;
                       const livePeer = sameMap ? peers.find((p) => p.userId === wp.userId) : null;
                       const tDef = wp.titleId ? TITLE_BY_ID[wp.titleId] : null;
+                      const wpChibi = isPlayableChibiId(wp.chibiId) ? wp.chibiId : 'm_angler';
+                      const wpGender: 'm' | 'f' = wpChibi.startsWith('f_') ? 'f' : 'm';
+                      const wpHint = {
+                        userId: wp.userId,
+                        name: wp.name,
+                        gender: wpGender,
+                        chibiId: wpChibi,
+                        level: wp.level,
+                        rodId: wp.rodId || 'rod_bamboo',
+                        activeTitle: wp.titleId ?? null,
+                      };
+                      const fSt = friendStatusMap[wp.userId] ?? 'none';
                       return (
                         <div key={wp.userId} className="soc-peer-row">
-                          <div className="soc-peer-av">
+                          <div
+                            className="soc-peer-av"
+                            onClick={() => {
+                              sfx.click();
+                              setRosterOpen(false);
+                              setFullInspectTarget({ userId: wp.userId, hint: wpHint });
+                            }}
+                          >
                             <AvatarView
-                              chibiId={isPlayableChibiId(wp.chibiId) ? wp.chibiId : 'm_angler'}
+                              chibiId={wpChibi}
                               look={livePeer ? lookFromAppearance(livePeer.appearance) : undefined}
                               scale={2.1}
                               head
@@ -1417,11 +1541,19 @@ export function SocialOverlay() {
                           </div>
                           <div className="soc-peer-info">
                             <div className="soc-peer-top">
-                              <b>{wp.name}</b>
+                              <button
+                                type="button"
+                                className="soc-peer-name-btn"
+                                onClick={() => {
+                                  sfx.click();
+                                  setRosterOpen(false);
+                                  setFullInspectTarget({ userId: wp.userId, hint: wpHint });
+                                }}
+                              >
+                                {wp.name}
+                              </button>
                               <span className="soc-lv">Lv.{wp.level}</span>
-                              {friendStatusMap[wp.userId] === 'accepted' && (
-                                <span className="soc-friend-pill">💚 Bạn</span>
-                              )}
+                              {fSt === 'accepted' && <span className="soc-friend-pill">💚 Bạn</span>}
                               <span className={`soc-map-tag ${sameMap ? 'here' : ''}`}>
                                 {mMeta.icon} {mMeta.name}
                               </span>
@@ -1438,18 +1570,24 @@ export function SocialOverlay() {
                             </div>
                           </div>
                           <div className="soc-peer-acts">
+                            {(fSt === 'none' || fSt === 'pending_received') && (
+                              <button
+                                type="button"
+                                className="soc-act-btn is-party"
+                                disabled={busyFriendId === wp.userId}
+                                onClick={() => void handleFriendQuickAction(wp.userId, wpHint)}
+                                title={fSt === 'pending_received' ? 'Đồng ý kết bạn' : `Kết bạn với ${wp.name}`}
+                              >
+                                {fSt === 'pending_received' ? '✅' : '➕'}
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="soc-act-btn is-pvp"
                               onClick={() => {
                                 sfx.open();
-                                sendPvpDuelInvite(wp.userId, wp.name, 500, {
-                                  id: wp.userId,
-                                  name: wp.name,
-                                  chibiId: isPlayableChibiId(wp.chibiId) ? wp.chibiId : 'm_angler',
-                                  level: wp.level,
-                                  rodId: wp.rodId || 'rod_bamboo',
-                                });
+                                const opp = buildDuelOpponentFromProfile(wpHint, 500);
+                                sendPvpDuelInvite(wp.userId, wp.name, 500, opp);
                                 setRosterOpen(false);
                               }}
                               title={`Mời ${wp.name} Thách Đấu 1v1 Trực Tuyến`}
@@ -1490,7 +1628,7 @@ export function SocialOverlay() {
                               <button
                                 type="button"
                                 className="soc-act-btn go"
-                                onClick={() => teleportToWorld(wp.map, wp.name, wp.tx, wp.ty)}
+                                onClick={() => teleportToWorld(wp.map, wp.name, wp.tx, wp.ty, wp.userId)}
                               >
                                 ⛵ Sang
                               </button>
@@ -1499,6 +1637,119 @@ export function SocialOverlay() {
                         </div>
                       );
                     })
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="soc-fr-hub-bar">
+                    <span>
+                      💚 <b>{onlineFriendsCount}</b>/{storeFriends.length} bạn bè đang trực tuyến
+                      {socialAlertCount > 0 ? ` · 🔔 ${socialAlertCount} thông báo mới` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="soc-p8-btn is-em is-xs"
+                      onClick={() => {
+                        sfx.open();
+                        setRosterOpen(false);
+                        bus.emit('panel', 'friends');
+                      }}
+                    >
+                      🤝 Mở Hội Bạn Bè
+                    </button>
+                  </div>
+
+                  {onlineFriendsList.length === 0 ? (
+                    <div className="soc-empty-card">
+                      <div className="soc-empty-ico">🤝</div>
+                      <b>Bạn chưa kết bạn với ai</b>
+                      <p>Mở Hội Bạn Bè để tìm kiếm theo tên/mã, nhận quà hằng ngày và lập Tổ Đội cùng nhau!</p>
+                      <button
+                        type="button"
+                        className="soc-invite-btn"
+                        onClick={() => {
+                          sfx.open();
+                          setRosterOpen(false);
+                          bus.emit('friends_tab', { tab: 'discover' });
+                        }}
+                      >
+                        ✨ Tìm &amp; Kết Bạn Ngay
+                      </button>
+                    </div>
+                  ) : (
+                    onlineFriendsList.map(({ friend: f, presence: pr }) => (
+                      <div key={f.userId} className="soc-peer-row">
+                        <div
+                          className="soc-peer-av"
+                          onClick={() => {
+                            sfx.click();
+                            setRosterOpen(false);
+                            setFullInspectTarget({ userId: f.userId, hint: f });
+                          }}
+                        >
+                          <AvatarView look={anglerToAvatarLook(f)} chibiId={f.chibiId} scale={2.1} head />
+                          {pr.online && <i className="soc-av-online" />}
+                        </div>
+                        <div className="soc-peer-info">
+                          <div className="soc-peer-top">
+                            <button
+                              type="button"
+                              className="soc-peer-name-btn"
+                              onClick={() => {
+                                sfx.click();
+                                setRosterOpen(false);
+                                setFullInspectTarget({ userId: f.userId, hint: f });
+                              }}
+                            >
+                              {f.isPinned ? '⭐ ' : ''}{f.name}
+                            </button>
+                            <span className="soc-lv">Lv.{f.level}</span>
+                          </div>
+                          <div className="soc-peer-sub">
+                            <span>{pr.statusLabel}</span>
+                          </div>
+                        </div>
+                        <div className="soc-peer-acts">
+                          <button
+                            type="button"
+                            className="soc-act-btn"
+                            onClick={() => {
+                              sfx.click();
+                              setRosterOpen(false);
+                              bus.emit('friends_tab', { tab: 'chat', dmUserId: f.userId });
+                            }}
+                            title={`Nhắn riêng cho ${f.name}`}
+                          >
+                            💬
+                          </button>
+                          {pr.online && (
+                            <>
+                              <button
+                                type="button"
+                                className="soc-act-btn invite"
+                                onClick={() => {
+                                  sfx.open();
+                                  sendFishingInvite(f.userId, f.name);
+                                }}
+                                title={`Rủ ${f.name} đi câu`}
+                              >
+                                🎣
+                              </button>
+                              <button
+                                type="button"
+                                className="soc-act-btn go"
+                                onClick={() => {
+                                  if (pr.peer) teleportNearPeer(pr.peer);
+                                  else if (pr.mapId) teleportToWorld(pr.mapId, f.name, pr.tx, pr.ty, f.userId);
+                                }}
+                              >
+                                📍 Sang
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))
                   )}
                 </>
               )}
@@ -1665,7 +1916,9 @@ export function SocialOverlay() {
                       type="button"
                       className="soc-big-act heart"
                       onClick={() => {
+                        sfx.coin();
                         sendPlayerInteract(peer.userId, peer.name, 'heart');
+                        void toggleAnglerLike(peer.userId);
                         setInspectId(null);
                       }}
                     >
@@ -1677,10 +1930,10 @@ export function SocialOverlay() {
                       onClick={() => {
                         sfx.click();
                         setInspectId(null);
-                        bus.emit('open_chat', { prefill: `@${peer.name} `, focus: true });
+                        bus.emit('friends_tab', { tab: 'chat', dmUserId: peer.userId });
                       }}
                     >
-                      💬 Nhắn Tin
+                      💬 Nhắn Riêng
                     </button>
                     <button
                       type="button"
@@ -1733,13 +1986,13 @@ export function SocialOverlay() {
                         <button
                           type="button"
                           className={`soc-sub-act ${fSt === 'accepted' ? 'is-friend' : ''}`}
-                          disabled={busyFriendId === peer.userId || fSt === 'accepted' || fSt === 'pending_sent'}
+                          disabled={busyFriendId === peer.userId || fSt === 'accepted'}
                           onClick={() => void handleFriendAction(peer)}
                         >
                           {fSt === 'accepted'
                             ? '💚 Bạn Bè'
                             : fSt === 'pending_sent'
-                              ? '⏳ Đã Gửi'
+                              ? '⏳ Thu Hồi'
                               : fSt === 'pending_received'
                                 ? '✅ Đồng Ý'
                                 : '➕ Kết Bạn'}
@@ -1751,9 +2004,18 @@ export function SocialOverlay() {
                       className="soc-sub-act"
                       onClick={() => {
                         sfx.open();
-                        const uid = peer.userId;
+                        const hint: Partial<PublicAnglerSummary> = {
+                          userId: peer.userId,
+                          name: peer.name,
+                          gender: peer.appearance.gender,
+                          chibiId,
+                          level: peer.level,
+                          rodId: peer.appearance.rodId || 'rod_bamboo',
+                          cosmetics: peer.appearance.cosmetics,
+                          activeTitle: peer.titleId ?? null,
+                        };
                         setInspectId(null);
-                        setFullInspectId(uid);
+                        setFullInspectTarget({ userId: peer.userId, hint });
                       }}
                     >
                       🪪 Hồ Sơ Chi Tiết
@@ -1767,11 +2029,12 @@ export function SocialOverlay() {
       })()}
 
       {/* ==================== 5. HỒ SƠ CHI TIẾT & SO SÁNH (BRIDGE VỚI SOCIAL API) ==================== */}
-      {fullInspectId && (
+      {fullInspectTarget && (
         <PlayerInspectModal
-          targetId={fullInspectId}
-          onClose={() => setFullInspectId(null)}
-          onSocialChange={() => void refreshFriendStatuses()}
+          targetId={fullInspectTarget.userId}
+          fallbackHint={fullInspectTarget.hint}
+          onClose={() => setFullInspectTarget(null)}
+          onSocialChange={() => void useSocialStore.getState().refreshAll({ silent: true })}
         />
       )}
     </>
@@ -1825,7 +2088,7 @@ const SOCIAL_OVERLAY_CSS = `
 /* ---- 1B. LIVE FISHING INVITE CARD STACK ---- */
 .soc-invite-stack {
   position: fixed;
-  top: calc(56px + env(safe-area-inset-top));
+  top: calc(92px + env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
   z-index: 43;
@@ -2442,8 +2705,24 @@ const SOCIAL_OVERLAY_CSS = `
 .soc-roster-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  gap: 7px;
   padding: 10px 14px 4px;
+}
+.soc-roster-tabs.is-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.soc-fr-hub-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  font-size: 11.5px;
+  color: #d1fae5;
 }
 .soc-roster-tabs button {
   min-height: 36px;
@@ -2816,7 +3095,7 @@ const SOCIAL_OVERLAY_CSS = `
 }
 .soc-sub-action-row {
   display: grid;
-  grid-template-columns: auto 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
 .soc-sub-act {
@@ -3318,12 +3597,19 @@ const SOCIAL_OVERLAY_CSS = `
   color: #a7f3d0;
 }
 @media (max-width: 680px) {
+  .soc-invite-card {
+    flex-wrap: wrap;
+  }
+  .soc-inv-acts {
+    width: 100%;
+    justify-content: flex-end;
+  }
   .soc-p8-mini-btn {
     height: 34px;
   }
   .soc-p8-pop {
     width: min(306px, calc(100vw - 20px));
-    max-height: min(320px, calc(100dvh - 210px));
+    max-height: min(290px, calc(100dvh - 235px));
     overflow-y: auto;
     touch-action: pan-y;
     -webkit-overflow-scrolling: touch;
@@ -3339,7 +3625,7 @@ const SOCIAL_OVERLAY_CSS = `
 }
 @media (max-height: 500px) {
   .soc-p8-pop {
-    max-height: calc(100dvh - 120px);
+    max-height: calc(100dvh - 160px);
     overflow-y: auto;
     touch-action: pan-y;
   }

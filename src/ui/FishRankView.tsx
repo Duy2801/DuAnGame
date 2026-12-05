@@ -38,13 +38,10 @@ import { pushAllDebounced } from '../services/online';
 import {
   acceptFriendRequest,
   anglerToAvatarLook,
-  fetchFriendsState,
   fetchRichLeaderboard,
-  removeFriend,
-  searchAnglers,
+  selectSocialAlertCount,
   sendFriendRequest,
-  toggleAnglerLike,
-  type FriendsState,
+  useSocialStore,
   type PublicAnglerSummary,
   type RichBoardKind,
   type RichLeaderboardRow,
@@ -53,6 +50,7 @@ import { useGame } from '../store';
 import { bus } from '../world/bus';
 import { sfx } from '../world/sfx';
 import { AvatarView } from './AvatarView';
+import { FriendsHubView } from './FriendsHubView';
 import { PlayerInspectModal } from './PlayerInspectModal';
 import { CosmeticThumb } from './WardrobeView';
 
@@ -540,23 +538,13 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
   const [boardSource, setBoardSource] = useState<'db' | 'hybrid' | 'local'>('local');
   const [boardLoading, setBoardLoading] = useState(true);
 
-  // Friends state
-  const [friendsState, setFriendsState] = useState<FriendsState>({
-    friends: [],
-    incoming: [],
-    outgoing: [],
-    source: 'local',
-  });
-  const [friendsLoading, setFriendsLoading] = useState(false);
-
-  // Search state
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<PublicAnglerSummary[]>([]);
-  const [searchLoading, setSearchLoading] = useState(false);
+  // Live synced Friends store
+  const storeFriends = useSocialStore((s) => s.friends);
+  const socialAlertCount = useSocialStore(selectSocialAlertCount);
+  const storeSocialRev = useSocialStore((s) => s.rev);
 
   // Inline busy & confirm flags
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
-  const [confirmUnfriendId, setConfirmUnfriendId] = useState<string | null>(null);
   const [titlesOpen, setTitlesOpen] = useState(false);
 
   // Player Profile Inspector Modal target
@@ -633,50 +621,14 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
     return () => {
       alive = false;
     };
-  }, [boardKind, wk, socialRev, g.fishing.week.points, g.stats.fish, g.fishing.biggest?.cm, g.player.level]);
+  }, [boardKind, wk, socialRev, storeSocialRev, g.fishing.week.points, g.stats.fish, g.fishing.biggest?.cm, g.player.level]);
 
-  // Tải danh sách bạn bè & lời mời (để hiện badge ngay trên tab Bạn Bè)
+  // Đồng bộ store Bạn Bè dùng chung khi mở bảng Xếp Hạng
   useEffect(() => {
-    let alive = true;
-    setFriendsLoading(true);
-    void fetchFriendsState(g)
-      .then((res) => {
-        if (alive) setFriendsState(res);
-      })
-      .finally(() => {
-        if (alive) setFriendsLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [socialRev, tab === 'friends']);
+    void useSocialStore.getState().refreshAll({ silent: true });
+  }, []);
 
-  // Tìm kiếm cần thủ có debounce 220ms
-  useEffect(() => {
-    const q = searchQuery.trim();
-    if (!q) {
-      setSearchResults([]);
-      setSearchLoading(false);
-      return;
-    }
-    let alive = true;
-    setSearchLoading(true);
-    const timer = window.setTimeout(() => {
-      void searchAnglers(q, g)
-        .then((list) => {
-          if (alive) setSearchResults(list);
-        })
-        .finally(() => {
-          if (alive) setSearchLoading(false);
-        });
-    }, 220);
-    return () => {
-      alive = false;
-      clearTimeout(timer);
-    };
-  }, [searchQuery, socialRev]);
-
-  // --- Social actions (Add Friend / Accept / Remove / Like) ---
+  // --- Social actions (Add Friend / Accept) ---
   const setBusy = (id: string, on: boolean) => {
     setBusyIds((prev) => ({ ...prev, [id]: on }));
   };
@@ -712,38 +664,6 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
       }
     } finally {
       setBusy(userId, false);
-    }
-  };
-
-  const handleQuickRemoveFriend = async (userId: string) => {
-    if (busyIds[userId]) return;
-    setBusy(userId, true);
-    try {
-      const res = await removeFriend(userId);
-      if (res.ok) {
-        sfx.click();
-        toast(res.message);
-        setConfirmUnfriendId(null);
-        bumpSocialRev();
-      } else {
-        toast(res.message, 'err');
-      }
-    } finally {
-      setBusy(userId, false);
-    }
-  };
-
-  const handleQuickLike = async (userId: string) => {
-    if (busyIds[`like:${userId}`]) return;
-    setBusy(`like:${userId}`, true);
-    try {
-      const res = await toggleAnglerLike(userId);
-      if (res.ok) {
-        sfx.coin();
-        bumpSocialRev();
-      }
-    } finally {
-      setBusy(`like:${userId}`, false);
     }
   };
 
@@ -1112,10 +1032,10 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
             }}
           >
             <span>👥 Bạn Bè</span>
-            {friendsState.incoming.length > 0 ? (
-              <em className="frx-tab-badge is-rose frx-num">{friendsState.incoming.length}</em>
-            ) : friendsState.friends.length > 0 ? (
-              <em className="frx-tab-rank frx-num">{friendsState.friends.length}</em>
+            {socialAlertCount > 0 ? (
+              <em className="frx-tab-badge is-rose frx-num">{socialAlertCount > 9 ? '9+' : socialAlertCount}</em>
+            ) : storeFriends.length > 0 ? (
+              <em className="frx-tab-rank frx-num">{storeFriends.length}</em>
             ) : null}
           </button>
         </nav>
@@ -1185,7 +1105,7 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
                     setRankScope('friends');
                   }}
                 >
-                  👥 Bạn Bè ({friendsState.friends.length})
+                  👥 Bạn Bè ({storeFriends.length})
                 </button>
               </div>
               <button
@@ -1541,7 +1461,6 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
                             userId: entry.id,
                             name: entry.name,
                             chibiId: entry.chibiId,
-                            biggestCm: entry.biggestCm,
                           });
                         }}
                       >
@@ -1995,324 +1914,7 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
       {/* ================================================================= */}
       {tab === 'friends' && (
         <div className="frx-body">
-          {/* Search Bar */}
-          <section className="frx-search-card">
-            <div className="frx-search-input-wrap">
-              <span className="frx-search-ico" aria-hidden="true">
-                🔍
-              </span>
-              <input
-                type="text"
-                className="frx-search-input"
-                value={searchQuery}
-                placeholder="Tìm cần thủ theo tên (VD: Ông Năm, Chị Hà, Thuyền Trưởng…)"
-                onFocus={() => bus.emit('typing', true)}
-                onBlur={() => bus.emit('typing', false)}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                aria-label="Tìm cần thủ theo tên"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  className="frx-search-clear"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="Xóa từ khóa"
-                >
-                  ✕
-                </button>
-              )}
-            </div>
-
-            {searchQuery.trim() && (
-              <div className="frx-search-results">
-                {searchLoading ? (
-                  <div className="frx-search-empty">Đang tìm cần thủ…</div>
-                ) : searchResults.length === 0 ? (
-                  <div className="frx-search-empty">
-                    Không tìm thấy cần thủ nào khớp "{searchQuery.trim()}".
-                  </div>
-                ) : (
-                  searchResults.map((u) => {
-                    const rodDef = ROD_BY_ID[u.rodId];
-                    const busy = Boolean(busyIds[u.userId]);
-                    return (
-                      <div key={u.userId} className="frx-search-row">
-                        <div
-                          className="frx-search-left"
-                          onClick={() => {
-                            sfx.click();
-                            openInspect(u.userId, u);
-                          }}
-                        >
-                          <AvatarView look={anglerToAvatarLook(u)} chibiId={u.chibiId} head scale={1.2} />
-                          <div>
-                            <b>
-                              {u.name} <small>Lv.{u.level}</small>
-                            </b>
-                            <span>
-                              🎣 {rodDef?.name ?? 'Cần Tre'} · 📏 {u.biggestCm}cm
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="frx-search-actions">
-                          <button
-                            type="button"
-                            className="frx-ico-btn is-view"
-                            onClick={() => {
-                              sfx.click();
-                              openInspect(u.userId, u);
-                            }}
-                          >
-                            👁️ Xem
-                          </button>
-
-                          {!u.isSelf && u.friendStatus === 'none' && (
-                            <button
-                              type="button"
-                              className="frx-btn-claim"
-                              disabled={busy}
-                              onClick={() => void handleQuickAddFriend(u)}
-                            >
-                              ➕ Kết Bạn
-                            </button>
-                          )}
-                          {!u.isSelf && u.friendStatus === 'pending_sent' && (
-                            <span className="frx-friend-pill is-pending">⏳ Đã gửi</span>
-                          )}
-                          {!u.isSelf && u.friendStatus === 'pending_received' && (
-                            <button
-                              type="button"
-                              className="frx-btn-claim"
-                              disabled={busy}
-                              onClick={() => void handleQuickAcceptFriend(u.userId)}
-                            >
-                              ✅ Đồng ý
-                            </button>
-                          )}
-                          {!u.isSelf && u.friendStatus === 'accepted' && (
-                            <span className="frx-friend-pill is-ok">💚 Bạn bè</span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            )}
-          </section>
-
-          {/* Pending Requests Strip (Only shown if incoming or outgoing > 0) */}
-          {(friendsState.incoming.length > 0 || friendsState.outgoing.length > 0) && (
-            <section className="frx-pending-card">
-              {friendsState.incoming.length > 0 && (
-                <div className="frx-pending-group">
-                  <h4>💌 Lời Mời Kết Bạn Chờ Duyệt ({friendsState.incoming.length})</h4>
-                  <div className="frx-pending-list">
-                    {friendsState.incoming.map((req) => {
-                      const busy = Boolean(busyIds[req.userId]);
-                      return (
-                        <div key={req.userId} className="frx-pending-row">
-                          <button
-                            type="button"
-                            className="frx-pending-user"
-                            onClick={() => {
-                              sfx.click();
-                              openInspect(req.userId, req);
-                            }}
-                          >
-                            <AvatarView look={anglerToAvatarLook(req)} chibiId={req.chibiId} head scale={1.15} />
-                            <div>
-                              <b>{req.name}</b>
-                              <small>
-                                Lv.{req.level} · 📏 {req.biggestCm}cm
-                              </small>
-                            </div>
-                          </button>
-                          <div className="frx-pending-btns">
-                            <button
-                              type="button"
-                              className="frx-btn-claim"
-                              disabled={busy}
-                              onClick={() => void handleQuickAcceptFriend(req.userId)}
-                            >
-                              ✅ Đồng ý
-                            </button>
-                            <button
-                              type="button"
-                              className="frx-btn-danger-sm"
-                              disabled={busy}
-                              onClick={() => void handleQuickRemoveFriend(req.userId)}
-                            >
-                              ✕ Từ chối
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {friendsState.outgoing.length > 0 && (
-                <div className="frx-pending-group">
-                  <h4>📤 Lời Mời Đã Gửi ({friendsState.outgoing.length})</h4>
-                  <div className="frx-outgoing-chips">
-                    {friendsState.outgoing.map((out) => (
-                      <div key={out.userId} className="frx-out-chip">
-                        <AvatarView look={anglerToAvatarLook(out)} chibiId={out.chibiId} head scale={0.95} />
-                        <b>{out.name}</b>
-                        <button
-                          type="button"
-                          disabled={Boolean(busyIds[out.userId])}
-                          onClick={() => void handleQuickRemoveFriend(out.userId)}
-                        >
-                          Hủy
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* Friends 2-Column Grid */}
-          <section className="frx-section-card">
-            <div className="frx-sec-head">
-              <h4>💚 Danh Sách Bạn Bè ({friendsState.friends.length})</h4>
-              <span>Chạm vào bạn bè để xem đồ &amp; so kè kỷ lục</span>
-            </div>
-
-            {friendsLoading && friendsState.friends.length === 0 ? (
-              <div className="frx-empty-box">
-                <span className="frx-spin" aria-hidden="true" />
-                <b>Đang tải danh sách bạn bè…</b>
-              </div>
-            ) : friendsState.friends.length === 0 ? (
-              <div className="frx-empty-box">
-                <span className="frx-empty-emoji">🤝</span>
-                <b>Bạn chưa kết bạn với cần thủ nào!</b>
-                <p>Tìm tên ở ô phía trên hoặc ghé Bảng Xếp Hạng để kết bạn &amp; thả tim cho đối thủ yêu thích.</p>
-                <button
-                  type="button"
-                  className="frx-cta-gold"
-                  onClick={() => {
-                    sfx.click();
-                    setTab('rank');
-                  }}
-                >
-                  🏆 Xem Bảng Xếp Hạng
-                </button>
-              </div>
-            ) : (
-              <div className="frx-friends-grid">
-                {friendsState.friends.map((f) => {
-                  const rodDef = ROD_BY_ID[f.rodId];
-                  const titleDef = f.activeTitle ? TITLE_BY_ID[f.activeTitle] : null;
-                  const isConfirm = confirmUnfriendId === f.userId;
-                  const busyLike = Boolean(busyIds[`like:${f.userId}`]);
-                  const busyRm = Boolean(busyIds[f.userId]);
-
-                  return (
-                    <article key={f.userId} className="frx-friend-card">
-                      <div
-                        className="frx-fc-top"
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => {
-                          sfx.click();
-                          openInspect(f.userId, f);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            sfx.click();
-                            openInspect(f.userId, f);
-                          }
-                        }}
-                      >
-                        <div className="frx-fc-ava">
-                          <AvatarView look={anglerToAvatarLook(f)} chibiId={f.chibiId} head scale={1.55} />
-                        </div>
-                        <div className="frx-fc-meta">
-                          <div className="frx-fc-name-row">
-                            <b title={f.name}>{f.name}</b>
-                            <span className="frx-row-lv frx-num">Lv.{f.level}</span>
-                          </div>
-                          {titleDef && (
-                            <span
-                              className="frx-row-title"
-                              style={{ color: TIER_COLOR[titleDef.tier] }}
-                            >
-                              🏷️ {titleDef.name}
-                            </span>
-                          )}
-                          <div className="frx-fc-gear">
-                            <RodVisual
-                              rodId={f.rodId}
-                              rarity={rodDef?.rarity ?? 'N'}
-                              width={34}
-                              height={18}
-                              reelId={f.reelId}
-                            />
-                            <span>{rodDef?.name ?? 'Cần Tre'}</span>
-                            {f.rodEnchant && <RodEnchantBadge enchantId={f.rodEnchant} size="xs" />}
-                          </div>
-                          <div className="frx-fc-stats frx-num">
-                            <span>📏 {f.biggestCm}cm</span>
-                            <span>🐟 {fmt(f.fishCount)}</span>
-                            <span>❤️ {fmt(f.likesCount)}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="frx-fc-actions">
-                        <button
-                          type="button"
-                          className="frx-btn-ghost is-sm"
-                          onClick={() => {
-                            sfx.click();
-                            openInspect(f.userId, f);
-                          }}
-                        >
-                          👁️ Xem Hồ Sơ
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={busyLike}
-                          className={`frx-btn-like ${f.isLikedByMe ? 'is-liked' : ''}`}
-                          onClick={() => void handleQuickLike(f.userId)}
-                        >
-                          {f.isLikedByMe ? '💖 Đã Thích' : '❤️ Thả Tim'}
-                        </button>
-
-                        {isConfirm ? (
-                          <button
-                            type="button"
-                            disabled={busyRm}
-                            className="frx-btn-danger-sm"
-                            onClick={() => void handleQuickRemoveFriend(f.userId)}
-                          >
-                            Xác nhận hủy?
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="frx-btn-unfriend"
-                            onClick={() => setConfirmUnfriendId(f.userId)}
-                          >
-                            Hủy bạn
-                          </button>
-                        )}
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+          <FriendsHubView embedded onClose={onClose} />
         </div>
       )}
 
@@ -4594,10 +4196,14 @@ const SOCIAL_ARENA_CSS = `
   .frx-root .frx-pod-col.rank-1 {
     order: -1;
   }
-  .frx-root .frx-pod-avatar {
+  .frx-root .frx-pod-avatar,
+  .frx-root .frx-pod-avatar.rank-1 {
     min-height: 112px;
   }
-  .frx-root .frx-pod-plinth {
+  .frx-root .frx-pod-plinth,
+  .frx-root .frx-pod-plinth.rank-1,
+  .frx-root .frx-pod-plinth.rank-2,
+  .frx-root .frx-pod-plinth.rank-3 {
     min-height: 0;
     padding: 10px 12px;
   }
@@ -4657,8 +4263,12 @@ const SOCIAL_ARENA_CSS = `
 }
 
 @media (max-height: 500px) {
-  .frx-root .frx-pod-avatar { min-height: 102px; }
-  .frx-root .frx-pod-plinth { min-height: 0; padding: 8px 10px; }
+  .frx-root .frx-pod-avatar,
+  .frx-root .frx-pod-avatar.rank-1 { min-height: 102px; }
+  .frx-root .frx-pod-plinth,
+  .frx-root .frx-pod-plinth.rank-1,
+  .frx-root .frx-pod-plinth.rank-2,
+  .frx-root .frx-pod-plinth.rank-3 { min-height: 0; padding: 8px 10px; }
   .frx-root .frx-tab-rail,
   .frx-root .frx-cat-pills {
     flex-wrap: nowrap;

@@ -425,6 +425,25 @@ set code_hash = excluded.code_hash,
     once_per_account = excluded.once_per_account,
     note = excluded.note;
 
+-- Khởi tạo mã quà tặng 10.000 Ngọc (Kim Cương) chống spam, mỗi nhân vật/tài khoản 1 lần duy nhất
+insert into public.gift_codes (id, code_hash, salt, reward_gold, reward_gems, once_per_account, note)
+values (
+  'gift_ngoc_10k_2026',
+  'a8cd617f48a12c115210a23e4151ba8bd32d0e00e22474503c8b4587c4334a4d',
+  'ntmh_ngoc10k_2026_b34a71445cc2',
+  0,
+  10000,
+  true,
+  'Quà tặng 10.000 Ngọc (Kim Cương) — chống spam & mỗi nhân vật chỉ nhận 1 lần duy nhất'
+)
+on conflict (id) do update
+set code_hash = excluded.code_hash,
+    salt = excluded.salt,
+    reward_gold = excluded.reward_gold,
+    reward_gems = excluded.reward_gems,
+    once_per_account = excluded.once_per_account,
+    note = excluded.note;
+
 -- ví cho tài khoản đã có (lấy số dư từ save gần nhất — chỉ 1 lần, dòng đã có giữ nguyên)
 insert into public.wallets (user_id, gold, gems)
 select u.id,
@@ -1207,30 +1226,48 @@ begin
     );
   end if;
 
-  -- 4. Kiểm tra thời hạn nếu có
+  -- 4. Bắt buộc tài khoản đã tạo nhân vật trong game (chặn bot tạo acc rỗng gọi thẳng RPC spam code)
+  if not exists (select 1 from public.characters c where c.user_id = uid)
+     and not exists (select 1 from public.saves s where s.user_id = uid and (s.data #>> '{profile,created}') = 'true') then
+    return jsonb_build_object(
+      'ok', false,
+      'code', 'NO_CHARACTER',
+      'error', 'Hãy tạo nhân vật vào game trước khi nhập giftcode!'
+    );
+  end if;
+
+  -- 5. Kiểm tra thời hạn nếu có
   if gc.expires_at is not null and now() > gc.expires_at then
-    raise exception 'Mã giftcode đã hết hạn sử dụng' using errcode = 'check_violation';
+    return jsonb_build_object('ok', false, 'code', 'EXPIRED', 'error', 'Mã giftcode đã hết hạn sử dụng');
   end if;
 
-  -- 5. Kiểm tra giới hạn số lượt dùng toàn server nếu có
+  -- 6. Kiểm tra giới hạn số lượt dùng toàn server nếu có
   if gc.max_uses is not null and gc.used_count >= gc.max_uses then
-    raise exception 'Mã giftcode đã hết lượt sử dụng' using errcode = 'check_violation';
+    return jsonb_build_object('ok', false, 'code', 'EXHAUSTED', 'error', 'Mã giftcode đã hết lượt sử dụng');
   end if;
 
-  -- 6. Kiểm tra: mỗi tài khoản chỉ được sử dụng mã code đó 1 lần duy nhất trong DB
+  -- 7. Kiểm tra: mỗi nhân vật/tài khoản chỉ được sử dụng mã code đó 1 lần duy nhất trong DB
   if gc.once_per_account and exists (select 1 from public.redeemed_giftcodes where user_id = uid and code_id = gc.id) then
-    raise exception 'Mỗi tài khoản chỉ được sử dụng mã code này 1 lần duy nhất!' using errcode = 'check_violation';
+    return jsonb_build_object(
+      'ok', false,
+      'code', 'ALREADY_REDEEMED',
+      'error', 'Mỗi nhân vật chỉ được sử dụng mã code này 1 lần duy nhất!'
+    );
   end if;
 
-  -- 7. Nhập đúng -> Reset bộ đếm lỗi của tài khoản
+  -- 8. Nhập đúng -> Reset bộ đếm lỗi của tài khoản
   update public.giftcode_attempts set fail_count = 0, locked_until = now() - interval '1 second' where user_id = uid;
 
-  -- 8. Ghi nhận lịch sử nhận quà nguyên tử (chống trùng tuyệt đối ngay cả khi gửi song song)
+  -- 9. Ghi nhận lịch sử nhận quà nguyên tử (chống trùng tuyệt đối ngay cả khi gửi song song)
   insert into public.redeemed_giftcodes (user_id, code_id, reward_gold, reward_gems)
   values (uid, gc.id, gc.reward_gold, gc.reward_gems)
   on conflict (user_id, code_id) do nothing;
   if not found then
-    raise exception 'Mỗi tài khoản chỉ được sử dụng mã code này 1 lần duy nhất!' using errcode = 'check_violation';
+    return jsonb_build_object(
+      'ok', false,
+      'code', 'ALREADY_REDEEMED',
+      'error', 'Mỗi nhân vật chỉ được sử dụng mã code này 1 lần duy nhất!'
+    );
   end if;
 
   -- 9. Tăng số lần sử dụng trong DB
@@ -1328,6 +1365,12 @@ begin
     perform set_config('nt.server_write', '1', true);
     update public.saves
     set data = cur_data,
+        updated_at = now()
+    where user_id = uid;
+    update public.characters
+    set gold = least(gold + gc.reward_gold, 1000000000000),
+        gems = least(gems + gc.reward_gems, 10000000),
+        save_data = cur_data,
         updated_at = now()
     where user_id = uid;
     perform set_config('nt.server_write', '', true);
