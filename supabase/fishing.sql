@@ -23,7 +23,7 @@ create table if not exists public.rod_defs (
   id     text primary key,
   name   text not null,
   emoji  text not null,
-  rarity text not null check (rarity in ('N', 'R', 'SR', 'SSR', 'UR')),
+  rarity text not null check (rarity in ('N', 'R', 'SR', 'SSR', 'UR', 'MYTHIC')),
   zone   numeric not null default 0,
   size   numeric not null default 0,
   slow   numeric not null default 1,
@@ -32,6 +32,22 @@ create table if not exists public.rod_defs (
   descr  text not null default '',
   sort   int not null default 0
 );
+
+-- Nâng cấp constraint rarity của rod_defs (idempotent) để hỗ trợ bậc MYTHIC trên DB đã tạo từ trước
+do $$
+declare c record;
+begin
+  for c in
+    select conname from pg_constraint
+    where conrelid = 'public.rod_defs'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) ilike '%rarity%'
+  loop
+    execute format('alter table public.rod_defs drop constraint if exists %I', c.conname);
+  end loop;
+  alter table public.rod_defs
+    add constraint rod_defs_rarity_check check (rarity in ('N', 'R', 'SR', 'SSR', 'UR', 'MYTHIC'));
+end $$;
 
 create table if not exists public.rod_fish_rates (
   rod_id  text not null references public.rod_defs (id) on delete cascade,
@@ -117,8 +133,9 @@ insert into public.rod_defs (id, name, emoji, rarity, zone, size, slow, bite, mi
   ('rod_silver',   'Cần bạc',           '🥈', 'SR',  0.1,  0.65, 0.84, 0.68, 0.6,  'Ánh bạc thu hút cá lớn', 8),
   ('rod_gold',     'Cần Hoàng Kim',     '🏆', 'SSR', 0.12, 0.85, 0.8,  0.6,  0.5,  'Cá to tìm tới như nam châm', 9),
   ('rod_jade',     'Cần Ngọc Bích',     '💚', 'SSR', 0.13, 0.95, 0.78, 0.55, 0.45, 'Báu vật của ngư phủ', 10),
-  ('rod_dragon',   'Cần Long Vương',    '🐉', 'UR',  0.16, 1.2,  0.7,  0.45, 0.35, 'Vua của các loài cần', 11),
-  ('rod_poseidon', 'Cần Thần Biển',     '🔱', 'UR',  0.18, 1.5,  0.65, 0.4,  0.25, 'Thần biển ban tặng — huyền thoại', 12)
+  ('rod_dragon',   'Cần Long Vương',            '🐉', 'UR',     0.16, 1.2,  0.7,  0.45, 0.35, 'Vua của các loài cần', 11),
+  ('rod_poseidon', 'Cần Thần Biển',             '🔱', 'UR',     0.18, 1.5,  0.65, 0.4,  0.25, 'Thần biển ban tặng — huyền thoại', 12),
+  ('rod_genesis',  'Cần Khởi Nguyên Tối Thượng','👑', 'MYTHIC', 0.3,  2.3,  0.45, 0.17, 0.06, 'Tuyệt phẩm tối thượng của Vũ Trụ — Thức tỉnh sức mạnh cực hạn thu hút Thần Ngư huyền thoại!', 13)
 on conflict (id) do update set
   name = excluded.name, emoji = excluded.emoji, rarity = excluded.rarity, zone = excluded.zone, size = excluded.size,
   slow = excluded.slow, bite = excluded.bite, miss = excluded.miss, descr = excluded.descr, sort = excluded.sort;
@@ -186,6 +203,7 @@ on conflict (id) do update set
 -- | rod_jade SSR  | 46.8045 | 29.0     | 17.0  | 7.0   | 0.190     | 0.0055  | 0.00385   | 0.00165  |
 -- | rod_dragon UR | 42.2525 | 30.0     | 19.0  | 8.5   | 0.240     | 0.0075  | 0.00525   | 0.00225  |
 -- | rod_poseidon UR| 37.6900| 31.0     | 21.0  | 10.0  | 0.300     | 0.0100  | 0.00700   | 0.00300  |
+-- | rod_genesis MY | 24.3500| 32.0     | 26.0  | 16.0  | 1.500     | 0.1500  | 0.10500   | 0.04500  |
 -- Tỉ phần trong bậc: common bống 14 / diếc 40 / rô 28 / rô phi 18 · uncommon chép 45 / lóc 30 / trê 25 ·
 -- rare hồi 45 / tai tượng 33 / mập 22 · epic koi 45 / đuối 33 / tầm 22 · legendary rồng 60 / tra dầu 40 ·
 -- mythic Thủy Quái 70 / Kim Long 30.
@@ -202,7 +220,8 @@ with share (rod_id, uncommon, rare, epic, legendary, mythic) as (values
   ('rod_gold',     28.5, 16.0, 6.2,  0.160, 0.0045),
   ('rod_jade',     29.0, 17.0, 7.0,  0.190, 0.0055),
   ('rod_dragon',   30.0, 19.0, 8.5,  0.240, 0.0075),
-  ('rod_poseidon', 31.0, 21.0, 10.0, 0.300, 0.0100)
+  ('rod_poseidon', 31.0, 21.0, 10.0, 0.300, 0.0100),
+  ('rod_genesis',  32.0, 26.0, 16.0, 1.500, 0.1500)
 ), frac (fish_id, part) as (values
   ('fish_goby', 0.14), ('fish_crucian', 0.40), ('fish_perch', 0.28), ('fish_tilapia', 0.18),
   ('fish_carp', 0.45), ('fish_snakehead', 0.30), ('fish_catfish', 0.25),
@@ -260,6 +279,8 @@ create table if not exists public.wallets (
 -- (bổ sung) đồng hồ "xô token" cho trần tăng vàng/kim cương của sync_wallet
 alter table public.wallets add column if not exists gold_clock timestamptz not null default now() - interval '5 minutes';
 alter table public.wallets add column if not exists gems_clock timestamptz not null default now() - interval '1 hour';
+alter table public.wallets drop constraint if exists wallets_gems_upper;
+alter table public.wallets add constraint wallets_gems_upper check (gems <= 10000000) not valid;
 
 create table if not exists public.fishing_casts (
   id          uuid primary key default gen_random_uuid(),
@@ -312,6 +333,14 @@ create table if not exists public.gift_codes (
   note             text not null default '',
   created_at       timestamptz not null default now()
 );
+alter table public.gift_codes add column if not exists reward_items     jsonb not null default '{}'::jsonb;
+alter table public.gift_codes add column if not exists reward_titles    jsonb not null default '[]'::jsonb;
+alter table public.gift_codes add column if not exists once_per_account boolean not null default true;
+alter table public.gift_codes add column if not exists max_uses         int default null;
+alter table public.gift_codes add column if not exists used_count       int not null default 0;
+alter table public.gift_codes add column if not exists active           boolean not null default true;
+alter table public.gift_codes add column if not exists expires_at       timestamptz default null;
+alter table public.gift_codes add column if not exists note             text not null default '';
 
 -- Bảng ghi nhận lịch sử tài khoản đã nhận mã (khóa chính (user_id, code_id) chặn nhận trùng cấp Database)
 create table if not exists public.redeemed_giftcodes (
@@ -322,6 +351,9 @@ create table if not exists public.redeemed_giftcodes (
   redeemed_at timestamptz not null default now(),
   primary key (user_id, code_id)
 );
+alter table public.redeemed_giftcodes add column if not exists reward_gold bigint not null default 0;
+alter table public.redeemed_giftcodes add column if not exists reward_gems int not null default 0;
+alter table public.redeemed_giftcodes add column if not exists redeemed_at timestamptz not null default now();
 
 -- Bảng chống spam & chống hack dò mã (Brute-force) cấp Database cho từng tài khoản
 create table if not exists public.giftcode_attempts (
@@ -330,6 +362,9 @@ create table if not exists public.giftcode_attempts (
   locked_until timestamptz not null default now() - interval '1 second',
   last_attempt timestamptz not null default now()
 );
+alter table public.giftcode_attempts add column if not exists fail_count   int not null default 0;
+alter table public.giftcode_attempts add column if not exists locked_until timestamptz not null default now() - interval '1 second';
+alter table public.giftcode_attempts add column if not exists last_attempt timestamptz not null default now();
 
 -- Khởi tạo mã quà tặng 10.000 Vàng & 10.000 Kim cương trên Database (Mã hóa SHA-256 có Salt, mỗi tài khoản 1 lần)
 insert into public.gift_codes (id, code_hash, salt, reward_gold, reward_gems, once_per_account, note)
@@ -369,6 +404,27 @@ set code_hash = excluded.code_hash,
     once_per_account = excluded.once_per_account,
     note = excluded.note;
 
+-- Khởi tạo mã quà tặng Thần Thoại 2026: 1 Cần Khởi Nguyên Tối Thượng [MYTHIC] Vĩnh Viễn trên Database (SHA-256 có Salt, mỗi tài khoản 1 lần)
+insert into public.gift_codes (id, code_hash, salt, reward_gold, reward_gems, reward_items, once_per_account, note)
+values (
+  'gift_mythic_rod_2026',
+  '6ea2634574e19abb219160f452eff3651e69a26576748b145995245aa53f6d3b',
+  'ntmh_salt_giftcode_v1_secure_2026_x9k',
+  0,
+  0,
+  '{"rod":"rod_genesis"}'::jsonb,
+  true,
+  'Quà Thần Thoại 2026: Tặng 1 Cần Khởi Nguyên Tối Thượng [MYTHIC] Vĩnh Viễn (Lưu DB, mỗi tài khoản 1 lần duy nhất)'
+)
+on conflict (id) do update
+set code_hash = excluded.code_hash,
+    salt = excluded.salt,
+    reward_gold = excluded.reward_gold,
+    reward_gems = excluded.reward_gems,
+    reward_items = excluded.reward_items,
+    once_per_account = excluded.once_per_account,
+    note = excluded.note;
+
 -- ví cho tài khoản đã có (lấy số dư từ save gần nhất — chỉ 1 lần, dòng đã có giữ nguyên)
 insert into public.wallets (user_id, gold, gems)
 select u.id,
@@ -395,7 +451,7 @@ end $$;
 
 create or replace function public.nt_rarity_rank(p text)
 returns int language sql immutable set search_path = ''
-as $$ select case p when 'N' then 0 when 'R' then 1 when 'SR' then 2 when 'SSR' then 3 when 'UR' then 4 else -1 end $$;
+as $$ select case p when 'N' then 0 when 'R' then 1 when 'SR' then 2 when 'SSR' then 3 when 'UR' then 4 when 'MYTHIC' then 5 else -1 end $$;
 
 create or replace function public.nt_week_key(p_ts timestamptz default now())
 returns text language sql stable set search_path = ''
@@ -565,7 +621,7 @@ begin
                             'wallet', jsonb_build_object('gold', w.gold, 'gems', w.gems));
 end $$;
 
--- Đồng bộ ví vàng / kim cương chính xác từ client lên DB
+-- Đồng bộ ví vàng / kim cương an toàn (Token-Bucket giới hạn mức tăng chống bơm vàng/kim cương qua DevTools!)
 create or replace function public.sync_wallet(p_gold bigint, p_gems int)
 returns jsonb language plpgsql security definer set search_path = ''
 as $$
@@ -574,19 +630,63 @@ declare
   w public.wallets;
   g bigint;
   e int;
+  sec_g double precision;
+  sec_e double precision;
+  allow_g bigint;
+  allow_e int;
+  capped boolean := false;
+  next_gold_clock timestamptz;
+  next_gems_clock timestamptz;
 begin
-  if (p_gold is not null and p_gold < 0) or (p_gems is not null and p_gems < 0) then
+  if (p_gold is not null and (p_gold < 0 or p_gold > 1000000000000))
+     or (p_gems is not null and (p_gems < 0 or p_gems > 10000000)) then
     raise exception 'Số dư không hợp lệ' using errcode = 'check_violation';
   end if;
   w := public.nt_wallet_lock(uid);
   perform public.nt_inv_purge(uid);
   g := coalesce(p_gold, w.gold);
   e := coalesce(p_gems, w.gems);
+  next_gold_clock := coalesce(w.gold_clock, now() - interval '5 minutes');
+  next_gems_clock := coalesce(w.gems_clock, now() - interval '1 hour');
+
+  -- Giảm số dư (chi tiêu mua đồ trên client) luôn được chấp nhận;
+  -- Tăng số dư bị giới hạn nghiêm ngặt theo xô thời gian thuần túy (KHÔNG có cộng cứng mỗi lần gọi — chặn spam lặp!)
+  -- (giftcode & bán cá server cộng trực tiếp không qua hàm này!)
+  if g > w.gold then
+    sec_g := greatest(0, least(3600, extract(epoch from (now() - next_gold_clock))));
+    allow_g := least(500000::bigint, floor(sec_g * 1500)::bigint);
+    if g - w.gold > allow_g then
+      g := w.gold + allow_g;
+      capped := true;
+      next_gold_clock := now();
+    else
+      next_gold_clock := least(now(), next_gold_clock + make_interval(secs => greatest(0.1, (g - w.gold)::double precision / 1500.0)));
+    end if;
+  end if;
+
+  if e > w.gems then
+    sec_e := greatest(0, least(86400, extract(epoch from (now() - next_gems_clock))));
+    allow_e := least(120, floor(sec_e / 90.0)::int);
+    if e - w.gems > allow_e then
+      e := w.gems + allow_e;
+      capped := true;
+      next_gems_clock := now();
+    else
+      next_gems_clock := least(now(), next_gems_clock + make_interval(secs => greatest(1.0, (e - w.gems)::double precision * 90.0)));
+    end if;
+  end if;
+
+  g := least(greatest(g, 0), 1000000000000);
+  e := least(greatest(e, 0), 10000000);
 
   update public.wallets
-  set gold = least(greatest(g, 0), 1000000000000), gems = greatest(e, 0), synced_at = now()
+  set gold = g,
+      gems = e,
+      gold_clock = next_gold_clock,
+      gems_clock = next_gems_clock,
+      synced_at = now()
   where user_id = uid;
-  return jsonb_build_object('gold', least(greatest(g, 0), 1000000000000), 'gems', greatest(e, 0), 'capped', false);
+  return jsonb_build_object('gold', g, 'gems', e, 'capped', capped);
 end $$;
 
 -- mua mồi: p_qty = số GÓI (mỗi gói = shop_items.qty con mồi, giá price_gold)
@@ -715,6 +815,9 @@ declare
   uid uuid := public.nt_uid();
   r public.inventory_slots;
 begin
+  if p_slot is null or p_slot < 0 or p_slot > 29 then
+    raise exception 'Số ô rương không hợp lệ' using errcode = 'check_violation';
+  end if;
   perform public.nt_wallet_lock(uid);
   perform public.nt_inv_purge(uid);
   select * into r from public.inventory_slots where user_id = uid and slot = p_slot for update;
@@ -737,6 +840,9 @@ declare
   uid uuid := public.nt_uid();
   r public.inventory_slots;
 begin
+  if p_slot is null or p_slot < 0 or p_slot > 29 then
+    raise exception 'Số ô rương không hợp lệ' using errcode = 'check_violation';
+  end if;
   if p_qty is not null and p_qty < 1 then
     raise exception 'Số lượng không hợp lệ' using errcode = 'check_violation';
   end if;
@@ -766,6 +872,9 @@ declare
   n int;
   gained bigint;
 begin
+  if p_slot is null or p_slot < 0 or p_slot > 29 then
+    raise exception 'Số ô rương không hợp lệ' using errcode = 'check_violation';
+  end if;
   w := public.nt_wallet_lock(uid);
   perform public.nt_inv_purge(uid);
   select * into r from public.inventory_slots where user_id = uid and slot = p_slot for update;
@@ -890,6 +999,9 @@ declare
   kg numeric;
   best numeric;
 begin
+  if p_cast_id is null then
+    raise exception 'Thiếu mã lượt câu' using errcode = 'check_violation';
+  end if;
   perform public.nt_wallet_lock(uid);
   perform public.nt_inv_purge(uid);
   select * into c from public.fishing_casts where id = p_cast_id and user_id = uid for update;
@@ -934,7 +1046,8 @@ begin
   values (uid, c.fish_id, c.cm, kg, pts, c.rod_id, public.nt_week_key(now()));
   update public.fishing_casts set used = true, finished_at = now(), result = 'caught' where id = c.id;
 
-  -- Tự động cập nhật điểm tuần vào weekly_scores để đồng bộ tuyệt đối với Bảng Vinh Danh
+  -- Tự động cập nhật điểm tuần vào weekly_scores (ghi nội bộ tin cậy) để đồng bộ tuyệt đối với Bảng Vinh Danh
+  perform set_config('nt.server_write', '1', true);
   insert into public.weekly_scores (user_id, week_key, name, scores, updated_at)
   values (
     uid,
@@ -950,6 +1063,7 @@ begin
       ),
       name = coalesce(nullif(public.weekly_scores.name, ''), (select coalesce(nullif(name, ''), username, 'Ẩn danh') from public.players where user_id = uid), 'Ẩn danh'),
       updated_at = now();
+  perform set_config('nt.server_write', '', true);
 
   return jsonb_build_object('caught', true, 'fish_id', f.id, 'name', f.name, 'emoji', f.emoji, 'rarity', f.rarity,
                             'cm', c.cm, 'kg', kg, 'points', pts, 'record', c.cm > coalesce(best, 0), 'slot', s,
@@ -1000,30 +1114,45 @@ declare
   cur_data jsonb;
   lock_sec int;
   new_lock timestamptz;
+  v_rod_id text := null;
+  v_rod_name text := null;
+  v_rod_emoji text := null;
+  v_rod_rarity text := null;
+  v_existing_rod_slot_id uuid := null;
+  v_free int[];
+  v_redeemed jsonb;
+  v_rods jsonb;
+  v_parts text[] := '{}'::text[];
+  v_msg text;
 begin
-  if p_code is null or length(trim(p_code)) = 0 then
-    raise exception 'Hãy nhập mã giftcode' using errcode = 'check_violation';
+  if p_code is null or length(trim(p_code)) = 0 or length(p_code) > 64 then
+    raise exception 'Mã giftcode không hợp lệ' using errcode = 'check_violation';
   end if;
 
-  -- 1. Chống Spam / Brute-force cấp Database: Khóa và kiểm tra lịch sử thử của tài khoản
+  -- 1. Chống Spam / Brute-force & Race Condition cấp Database: khởi tạo nguyên tử rồi khóa dòng FOR UPDATE
+  insert into public.giftcode_attempts (user_id, fail_count, locked_until, last_attempt)
+  values (uid, 0, now() - interval '1 second', now() - interval '2 seconds')
+  on conflict (user_id) do nothing;
   select * into att from public.giftcode_attempts where user_id = uid for update;
-  if not found then
-    insert into public.giftcode_attempts (user_id, fail_count, locked_until, last_attempt)
-    values (uid, 0, now() - interval '1 second', now() - interval '2 seconds')
-    returning * into att;
-  end if;
 
-  -- Nếu đang trong thời gian bị phạt khóa do nhập sai nhiều lần
+  -- Nếu đang trong thời gian bị phạt khóa do nhập sai nhiều lần (trả JSON ok=false thay vì RAISE để không rollback trạng thái khóa!)
   if now() < att.locked_until then
     lock_sec := ceil(extract(epoch from (att.locked_until - now())))::int;
-    raise exception 'Tài khoản đang bị khóa tạm thời trong % giây do nhập sai nhiều lần liên tiếp!', lock_sec
-      using errcode = 'P0429';
+    return jsonb_build_object(
+      'ok', false,
+      'code', 'LOCKED',
+      'locked_sec', lock_sec,
+      'error', format('Tài khoản đang bị khóa tạm thời trong %s giây do nhập sai nhiều lần liên tiếp!', lock_sec)
+    );
   end if;
 
   -- Chặn spam click quá nhanh (< 1.5 giây giữa các lần bấm)
   if now() < att.last_attempt + interval '1.5 seconds' then
-    raise exception 'Bạn đang thao tác quá nhanh, vui lòng đợi 2 giây!'
-      using errcode = 'P0429';
+    return jsonb_build_object(
+      'ok', false,
+      'code', 'RATE_LIMIT',
+      'error', 'Bạn đang thao tác quá nhanh, vui lòng đợi 2 giây!'
+    );
   end if;
 
   -- Ghi nhận thời điểm thử gần nhất
@@ -1036,12 +1165,13 @@ begin
     '[\s\-_]', '', 'g'
   ));
 
-  -- 3. Tra cứu trong bảng public.gift_codes lưu trên Database bằng hash salted SHA-256
+  -- 3. Tra cứu & KHÓA DÒNG (FOR UPDATE) chống race condition vượt max_uses khi nhiều người bấm cùng lúc
   select * into gc from public.gift_codes
   where code_hash = encode(sha256((salt || ':' || clean)::bytea), 'hex')
-    and active = true;
+    and active = true
+  for update;
 
-  -- Nếu mã KHÔNG TỒN TẠI HOẶC SAI: Phạt tăng dần chống dò mã (Anti-Brute-Force)
+  -- Nếu mã KHÔNG TỒN TẠI HOẶC SAI: COMMIT bộ đếm phạt chống dò mã (Anti-Brute-Force) rồi trả JSON ok=false!
   if not found then
     att.fail_count := att.fail_count + 1;
     if att.fail_count = 3 then
@@ -1060,11 +1190,21 @@ begin
 
     if att.fail_count >= 3 then
       lock_sec := ceil(extract(epoch from (new_lock - now())))::int;
-      raise exception 'Mã giftcode không chính xác! Bạn đã nhập sai % lần. Tạm khóa trong % giây!', att.fail_count, lock_sec
-        using errcode = 'check_violation';
+      return jsonb_build_object(
+        'ok', false,
+        'code', 'LOCKED',
+        'fail_count', att.fail_count,
+        'locked_sec', lock_sec,
+        'error', format('Mã giftcode không chính xác! Bạn đã nhập sai %s lần. Tạm khóa trong %s giây!', att.fail_count, lock_sec)
+      );
     end if;
 
-    raise exception 'Mã giftcode không tồn tại hoặc đã hết hạn' using errcode = 'check_violation';
+    return jsonb_build_object(
+      'ok', false,
+      'code', 'INVALID',
+      'fail_count', att.fail_count,
+      'error', 'Mã giftcode không tồn tại hoặc đã hết hạn'
+    );
   end if;
 
   -- 4. Kiểm tra thời hạn nếu có
@@ -1085,9 +1225,13 @@ begin
   -- 7. Nhập đúng -> Reset bộ đếm lỗi của tài khoản
   update public.giftcode_attempts set fail_count = 0, locked_until = now() - interval '1 second' where user_id = uid;
 
-  -- 8. Ghi nhận lịch sử nhận quà vào bảng redeemed_giftcodes trong Database
+  -- 8. Ghi nhận lịch sử nhận quà nguyên tử (chống trùng tuyệt đối ngay cả khi gửi song song)
   insert into public.redeemed_giftcodes (user_id, code_id, reward_gold, reward_gems)
-  values (uid, gc.id, gc.reward_gold, gc.reward_gems);
+  values (uid, gc.id, gc.reward_gold, gc.reward_gems)
+  on conflict (user_id, code_id) do nothing;
+  if not found then
+    raise exception 'Mỗi tài khoản chỉ được sử dụng mã code này 1 lần duy nhất!' using errcode = 'check_violation';
+  end if;
 
   -- 9. Tăng số lần sử dụng trong DB
   update public.gift_codes set used_count = used_count + 1 where id = gc.id;
@@ -1096,17 +1240,55 @@ begin
   perform public.nt_wallet_lock(uid);
   update public.wallets
   set gold = least(gold + gc.reward_gold, 1000000000000),
-      gems = gems + gc.reward_gems,
+      gems = least(gems + gc.reward_gems, 10000000),
       gold_clock = now(),
       gems_clock = now(),
       synced_at = now()
   where user_id = uid;
 
+  -- 10b. Xử lý phần thưởng cần câu vĩnh viễn trong reward_items (nếu có)
+  if jsonb_typeof(gc.reward_items) = 'object' and gc.reward_items ? 'rod' then
+    v_rod_id := nullif(trim(gc.reward_items ->> 'rod'), '');
+  end if;
+
+  if v_rod_id is not null then
+    select name, emoji, rarity into v_rod_name, v_rod_emoji, v_rod_rarity
+    from public.rod_defs where id = v_rod_id;
+
+    perform public.nt_inv_purge(uid);
+    select id into v_existing_rod_slot_id
+    from public.inventory_slots
+    where user_id = uid and kind = 'rod' and item_id = v_rod_id and expires_at is null
+    limit 1;
+
+    if v_existing_rod_slot_id is not null then
+      update public.inventory_slots set equipped = false
+      where user_id = uid and kind = 'rod' and equipped and id <> v_existing_rod_slot_id;
+      update public.inventory_slots set equipped = true
+      where id = v_existing_rod_slot_id;
+    else
+      v_free := public.nt_inv_free_slots(uid);
+      if coalesce(array_length(v_free, 1), 0) > 0 then
+        update public.inventory_slots set equipped = false
+        where user_id = uid and kind = 'rod' and equipped;
+        insert into public.inventory_slots (user_id, slot, item_id, kind, qty, expires_at, equipped)
+        values (uid, v_free[1], v_rod_id, 'rod', 1, null, true);
+      end if;
+    end if;
+  end if;
+
   -- 11. Đồng bộ ngay vào bản lưu (saves) để không bị lệch tiến trình
   select data into cur_data from public.saves where user_id = uid;
   if cur_data is not null then
-    update public.saves
-    set data = jsonb_set(
+    v_redeemed := case
+      when jsonb_typeof(cur_data -> 'redeemed') = 'array' then cur_data -> 'redeemed'
+      else '[]'::jsonb
+    end;
+    if not (v_redeemed @> to_jsonb(gc.id)) then
+      v_redeemed := v_redeemed || to_jsonb(gc.id);
+    end if;
+
+    cur_data := jsonb_set(
       jsonb_set(
         jsonb_set(
           cur_data,
@@ -1117,24 +1299,69 @@ begin
         to_jsonb(coalesce((cur_data->>'gems')::numeric, 0) + gc.reward_gems)
       ),
       '{redeemed}',
-      case
-        when jsonb_typeof(cur_data->'redeemed') = 'array'
-        then cur_data->'redeemed' || to_jsonb(gc.id)
-        else jsonb_build_array(gc.id)
-      end
-    ),
-    updated_at = now()
+      v_redeemed
+    );
+
+    if v_rod_id is not null then
+      if jsonb_typeof(cur_data -> 'fishingGear') <> 'object' then
+        cur_data := jsonb_set(
+          cur_data,
+          '{fishingGear}',
+          jsonb_build_object('rod', 'rod_bamboo', 'rods', '["rod_bamboo"]'::jsonb),
+          true
+        );
+      end if;
+      v_rods := case
+        when jsonb_typeof(cur_data -> 'fishingGear' -> 'rods') = 'array' then cur_data -> 'fishingGear' -> 'rods'
+        else '["rod_bamboo"]'::jsonb
+      end;
+      if not (v_rods @> to_jsonb(v_rod_id)) then
+        v_rods := v_rods || to_jsonb(v_rod_id);
+      end if;
+      cur_data := jsonb_set(cur_data, '{fishingGear,rods}', v_rods, true);
+      cur_data := jsonb_set(cur_data, '{fishingGear,rod}', to_jsonb(v_rod_id), true);
+      if jsonb_typeof(cur_data -> 'itemExpiry') = 'object' then
+        cur_data := jsonb_set(cur_data, '{itemExpiry}', (cur_data -> 'itemExpiry') - v_rod_id, true);
+      end if;
+    end if;
+
+    perform set_config('nt.server_write', '1', true);
+    update public.saves
+    set data = cur_data,
+        updated_at = now()
     where user_id = uid;
+    perform set_config('nt.server_write', '', true);
   end if;
+
+  if gc.reward_gold > 0 then
+    v_parts := array_append(v_parts, format('+%s 🪙 Vàng', to_char(gc.reward_gold, 'FM999,999,999')));
+  end if;
+  if gc.reward_gems > 0 then
+    v_parts := array_append(v_parts, format('+%s 💎 Kim cương', to_char(gc.reward_gems, 'FM999,999,999')));
+  end if;
+  if v_rod_id is not null then
+    v_parts := array_append(
+      v_parts,
+      format('%s %s [%s] Vĩnh Viễn',
+             coalesce(v_rod_emoji, '👑'),
+             coalesce(v_rod_name, v_rod_id),
+             coalesce(v_rod_rarity, 'MYTHIC'))
+    );
+  end if;
+  v_msg := case
+    when coalesce(array_length(v_parts, 1), 0) > 0
+    then '🎁 Nhận quà thành công: ' || array_to_string(v_parts, ', ') || '!'
+    else '🎁 Nhận quà thành công!'
+  end;
 
   return jsonb_build_object(
     'ok', true,
     'code_id', gc.id,
     'gold', gc.reward_gold,
     'gems', gc.reward_gems,
-    'message', format('🎁 Nhận quà thành công: +%s 🪙 Vàng, +%s 💎 Kim cương!',
-                      to_char(gc.reward_gold, 'FM999,999,999'),
-                      to_char(gc.reward_gems, 'FM999,999,999'))
+    'rod_id', v_rod_id,
+    'reward_items', gc.reward_items,
+    'message', v_msg
   );
 end $$;
 

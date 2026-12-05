@@ -10,7 +10,7 @@ import { bountyTrack } from './bounty';
 import { rollBossLoot, type BossLoot } from './boss';
 import { addToHotbar } from './hotbar';
 import { applyItemDuration, cosmeticBonus, durationLabel, isPermanent, rollItemDuration, type DurationRoll, type DurationStatus } from './shop';
-import type { EquipDef, GameState, GearSlot, Reward } from '../types';
+import type { EquipDef, GameState, GearSlot, PlayableChibiId, Profile, Reward } from '../types';
 import { fail, fmt, randInt } from '../utils';
 import { addItem, giveReward, itemCount, removeItem, spendGems, spendGold, track } from './core';
 import { houseCombatStats, houseHp, houseXpBonus } from './life';
@@ -104,17 +104,77 @@ export function unlockWaypoint(g: GameState, id: string): string | void {
   return '🔮 Đã kích hoạt đá dịch chuyển — mở Bản đồ 🗺️ để dịch chuyển nhanh';
 }
 
-/** Tạo nhân vật lúc vào game */
-export function createProfile(g: GameState, p: Omit<GameState['profile'], 'created'>): string {
+export const PLAYABLE_CHIBI_ID_LIST: readonly PlayableChibiId[] = [
+  'f_lotus',
+  'f_angler',
+  'f_sailor',
+  'f_rainy',
+  'f_kimono',
+  'f_cozy',
+  'm_angler',
+  'm_sailor',
+  'm_rainy',
+  'm_aloha',
+  'm_captain',
+  'm_casual',
+] as const;
+
+const PLAYABLE_CHIBI_ID_SET = new Set<string>(PLAYABLE_CHIBI_ID_LIST);
+
+export function isPlayableChibiId(id: unknown): id is PlayableChibiId {
+  return typeof id === 'string' && PLAYABLE_CHIBI_ID_SET.has(id);
+}
+
+export function isPlayableChibiIdForGender(id: unknown, gender: 'm' | 'f'): id is PlayableChibiId {
+  return isPlayableChibiId(id) && id.startsWith(gender === 'f' ? 'f_' : 'm_');
+}
+
+/**
+ * Suy diễn xác định `PlayableChibiId` mặc định CHỈ từ `gender` và `hairStyle`
+ * — TUYỆT ĐỐI KHÔNG dựa vào trang phục (top/hat/face/bottom/shoes) để danh tính nhân vật không bao giờ đổi khi thay đồ.
+ */
+export function inferDefaultChibiId(gender: 'm' | 'f', hairStyle?: string | null): PlayableChibiId {
+  const h = (hairStyle || 'short').trim().toLowerCase();
+  if (gender === 'f') {
+    if (h === 'hime') return 'f_kimono';
+    if (h === 'twintails' || h === 'ponytail') return 'f_sailor';
+    if (h === 'bob') return 'f_angler';
+    if (h === 'short' || h === 'sidebraid' || h === 'bun') return 'f_rainy';
+    if (h === 'long' || h === 'wolf' || h === 'spiky' || h === 'swept') return 'f_cozy';
+    return 'f_lotus';
+  }
+  if (h === 'spiky') return 'm_aloha';
+  if (h === 'swept' || h === 'wave') return 'm_sailor';
+  if (h === 'bob' || h === 'ponytail' || h === 'sidebraid') return 'm_rainy';
+  if (h === 'long' || h === 'hime' || h === 'bun' || h === 'twintails') return 'm_captain';
+  if (h === 'wolf') return 'm_casual';
+  return 'm_angler';
+}
+
+/** Lấy `chibiId` cố định hợp lệ cho hồ sơ nhân vật (giữ danh tính đã khóa; chỉ suy từ gender + hairStyle với save cũ thiếu trường). */
+export function resolveProfileChibiId(
+  profile: Pick<Profile, 'gender' | 'hairStyle'> & { chibiId?: unknown },
+): PlayableChibiId {
+  const gender: 'm' | 'f' = profile.gender === 'f' ? 'f' : 'm';
+  if (isPlayableChibiIdForGender(profile.chibiId, gender)) return profile.chibiId;
+  return inferDefaultChibiId(gender, profile.hairStyle);
+}
+
+/** Tạo nhân vật lúc vào game (khóa vĩnh viễn `chibiId` với tài khoản) */
+export function createProfile(g: GameState, p: Omit<Profile, 'created'>): string {
   const n = p.name.trim().replace(/\s+/g, ' ');
   if (n.length < 2 || n.length > 16) fail('Tên nhân vật dài 2–16 ký tự');
-  g.profile = { ...p, name: n, created: true };
+  const gender: 'm' | 'f' = p.gender === 'f' ? 'f' : 'm';
+  const lockedChibiId = isPlayableChibiIdForGender(p.chibiId, gender)
+    ? p.chibiId
+    : inferDefaultChibiId(gender, p.hairStyle);
+  g.profile = { ...p, gender, name: n, chibiId: lockedChibiId, created: true };
   // Khởi tạo nhân vật mới với trang phục tự chọn, không ép giáp cũ
   if (g.player.equip.armor === 'cloth') g.player.equip.armor = null;
   g.player.owned = g.player.owned.filter((id) => id !== 'cloth');
   // đổi giới tính → tháo những món chỉ dành cho giới kia (vẫn giữ trong tủ đồ)
-  for (const k of WORN_SLOTS) if (g.cosmetics[k] && !fitsGender(g.cosmetics[k], p.gender)) g.cosmetics[k] = null;
-  return `🎉 Chào mừng ${n} tới Thị Trấn Khởi Nguyên!`;
+  for (const k of WORN_SLOTS) if (g.cosmetics[k] && !fitsGender(g.cosmetics[k], gender)) g.cosmetics[k] = null;
+  return `🎣 Chào mừng cần thủ ${n} đến với Hồ Câu Thanh Bình!`;
 }
 
 export function playerDie(g: GameState): string {

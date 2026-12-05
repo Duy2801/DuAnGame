@@ -1,84 +1,108 @@
 import type { DailyQuestDef, Reward } from '../types';
 
-export const DAILY_COUNT = 5;
-export const QUEST_GOLD = 30;
+export const DAILY_COUNT = 4;
+export const QUEST_GOLD = 600;
 
-// Mỗi ngày bốc DAILY_COUNT nhiệm vụ, không trùng loại sự kiện
+// Nhiệm vụ hằng ngày thuần Câu Cá
 export const DAILY_POOL: DailyQuestDef[] = [
-  { id: 'harvest10', text: 'Thu hoạch 10 ô ruộng', event: 'harvest', target: 10, points: 20 },
-  { id: 'harvest30', text: 'Thu hoạch 30 ô ruộng', event: 'harvest', target: 30, points: 20 },
-  { id: 'plant12', text: 'Gieo hạt 12 lần', event: 'plant', target: 12, points: 20 },
-  { id: 'sell300', text: 'Bán hàng được 300 vàng', event: 'sell', target: 300, points: 20 },
-  { id: 'sell1500', text: 'Bán hàng được 1.500 vàng', event: 'sell', target: 1500, points: 20 },
-  { id: 'cook2', text: 'Nấu 2 món ăn', event: 'cook', target: 2, points: 20 },
-  { id: 'mission3', text: 'Hoàn thành 3 nhiệm vụ Hội', event: 'mission', target: 3, points: 20 },
-  { id: 'mission6', text: 'Hoàn thành 6 nhiệm vụ Hội', event: 'mission', target: 6, points: 20 },
-  { id: 'recruit1', text: 'Tuyển 1 mạo hiểm giả', event: 'recruit', target: 1, points: 20 },
-  { id: 'fish3', text: 'Câu được 3 con cá', event: 'fish', target: 3, points: 20 },
-  { id: 'kill15', text: 'Hạ gục 15 quái vật', event: 'kill', target: 15, points: 20 },
-  { id: 'kill40', text: 'Hạ gục 40 quái vật', event: 'kill', target: 40, points: 20 },
-  { id: 'upgrade2', text: 'Nâng cấp 2 lần (công trình, đất hoặc anh hùng)', event: 'upgrade', target: 2, points: 20 },
+  { id: 'fish3', text: 'Câu được 3 con cá bất kỳ', event: 'fish', target: 3, points: 25 },
+  { id: 'fish8', text: 'Câu được 8 con cá trong ngày', event: 'fish', target: 8, points: 25 },
+  { id: 'sell300', text: 'Bán cá thu về 300 vàng', event: 'sell', target: 300, points: 25 },
+  { id: 'sell1500', text: 'Bán cá thu về 1.500 vàng', event: 'sell', target: 1500, points: 25 },
 ];
 
-export const DAILY_BY_ID = Object.fromEntries(DAILY_POOL.map((q) => [q.id, q]));
+// Giữ tương thích với save cũ nếu còn lưu id nhiệm vụ cũ
+const LEGACY_DAILY: DailyQuestDef[] = [
+  { id: 'harvest10', text: 'Câu được 3 con cá', event: 'fish', target: 3, points: 20 },
+  { id: 'harvest30', text: 'Câu được 5 con cá', event: 'fish', target: 5, points: 20 },
+  { id: 'plant12', text: 'Câu được 4 con cá', event: 'fish', target: 4, points: 20 },
+  { id: 'cook2', text: 'Câu được 2 con cá', event: 'fish', target: 2, points: 20 },
+  { id: 'mission3', text: 'Câu được 3 con cá', event: 'fish', target: 3, points: 20 },
+  { id: 'mission6', text: 'Câu được 6 con cá', event: 'fish', target: 6, points: 20 },
+  { id: 'recruit1', text: 'Câu được 2 con cá', event: 'fish', target: 2, points: 20 },
+  { id: 'kill15', text: 'Câu được 5 con cá', event: 'fish', target: 5, points: 20 },
+  { id: 'kill40', text: 'Câu được 8 con cá', event: 'fish', target: 8, points: 20 },
+  { id: 'upgrade2', text: 'Bán cá thu 500 vàng', event: 'sell', target: 500, points: 20 },
+];
 
-/** Rương điểm hoạt động. Vàng được nhân theo rank Hội. */
+export const DAILY_BY_ID: Record<string, DailyQuestDef> = Object.fromEntries(
+  [...LEGACY_DAILY, ...DAILY_POOL].map((q) => [q.id, q]),
+);
+
+/** Rương Battle-Pass hoạt động câu cá hằng ngày (Giải thưởng giá trị cao!) */
 export const CHESTS: { points: number; reward: Reward }[] = [
-  { points: 20, reward: { gold: 100 } },
-  { points: 40, reward: { gold: 250 } },
-  { points: 60, reward: { gems: 5 } },
-  { points: 80, reward: { gold: 600 } },
-  { points: 100, reward: { gems: 15, items: { seed_mushroom: 1 } } },
+  { points: 25, reward: { gold: 1200, gems: 8, items: { bait_shrimp: 10 } } },
+  { points: 50, reward: { gold: 2800, gems: 18, items: { bait_glow: 8 } } },
+  { points: 75, reward: { gold: 5500, gems: 35, items: { bait_gold: 5 } } },
+  { points: 100, reward: { gold: 12000, gems: 80, items: { bait_dragon_blood: 3, bait_abyss: 1 } } },
 ];
 
+/** Điểm danh 7 ngày Hoàng Kim — Tặng thật Phao Hoa Sen, Guồng San Hô, Cần Hoàng Kim [SSR] & Cánh Anh Đào! */
 export const LOGIN_REWARDS: Reward[] = [
-  { gold: 150 },
-  { gold: 300 },
-  { gems: 5 },
-  { items: { seed_mushroom: 2 } },
-  { gold: 800 },
-  { gems: 10 },
-  { gems: 30, items: { seed_fairyberry: 2 } },
+  { gold: 2000, gems: 15, items: { bait_shrimp: 15 } },
+  { gold: 3500, gems: 25, items: { bait_glow: 10 } },
+  { gold: 3000, gems: 40, bobber: 'bobber_lotus' },
+  { gold: 6500, gems: 55, items: { bait_gold: 6 } },
+  { gold: 5000, gems: 70, reel: 'reel_coral', items: { bait_dragon_blood: 3 } },
+  { gold: 14000, gems: 100, items: { bait_abyss: 3 } },
+  { gold: 25000, gems: 250, rod: 'rod_gold', cosmetic: 'wings_sakura' },
 ];
 
-export const WEEK_REWARDS = [
-  { top: 1, gems: 100 },
-  { top: 3, gems: 50 },
-  { top: 10, gems: 20 },
-  { top: 30, gems: 5 },
+export const WEEK_REWARDS: { top: number; gems: number; gold: number; reward: Reward; badge: string }[] = [
+  {
+    top: 1,
+    gems: 1200,
+    gold: 120000,
+    badge: '👑 Quán Quân',
+    reward: { gems: 1200, gold: 120000, rod: 'rod_diamond', cosmetic: 'wings_phoenix', items: { bait_abyss: 5 } },
+  },
+  {
+    top: 3,
+    gems: 600,
+    gold: 55000,
+    badge: '🥈 Top 3',
+    reward: { gems: 600, gold: 55000, reel: 'reel_dragon', items: { bait_abyss: 3 } },
+  },
+  {
+    top: 10,
+    gems: 260,
+    gold: 20000,
+    badge: '🥉 Top 10',
+    reward: { gems: 260, gold: 20000, items: { bait_dragon_blood: 6 } },
+  },
+  {
+    top: 30,
+    gems: 90,
+    gold: 8000,
+    badge: '⭐ Top 30',
+    reward: { gems: 90, gold: 8000, items: { bait_gold: 6 } },
+  },
 ];
 
-// Bản offline: đối thủ BXH là bot. Bản online thay bằng người chơi thật.
 export const BOT_NAMES = [
-  'NôngDânVuiVẻ', 'KiếmSĩBóngĐêm', 'BàNămTrồngCải', 'RồngLửa99', 'MèoMàyMò', 'ThợSănSlime',
-  'TiểuThưHoaCúc', 'ĐạiGiaBíNgô', 'LãoNôngTriĐiền', 'GióPhươngNam', 'HiệpSĩCàRốt', 'PhápSưLúaMì',
-  'SóiCôĐộc', 'ChúBaChănBò', 'NữHoàngNgôNon', 'KhoaiLangThần', 'BéoMậpMạp', 'ThánhHáiNấm',
-  'VuaChợPhiên', 'HeoMayMắn', 'ĐầuBếpGoblin', 'TrăngKhuyết', 'CungThủMùThu', 'ÔngTámThợRèn',
-  'LongKỵSĩ', 'CáiCuốcVàng', 'NgườiGieoHạt', 'BáChủThungLũng', 'HuyềnThoạiNôngTrại',
+  'LãoNgưÔngNăm', 'CầnThủSôngQuê', 'TrăngĐầmSen', 'SănThủyQuái', 'BếnThuyềnChiều', 'MèoCâuCá',
+  'TiểuThưHoaSen', 'VuaCáKoi', 'NgưPhủĐôngHải', 'GióVịnhSanHô', 'SươngĐomĐóm', 'CầnTreHuyềnThoại',
+  'SóngThácBăng', 'ChúSáuLáiĐò', 'CôGáiNónLá', 'PhaoĐỏLậpLòe', 'ThầnCâuBìnhMinh', 'VảyBạcLấpLánh',
+  'KỳLânBiểnKhơi', 'LongNgưHuyềnBí', 'CáChépVượtVũMôn', 'SănCáHoàngHôn', 'LướiBạcMùaThu', 'TuyếtHồBăng',
 ];
 
-// ---------- Quà online: chơi đủ số phút trong ngày ----------
-
-/** vàng được nhân (1 + 0.1 × cấp nhân vật) để vẫn có giá trị khi lên cao */
+/** Quà online theo thời gian thả câu trong ngày — giá trị cao, tặng cả Mồi Huyết Long & Long Châu! */
 export const ONLINE_GIFTS: { min: number; reward: Reward }[] = [
-  { min: 5, reward: { gold: 150, items: { bait_worm: 10 } } },
-  { min: 15, reward: { gold: 400, items: { bait_shrimp: 5 } } },
-  { min: 30, reward: { gems: 10, items: { potion_m: 2 } } },
-  { min: 60, reward: { gems: 20, items: { seed_fairyberry: 1, bait_gold: 3 } } },
+  { min: 5, reward: { gold: 1500, gems: 12, items: { bait_shrimp: 10 } } },
+  { min: 15, reward: { gold: 3500, gems: 28, items: { bait_glow: 8 } } },
+  { min: 30, reward: { gold: 7500, gems: 55, items: { bait_gold: 5, bait_dragon_blood: 2 } } },
+  { min: 60, reward: { gold: 16000, gems: 120, items: { bait_abyss: 3 } } },
 ];
-
-// ---------- Vòng quay may mắn: 1 lượt miễn phí mỗi ngày ----------
 
 export const WHEEL_COST_GEMS = 10;
 export const WHEEL_MAX_SPINS = 6;
-/** vàng của ô vàng = goldX × (100 + 30 × cấp) */
-export const WHEEL: { label: string; color: string; weight: number; goldX?: number; reward?: Reward }[] = [
-  { label: '🪙 Ít', color: '#f2c230', weight: 26, goldX: 1 },
-  { label: '💎 5', color: '#5aa8ff', weight: 16, reward: { gems: 5 } },
-  { label: '🪙 Vừa', color: '#e8a020', weight: 18, goldX: 3 },
-  { label: '✨ Mồi vàng', color: '#c080ff', weight: 12, reward: { items: { bait_gold: 3 } } },
-  { label: '🪙 Nhiều', color: '#ff8a3a', weight: 8, goldX: 8 },
-  { label: '🍷 Bình máu', color: '#ff5a7a', weight: 12, reward: { items: { potion_m: 3 } } },
-  { label: '💎 20', color: '#3ad0c0', weight: 4, reward: { gems: 20 } },
-  { label: '🍄 Hạt nấm', color: '#7dd85a', weight: 4, reward: { items: { seed_mushroom: 2 } } },
+export const WHEEL: { label: string; color: string; weight: number; goldX?: number; reward?: Reward; jackpot?: boolean }[] = [
+  { label: '🪙 1.500+', color: '#eab308', weight: 22, goldX: 12 },
+  { label: '💎 25 KC', color: '#0ea5e9', weight: 17, reward: { gems: 25 } },
+  { label: '🦐 Tôm ×12', color: '#f97316', weight: 15, reward: { items: { bait_shrimp: 12 }, gold: 800 } },
+  { label: '✨ Kim Thiền ×6', color: '#a855f7', weight: 14, reward: { items: { bait_gold: 6 } } },
+  { label: '🪙 5.000+', color: '#f59e0b', weight: 11, goldX: 38 },
+  { label: '💎 65 KC', color: '#14b8a6', weight: 9, reward: { gems: 65 } },
+  { label: '🔥 Huyết Long ×4', color: '#e11d48', weight: 8, reward: { items: { bait_dragon_blood: 4 }, gems: 20 } },
+  { label: '👑 JACKPOT', color: '#ec4899', weight: 4, jackpot: true, reward: { gems: 200, gold: 15000, items: { bait_abyss: 2 } } },
 ];

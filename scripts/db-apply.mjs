@@ -33,7 +33,7 @@ if (!url) {
 /** không bao giờ in mật khẩu / chuỗi kết nối */
 const redact = (s) => String(s).split(url).join('<db-url>').replace(/postgres(ql)?:\/\/[^\s@]+@/gi, 'postgres://***@');
 
-const FILES = ['schema.sql', 'fishing.sql', 'titles.sql'];
+const FILES = ['schema.sql', 'fishing.sql', 'titles.sql', 'characters.sql', 'social.sql'];
 const client = new pg.Client({ connectionString: url, ssl: { rejectUnauthorized: false } });
 client.on('notice', (n) => console.log(`NOTICE: ${n.message}`));
 
@@ -109,7 +109,9 @@ try {
            has_function_privilege('anon', p.oid, 'execute') as anon
     from pg_proc p where p.pronamespace = 'public'::regnamespace
       and p.proname in ('get_chest', 'sync_wallet', 'buy_item', 'open_box', 'equip', 'discard_item', 'sell_item',
-                        'fish_start', 'fish_finish', 'fishing_top', 'redeem_giftcode')
+                        'fish_start', 'fish_finish', 'fishing_top', 'redeem_giftcode',
+                        'get_leaderboard_rich', 'get_public_angler_profile', 'search_anglers',
+                        'send_friend_request', 'accept_friend_request', 'remove_friend', 'list_friends', 'toggle_angler_like')
     order by 1`);
   console.log('== RPC câu cá');
   console.table(rpcs.rows);

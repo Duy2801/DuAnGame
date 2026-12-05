@@ -6,6 +6,73 @@ import { MONSTERS } from '../game/config/combat';
 import { ALL_FISH_SPECIES } from '../game/config/fishingZones';
 
 const SECRET_SALT = 'ntmh_secure_shield_v2_2026_@9k!';
+const CONTROL_BIDI_RE = /[\x00-\x1F\x7F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+
+/** Lọc sạch ký tự điều khiển, BiDi spoofing & gom khoảng trắng cho văn bản hiển thị / Realtime */
+export function sanitizeRealtimeText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(CONTROL_BIDI_RE, '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+/** Kiểm tra số hữu hạn và kẹp trong [min, max] (chống NaN / Infinity / tràn số từ gói Realtime) */
+export function clampFinite(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function isValidUuid(raw: unknown): raw is string {
+  return typeof raw === 'string' && UUID_RE.test(raw);
+}
+
+export function isSafeHexColor(raw: unknown, fallback = '#fde047'): string {
+  return typeof raw === 'string' && HEX_COLOR_RE.test(raw) ? raw : fallback;
+}
+
+/** Bộ giới hạn tần suất theo (nhóm sự kiện, người gửi) có tự dọn bộ nhớ chống DoS */
+export function createRemoteRateLimiter(maxEntries = 600) {
+  const hits = new Map<string, number>();
+  return {
+    allow(bucket: string, senderId: string, minIntervalMs: number): boolean {
+      const now = Date.now();
+      const key = `${bucket}:${senderId}`;
+      const prev = hits.get(key);
+      if (prev !== undefined && now - prev < minIntervalMs) return false;
+      hits.set(key, now);
+      if (hits.size > maxEntries) {
+        const cutoff = now - 60_000;
+        for (const [k, ts] of hits.entries()) {
+          if (ts < cutoff) hits.delete(k);
+        }
+        if (hits.size > maxEntries) {
+          const oldest = hits.keys().next().value;
+          if (oldest) hits.delete(oldest);
+        }
+      }
+      return true;
+    },
+    clear() {
+      hits.clear();
+    },
+  };
+}
+
+function deepFreeze<T>(obj: T, seen = new WeakSet<object>()): T {
+  if (!obj || typeof obj !== 'object') return obj;
+  if (seen.has(obj as object)) return obj;
+  seen.add(obj as object);
+  try {
+    Object.freeze(obj);
+    for (const val of Object.values(obj as Record<string, unknown>)) {
+      if (val && typeof val === 'object') deepFreeze(val, seen);
+    }
+  } catch {
+    // bỏ qua nếu môi trường strict không cho phép
+  }
+  return obj;
+}
 
 /**
  * Thuật toán băm FNV-1a 64-bit tối ưu để tạo checksum toàn vẹn cho save
@@ -29,6 +96,7 @@ export function generateSaveSignature(g: Partial<GameState>): string {
   if (!g) return '';
   const gold = Math.floor(g.gold || 0);
   const gems = Math.floor(g.gems || 0);
+  const shells = Math.floor(g.shells || 0);
   const lvl = Math.floor(g.player?.level || 1);
   const xp = Math.floor(g.player?.xp || 0);
   const tick = Math.floor(g.lastTick || 0);
@@ -36,8 +104,9 @@ export function generateSaveSignature(g: Partial<GameState>): string {
   const weapon = g.player?.equip?.weapon || '';
   const armor = g.player?.equip?.armor || '';
   const invLen = Object.keys(g.inventory || {}).length;
+  const rodCnt = Array.isArray(g.fishingGear?.rods) ? g.fishingGear.rods.length : 1;
 
-  const payload = `${gold}:${gems}:${lvl}:${xp}:${tick}:${name}:${weapon}:${armor}:${invLen}:${SECRET_SALT}`;
+  const payload = `${gold}:${gems}:${shells}:${lvl}:${xp}:${tick}:${name}:${weapon}:${armor}:${invLen}:${rodCnt}:${SECRET_SALT}`;
   return fnv1a64(payload);
 }
 
@@ -62,12 +131,12 @@ export function freezeGameConfigs() {
   frozen = true;
   try {
     if (typeof Object.freeze === 'function') {
-      Object.freeze(ITEMS);
-      Object.freeze(RODS);
-      Object.freeze(KITES);
-      Object.freeze(BUFF_INFO);
-      Object.freeze(MONSTERS);
-      Object.freeze(ALL_FISH_SPECIES);
+      deepFreeze(ITEMS);
+      deepFreeze(RODS);
+      deepFreeze(KITES);
+      deepFreeze(BUFF_INFO);
+      deepFreeze(MONSTERS);
+      deepFreeze(ALL_FISH_SPECIES);
     }
   } catch {
     // bỏ qua nếu môi trường strict không cho phép
@@ -80,9 +149,26 @@ export function freezeGameConfigs() {
 export function sanitizeGameState(g: GameState): GameState {
   if (!g) return g;
 
-  // Giới hạn vàng và kim cương
+  // Giới hạn vàng, kim cương, sò biển và điểm cộng hưởng
   g.gold = Math.min(Math.max(0, Math.floor(Number(g.gold) || 0)), 1_000_000_000_000);
   g.gems = Math.min(Math.max(0, Math.floor(Number(g.gems) || 0)), 10_000_000);
+  g.shells = Math.min(Math.max(0, Math.floor(Number(g.shells) || 0)), 10_000_000);
+  g.rodBoxResonance = Math.min(Math.max(0, Math.floor(Number(g.rodBoxResonance) || 0)), 100);
+  if (typeof g.enchantRelics === 'number') {
+    g.enchantRelics = Math.min(Math.max(0, Math.floor(g.enchantRelics || 0)), 99_999);
+  }
+  if (typeof g.cosmicRelics === 'number') {
+    g.cosmicRelics = Math.min(Math.max(0, Math.floor(g.cosmicRelics || 0)), 99_999);
+  }
+  if (g.profile && typeof g.profile.name === 'string') {
+    g.profile.name = sanitizeRealtimeText(g.profile.name, 24);
+  }
+  if (Array.isArray(g.memories) && g.memories.length > 200) {
+    g.memories = g.memories.slice(-200);
+  }
+  if (g.fishing && Array.isArray(g.fishing.fishBag) && g.fishing.fishBag.length > 500) {
+    g.fishing.fishBag = g.fishing.fishBag.slice(-500);
+  }
 
   // Giới hạn cấp và XP
   if (g.player) {

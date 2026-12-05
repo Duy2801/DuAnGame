@@ -69,7 +69,7 @@ export const SIZE_TITLES = [
 
 // (Đã xoá toàn bộ danh hiệu Giftcode — danh hiệu chỉ đạt được bằng thành tích / thứ hạng thật, lưu trên DB: player_titles)
 
-/** Danh hiệu Thần Thoại khi câu được 6 loài cá Cực Hiếm 0.00001% của 6 Vùng Câu */
+/** Danh hiệu Thần Thoại khi câu được 22 loài cá Cực Hiếm 0.00001% của 22 Vùng Câu */
 export const SUPER_FISH_TITLES: TitleDef[] = [
   { id: 'title_carp_god', name: 'Ngư Tiên Kim Giáp', tier: 'mythic', desc: 'Câu được Kim Giáp Long Điệp Ngư Thần Thoại tại Bờ Hồ Bình Minh' },
   { id: 'title_lotus_spirit', name: 'Tịnh Tâm Ngư Sĩ', tier: 'mythic', desc: 'Câu được Hồng Liên Thần Ngư Thần Thoại tại Đầm Sen Cổ Thụ' },
@@ -77,6 +77,31 @@ export const SUPER_FISH_TITLES: TitleDef[] = [
   { id: 'title_lunar_fish', name: 'Huyền Thoại Ánh Trăng', tier: 'mythic', desc: 'Câu được Nguyệt Tinh Cổ Ngư Thần Thoại tại Đầm Sương Đom Đóm' },
   { id: 'title_kirin_sea', name: 'Bá Chủ Hải Dương', tier: 'mythic', desc: 'Câu được Hải Hoàng Kỳ Lân Ngư Thần Thoại tại Vịnh San Hô' },
   { id: 'title_ice_dragon_fish', name: 'Hàn Băng Thần Ngư Tôn', tier: 'mythic', desc: 'Câu được Băng Long Thần Ngư Thần Thoại tại Thác Băng Cực Phong' },
+  { id: 'title_golden_manta', name: 'Hoàng Kim Dực Vương', tier: 'mythic', desc: 'Câu được Cá Đuối Hoàng Kim Thần Thoại tại Bãi Biển Hải Đường' },
+  { id: 'title_kraken_pirate', name: 'Chúa Tể Hải Tặc Biển Sâu', tier: 'mythic', desc: 'Câu được Hải Tặc Bạch Tuộc Đế Vương Thần Thoại tại Xác Tàu Hải Tặc Cổ' },
+  { id: 'title_pearl_empress', name: 'Thánh Hậu Ngọc Trai', tier: 'mythic', desc: 'Câu được Nữ Hoàng Ngọc Trai Biển Đông Thần Thoại tại Đền Ngọc Trai Huyền Ảo' },
+  { id: 'title_magma_leviathan', name: 'Hỏa Diệm Long Vương Đại Dương', tier: 'mythic', desc: 'Câu được Cự Long Núi Lửa Đại Dương Thần Thoại tại Hố Sâu Núi Lửa Biển' },
+  { id: 'title_imperial_arowana', name: 'Kim Long Hoàng Triều Tôn', tier: 'mythic', desc: 'Câu được Kim Long Hoàng Triều Thần Thoại tại Bến Hoa Đăng Phố Cổ' },
+  { id: 'title_bamboo_dragon', name: 'Thanh Long Trúc Lâm Sư', tier: 'mythic', desc: 'Câu được Thanh Long Trúc Lâm Thần Thoại tại Rừng Trúc Sương Mù' },
+  { id: 'title_lantern_phoenix', name: 'Phượng Hoàng Hoa Đăng Thánh', tier: 'mythic', desc: 'Câu được Phượng Hoàng Ngư Hoa Đăng Thần Thoại tại Đảo Hoa Sen Cổ Trấn' },
+  { id: 'title_moon_kirin', name: 'Nguyệt Quang Kỳ Lân Vương', tier: 'mythic', desc: 'Câu được Nguyệt Quang Kỳ Lân Thủy Thần Thần Thoại tại Sông Ngân Hà Hoa Đăng' },
+  { id: 'title_aurora_narwhal', name: 'Kỳ Lân Cực Quang Tôn', tier: 'mythic', desc: 'Câu được Kỳ Lân Biển Cực Quang Thần Thoại tại Bến Cảng Cực Quang' },
+  { id: 'title_frost_kraken', name: 'Chúa Tể Băng Hải Viking', tier: 'mythic', desc: 'Câu được Bạch Tuộc Băng Giá Cổ Đại Thần Thoại tại Vịnh Chiến Thuyền Viking' },
+  { id: 'title_onsen_phoenix_koi', name: 'Phượng Hoàng Tuyết Sơn Thánh', tier: 'mythic', desc: 'Câu được Linh Ngư Suối Nóng Tuyết Sơn Thần Thoại tại Đảo Suối Nóng Onsen Tuyết' },
+  { id: 'title_celestial_whale', name: 'Tinh Tú Cự Kình Chí Tôn', tier: 'mythic', desc: 'Câu được Cá Voi Tinh Tú Bắc Cực Quang Thần Thoại tại Vực Thẳm Sông Băng Vĩnh Cửu' },
+  // 4 Thần Ngư Độc Quyền Bản Đồ Khung Giờ (V19–V22)
+  { id: 'title_mirage_phoenix_ray', name: 'Phượng Dực Hoàng Hôn', tier: 'mythic', desc: 'Câu được Cá Đuối Phượng Hoàng Ảo Ảnh Thần Thoại tại Biển Gương Hoàng Hôn' },
+  { id: 'title_solar_eclipse_dragon', name: 'Chí Tôn Nhật Thực', tier: 'mythic', desc: 'Câu được Thái Dương Nhật Thực Thần Long Thần Thoại tại Cổng Mặt Trời Chìm' },
+  { id: 'title_astral_kitsune_koi', name: 'Cửu Vĩ Tinh Hà Tôn', tier: 'mythic', desc: 'Câu được Cửu Vĩ Tinh Hà Thần Koi Thần Thoại tại Bến Thiên Hà Trôi' },
+  { id: 'title_void_star_leviathan', name: 'Chúa Tể Hố Đen Tinh Vân', tier: 'mythic', desc: 'Câu được Tinh Vân Hư Không Cự Long Thần Thoại tại Hố Đen Pha Lê Sao Băng' },
+];
+
+/** Danh hiệu Danh Giá (Giải đấu giờ, săn cá đột biến & khám phá thế giới khung giờ) */
+export const PRESTIGE_TITLES: TitleDef[] = [
+  { id: 'title_derby_champion', name: 'Quán Quân Giải Câu Giờ', tier: 'epic', desc: 'Hoàn thành trọn vẹn mốc 3 Giải Đấu Câu Cá Theo Giờ' },
+  { id: 'title_mutation_hunter', name: 'Thợ Săn Cá Đột Biến', tier: 'legend', desc: 'Câu được cá đột biến Nhật Thực / Tinh Vân hoặc tích lũy 5 cá đột biến' },
+  { id: 'title_sunset_traveler', name: 'Lữ Khách Hoàng Hôn', tier: 'rare', desc: 'Đặt chân và câu được cá tại Đảo Ảo Ảnh Hoàng Hôn' },
+  { id: 'title_starfall_voyager', name: 'Nhà Du Hành Sao Băng', tier: 'epic', desc: 'Đặt chân và câu được cá tại Đầm Tinh Vân Sao Băng' },
 ];
 
 const speciesTier = (i: number, giant: boolean): TitleTier => {
@@ -98,6 +123,7 @@ export interface TitleDef {
 
 export const TITLES: TitleDef[] = [
   ...SUPER_FISH_TITLES,
+  ...PRESTIGE_TITLES,
   ...BOARDS.flatMap((b) =>
     b.titles.map((name, i) => ({
       id: topTitleId(b.id, i + 1), name, tier: TOP_TIERS[i], board: b.id, rank: i + 1,

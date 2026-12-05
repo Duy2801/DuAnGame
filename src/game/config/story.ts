@@ -48,24 +48,30 @@ export const NPC_DEFS: Record<string, NpcDef> = {
     lines: ['Vật nuôi phải cho ăn thì mới ra sản phẩm.', 'Sữa bò nấu Sữa ấm hồi máu rất tốt!'],
   }),
   fisher: npc({
-    id: 'fisher', name: 'Ông Năm câu cá', emoji: '🎣', tex: 'npc_fisher', panel: 'fishing', panelLabel: '🎣 Tiệm câu cá',
-    lines: ['Hồ này câu giờ nào cũng được, cháu ạ.', 'Mồi vàng câu cá rồng dễ hơn nhiều.', 'Trời mưa cá mập con hay cắn câu.'],
-  }),
-  kid: npc({
-    id: 'kid', name: 'Bé Na', emoji: '👧', tex: 'npc_kid', panel: 'kites', panelLabel: '🪁 Tiệm diều',
-    lines: ['Gió trên đồi mát lắm á!', 'Diều rồng bay cao nhất luôn!'],
+    id: 'fisher', name: 'Ông Năm Câu Cá', emoji: '🎣', tex: 'npc_fisher', panel: 'fishing', panelLabel: '🎣 Ghé Tiệm Câu',
+    lines: [
+      'Chào cháu! Hồ Thanh Bình có tới 6 vùng câu từ Đầm Sen tới Thác Băng đó.',
+      'Nhớ nâng cấp Máy Câu & Phao Câu — kéo cá lớn sướng tay lắm!',
+      'Canh vạch vàng khi quăng cần để cá cắn nhanh và to hơn nha.',
+      'Ban đêm xuống Đầm Sương Đom Đóm hay gặp cá phát sáng quý hiếm.',
+    ],
   }),
   stylist: npc({
-    id: 'stylist', name: 'Chị Hằng thời trang', emoji: '💃', tex: 'npc_villager', panel: 'fashion', panelLabel: '👗 Tiệm thời trang',
-    lines: ['Mạo hiểm giả cũng phải thật phong cách!', 'Túi mù thời trang mới về, hên là trúng Long bào đó!'],
-  }),
-  breeder: npc({
-    id: 'breeder', name: 'Anh Tùng thú cưng', emoji: '🧑', tex: 'npc_merchant', panel: 'pets', panelLabel: '🐾 Xem thú cưng',
-    lines: ['Thú cưng đi theo giúp bạn kiếm thêm vàng và XP.', 'Ấp trứng đi, biết đâu ra Cửu vĩ hồ huyền thoại!'],
+    id: 'stylist', name: 'Cô Linh Thời Trang', emoji: '👗', tex: 'npc_hatter', panel: 'wardrobe', panelLabel: '👗 Mở Tủ Đồ & Thời Trang',
+    lines: [
+      'Đi câu cá cũng phải thật phong cách và nổi bật chứ!',
+      'Chị đã chuẩn bị sẵn nhiều bộ đồ cần thủ miễn phí trong Tủ Đồ cho em phối thử rồi đó.',
+      'Mũ Bucket, Áo Ghile, Áo Mưa Vàng hay Váy Hoa Cúc — thay đồ lúc nào cũng được nha!',
+      'Em còn có thể đổi kiểu tóc, màu mắt và lưu 4 bộ phối yêu thích nữa.',
+    ],
   }),
   boatman: npc({
-    id: 'boatman', name: 'Chú Sáu lái đò', emoji: '🚣', tex: 'npc_fisher', panel: 'fishing', panelLabel: '🎣 Ghé tiệm câu',
-    lines: ['Sông Quê đổ vào hồ, cá theo dòng về đông lắm!', 'Đứng trên cầu gỗ thả câu cũng được đó con.', 'Thấy cá nhảy chỗ nào thì quăng phao chỗ đó.'],
+    id: 'boatman', name: 'Chú Sáu Lái Đò', emoji: '🚣', tex: 'npc_fisher', panel: 'fishbag', panelLabel: '🐟 Mở Kho Cá & Cẩm Nang',
+    lines: [
+      'Muốn ra Đảo Ngọc hay Vịnh San Hô? Lại gần thuyền neo bên bến rồi bấm E lên thuyền chèo ra!',
+      'Đứng trên thuyền chèo ra giữa vực sâu câu được cả Thủy Quái Leviathan đó.',
+      'Cá câu lên cất gọn trong Kho Cá, con nào quý nhớ bấm khóa kẻo bán nhầm nha.',
+    ],
   }),
   hatter: npc({
     id: 'hatter', name: 'Cô Mai mũ nón', emoji: '👒', tex: 'npc_hatter', panel: 'hats', panelLabel: '🎩 Tiệm mũ nón',
@@ -100,73 +106,23 @@ export interface StoryStep {
 
 export const STORY: StoryStep[] = [
   {
-    giver: 'chief', title: 'Hiểm họa Slime', goal: { type: 'kill', target: 'slime', n: 5 },
-    intro: ['Chào mừng tới thị trấn, tân binh!', 'Ra cổng phía đông Khu Mạo Hiểm Giả là tới Đồng Cỏ Slime.', 'Hạ 5 con Slime để chứng minh bản lĩnh.'],
-    done: 'Khá lắm! Ngươi có tố chất của một mạo hiểm giả thật sự.', reward: { gold: 150 },
+    giver: 'fisher', title: 'Mẻ Cá Đầu Tiên', goal: { type: 'fish', n: 3 },
+    intro: ['Chào mừng cần thủ mới đến với Hồ Thanh Bình!', 'Hãy ra bến gỗ trước mặt, nhấn E khi đứng gần mép nước và câu thử 3 con cá nhé.'],
+    done: 'Quá tuyệt! Cháu có duyên câu cá lắm — nhận chút mồi tôm và vàng làm vốn nha!', reward: { gold: 400, items: { bait_shrimp: 6 } },
   },
   {
-    giver: 'merchant', title: 'Mùa vụ đầu tiên', goal: { type: 'harvest', n: 6 },
-    intro: ['Khu Nông Trại phía tây bắc đang cần người làm.', 'Cưng thu hoạch giúp cô 6 ô ruộng nha.'],
-    done: 'Giỏi quá! Cô tặng cưng hạt nấm phát sáng.', reward: { gold: 200, items: { seed_mushroom: 2 } },
+    giver: 'stylist', title: 'Cần Thủ Phong Cách', goal: { type: 'fish', n: 8 },
+    intro: ['Hồ câu đẹp thế này, nhớ ghé Tủ Đồ (phím C) chọn cho mình bộ trang phục thật ưng ý nhé!', 'Thử câu thêm 8 con cá ở Đầm Sen Cổ Thụ phía Tây nào!'],
+    done: 'Vừa câu giỏi vừa mặc đẹp! Tặng em kim cương và mồi mực xịn nè!', reward: { gold: 900, gems: 12, items: { bait_squid: 6 } },
   },
   {
-    giver: 'armorer', title: 'Trang bị tận răng', goal: { type: 'buy_equip', n: 1 },
-    intro: ['Đi rừng mà cầm Kiếm gỗ thì nguy lắm!', 'Mua một món ở Tiệm Vũ Khí hoặc Tiệm Giáp đi.'],
-    done: 'Trông ra dáng chiến binh rồi đấy!', reward: { gold: 300 },
+    giver: 'boatman', title: 'Chinh Phục Vực Sâu', goal: { type: 'fish', n: 20 },
+    intro: ['Chèo thuyền ra Đảo Ngọc giữa hồ hoặc ghé Vịnh San Hô & Thác Băng phía Đông đi!', 'Câu đủ 20 con cá để trở thành Ngư Thủ Lão Luyện nào!'],
+    done: 'Tuyệt vời! Mặt hồ này không còn bí mật nào làm khó được cháu nữa!', reward: { gold: 2500, gems: 25, items: { bait_gold: 5 } },
   },
   {
-    giver: 'fisher', title: 'Thú vui bên hồ', goal: { type: 'fish', n: 3 },
-    intro: ['Hồ lớn ở Khu Câu Cá câu được mọi lúc.', 'Mua mồi ở tiệm của ông rồi câu thử 3 con nào.'],
-    done: 'Ha ha, cháu có khiếu câu cá đấy!', reward: { gold: 300, items: { bait_shrimp: 5 } },
-  },
-  {
-    giver: 'rancher', title: 'Nông trại vui vẻ', goal: { type: 'ranch', n: 2 },
-    intro: ['Chuồng của bác còn chỗ trống.', 'Mua vật nuôi, cho ăn rồi thu sản phẩm 2 lần nhé.'],
-    done: 'Vậy là cháu thành chủ trang trại rồi!', reward: { gold: 350 },
-  },
-  {
-    giver: 'kid', title: 'Cánh diều tuổi thơ', goal: { type: 'kite', n: 1 },
-    intro: ['Anh chị mua diều ở tiệm của em rồi lên Đồi Gió thả nha!', 'Gió lành mang may mắn đó.'],
-    done: 'Yay! Diều bay cao quá trời luôn!', reward: { gold: 300, gems: 5 },
-  },
-  {
-    giver: 'chief', title: 'Bầy sói đêm', goal: { type: 'kill', target: 'wolf', n: 8 },
-    intro: ['Sói Đen ở vùng 4 đang tấn công thương nhân.', 'Hạ 8 con. Cẩn thận, chúng rất nhanh!'],
-    done: 'Đường buôn bán đã an toàn.', reward: { gold: 800, gems: 10 },
-  },
-  {
-    giver: 'chief', title: 'Vua của bờ biển', goal: { type: 'kill', target: 'crab_king', n: 1 },
-    intro: ['Vua Cua Khổng Lồ chiếm Bãi Biển Cua (vùng 5).', 'Thấy vòng đỏ dưới chân thì tránh ra ngay!'],
-    done: 'Ngươi đã hạ boss đầu tiên! Cả thị trấn nhớ ơn ngươi.', reward: { gold: 2500, gems: 15 },
-  },
-  {
-    giver: 'smith', title: 'Đêm nghĩa địa', goal: { type: 'kill', target: 'skeleton', n: 12 },
-    intro: ['Ta cần xương cổ để thử nghiệm rèn đồ.', 'Hạ 12 Xương khô ở Nghĩa Địa Bóng Đêm (vùng 7).'],
-    done: 'Tốt! Lò rèn lại đỏ lửa rồi.', reward: { gold: 4000 },
-  },
-  {
-    giver: 'chief', title: 'Người khổng lồ đá', goal: { type: 'kill', target: 'ancient_golem', n: 1 },
-    intro: ['Golem Cổ Đại đã thức giấc ở Phế Tích (vùng 10).', 'Nó cứng như núi. Hãy cường hóa vũ khí trước.'],
-    done: 'Ngươi đã mạnh hơn bất kỳ ai trong Hội.', reward: { gold: 8000, gems: 20 },
-  },
-  {
-    giver: 'clerk', title: 'Lời nguyền rừng ma', goal: { type: 'kill', target: 'ghost', n: 15 },
-    intro: ['Rừng Ma Ám (vùng 14) đầy hồn ma xuyên tường.', 'Hội treo thưởng lớn: hạ 15 Hồn ma!'],
-    done: 'Rừng đã yên bình trở lại. Thưởng xứng đáng!', reward: { gold: 15000, gems: 15 },
-  },
-  {
-    giver: 'chief', title: 'Nữ hoàng của độc dược', goal: { type: 'kill', target: 'spider_queen', n: 1 },
-    intro: ['Nữ Hoàng Nhện cai trị Đầm Độc (vùng 15).', 'Mang thật nhiều bình máu.'],
-    done: 'Đầm độc đã được giải phóng!', reward: { gold: 25000, gems: 30 },
-  },
-  {
-    giver: 'armorer', title: 'Kỵ sĩ bóng tối', goal: { type: 'kill', target: 'dark_knight', n: 15 },
-    intro: ['Kỵ sĩ bóng tối từ Vực Hắc Ám (vùng 19) đang tiến về thị trấn.', 'Chặn chúng lại — hạ 15 tên!'],
-    done: 'Thị trấn an toàn nhờ ngươi.', reward: { gold: 50000, gems: 30 },
-  },
-  {
-    giver: 'chief', title: 'Cơn thịnh nộ của Rồng Lửa', goal: { type: 'kill', target: 'fire_dragon', n: 1 },
-    intro: ['Rồng Lửa đã thức giấc ở Thiên Long Cốc (vùng 20)!', 'Nó phun cầu lửa và đập đất.', 'Số phận của cả thị trấn nằm trong tay ngươi.'],
-    done: '🏆 Ngươi đã trở thành ANH HÙNG của thị trấn!', reward: { gold: 100000, gems: 100 },
+    giver: 'fisher', title: 'Huyền Thoại Đại Ngư Thủ', goal: { type: 'fish', n: 50 },
+    intro: ['Sáu vùng nước từ Đầm Sen đến Thác Băng đều có Thần Ngư ngàn năm ẩn náu.', 'Hãy nâng cấp Cần, Máy Quay và Phao Câu rồi câu đủ 50 con cá để lập kỳ tích!'],
+    done: '🏆 Cháu đã chính thức trở thành HUYỀN THOẠI HỒ THANH BÌNH!', reward: { gold: 8000, gems: 60, items: { bait_gold: 10 } },
   },
 ];

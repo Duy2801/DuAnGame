@@ -1,5 +1,7 @@
+import type { FishingMapId, TimedMapId } from '../types';
 import type { SeasonId } from './seasons';
 
+export type { FishingMapId, TimedMapId };
 export type FishRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' | 'mythic';
 
 export interface FishSpeciesDef {
@@ -7,7 +9,7 @@ export interface FishSpeciesDef {
   name: string;
   emoji: string;
   rarity: FishRarity;
-  zoneId: number; // 1..6 hoặc 0 nếu có ở mọi vùng
+  zoneId: number; // 1..22 hoặc 0 nếu có ở mọi vùng
   cm: [number, number]; // [min, max] kích thước (cm)
   basePrice: number; // Giá vàng cơ bản
   gemPrice?: number; // Giá kim cương (nếu là cá cực hiếm / mythic)
@@ -15,6 +17,8 @@ export interface FishSpeciesDef {
   nightOnly?: boolean;
   rainOnly?: boolean;
   season?: SeasonId; // Mùa xuất hiện độc quyền
+  /** Độc quyền bản đồ khung giờ ('sunset_mirage' | 'starfall_abyss') */
+  timeLimited?: TimedMapId;
   isSuperRare?: boolean; // Cá cực hiếm 0.00001%
   titleReward?: string; // Danh hiệu mở khóa khi câu được
   desc: string;
@@ -22,6 +26,7 @@ export interface FishSpeciesDef {
 
 export interface FishingZoneDef {
   id: number;
+  mapId: FishingMapId;
   name: string;
   sub: string;
   emoji: string;
@@ -30,80 +35,305 @@ export interface FishingZoneDef {
   recommendedRodLevel: number;
   bounds: { x0: number; y0: number; x1: number; y1: number };
   superRareFishId: string;
+  /** Nếu có: vùng thuộc bản đồ khung giờ đặc biệt */
+  timeLimited?: TimedMapId;
 }
 
 export const FISHING_ZONES: FishingZoneDef[] = [
   {
     id: 1,
+    mapId: 'lake',
     name: 'Bờ Hồ Bình Minh',
-    sub: 'Vùng Nước Nông Ven Bến · Bình Yên',
-    emoji: '🌾',
+    sub: 'Bến Làng Thanh Bình · Nước Nông Êm Ả',
+    emoji: '🌅',
     color: '#10b981',
-    desc: 'Mặt nước trong vắt phẳng lặng sát bến đò và tiệm câu cá, rải rác hoa súng và bèo tấm.',
+    desc: 'Mặt hồ trong vắt ngay trước bến gỗ Tiệm Câu Ông Năm và Tiệm Thời Trang, nắng sớm lấp lánh hiền hòa.',
     recommendedRodLevel: 1,
-    bounds: { x0: 22, y0: 56, x1: 48, y1: 67 },
+    bounds: { x0: 18, y0: 9, x1: 49, y1: 24 },
     superRareFishId: 'fish_carp_god',
   },
   {
     id: 2,
+    mapId: 'lake',
     name: 'Đầm Sen Cổ Thụ',
-    sub: 'Thánh Địa Sen Hồng · Thanh Tịnh',
+    sub: 'Thánh Địa Sen Hồng · Chòi Trà Cổ Tích',
     emoji: '🌸',
     color: '#ec4899',
-    desc: 'Mặt nước ngát hương sen cổ thụ ngàn năm bạt ngàn, dòng nước thanh tịnh tụ hội linh khí trời đất.',
+    desc: 'Mặt nước ngát hương sen hồng và lá súng bạt ngàn phía Tây, cánh hoa anh đào bay lả tả xuống mặt hồ.',
     recommendedRodLevel: 2,
-    bounds: { x0: 0, y0: 62, x1: 22, y1: 83 },
+    bounds: { x0: 3, y0: 12, x1: 23, y1: 31 },
     superRareFishId: 'fish_lotus_spirit',
   },
   {
     id: 3,
+    mapId: 'lake',
     name: 'Vực Thẳm Lòng Hồ',
-    sub: 'Vực Nước Sâu Thăm Thẳm · Cuồng Phong',
+    sub: 'Đảo Ngọc Trung Tâm · Vực Nước Xanh Thẫm',
     emoji: '🌊',
     color: '#3b82f6',
-    desc: 'Vùng nước sâu thẳm đen nhánh bao quanh đảo đá giữa hồ, nơi trú ngụ của những sinh vật khổng lồ.',
+    desc: 'Lòng hồ sâu thăm thẳm bao quanh Đảo Ngọc cổ kính, nơi ẩn náu của những loài cá khổng lồ huyền thoại.',
     recommendedRodLevel: 3,
-    bounds: { x0: 23, y0: 68, x1: 44, y1: 80 },
+    bounds: { x0: 24, y0: 25, x1: 46, y1: 46 },
     superRareFishId: 'fish_leviathan',
   },
   {
     id: 4,
+    mapId: 'lake',
     name: 'Đầm Sương Đom Đóm',
-    sub: 'Nhánh Sông Nam · Dạ Minh Huyền Ảo',
+    sub: 'Nhánh Sông Tây Nam · Huyền Ảo Dạ Minh',
     emoji: '🌙',
-    color: '#8b5cf6',
-    desc: 'Nhánh sông uốn lượn phủ sương khói tím biếc, muôn vàn đom đóm dạ quang lấp lánh như bầu trời sao.',
+    color: '#a855f7',
+    desc: 'Đầm nước tím biếc phủ sương mờ dưới hàng liễu rủ, đom đóm dạ quang lập lòe như bầu trời sao.',
     recommendedRodLevel: 4,
-    bounds: { x0: 38, y0: 76, x1: 63, y1: 83 },
+    bounds: { x0: 3, y0: 32, x1: 24, y1: 49 },
     superRareFishId: 'fish_lunar_ancient',
   },
   {
     id: 5,
+    mapId: 'lake',
     name: 'Vịnh Biển San Hô',
-    sub: 'Bãi Cát Vàng Nhiệt Đới · Rạn San Hô',
+    sub: 'Bãi Cát Vàng Đông Nam · Hải Đăng & San Hô',
     emoji: '🏝️',
     color: '#06b6d4',
-    desc: 'Bãi cát vàng rực nắng, rạn san hô ngũ sắc dập dềnh bọt sóng biển và bóng dừa nghiêng.',
+    desc: 'Nước xanh ngọc bích nhiệt đới bên bờ cát vàng, rạn san hô ngũ sắc và ngọn hải đăng soi sáng.',
     recommendedRodLevel: 4,
-    bounds: { x0: 49, y0: 64, x1: 63, y1: 75 },
+    bounds: { x0: 46, y0: 26, x1: 69, y1: 49 },
     superRareFishId: 'fish_kirin_sea',
   },
   {
     id: 6,
+    mapId: 'lake',
     name: 'Thác Băng Cực Phong',
-    sub: 'Cửa Thác Băng Giá · Sương Tuyết Vĩnh Cửu',
+    sub: 'Động Thác Đông Bắc · Sương Tuyết Vĩnh Cửu',
     emoji: '❄️',
-    color: '#0ea5e9',
-    desc: 'Dòng thác ngầm lạnh giá đổ từ vách đá kết băng, hoa tuyết li ti bay trong làn sương mù ảo diệu.',
+    color: '#38bdf8',
+    desc: 'Dòng thác băng trong suốt đổ xuống từ vách đá tuyết trắng, những tinh thể băng tỏa ánh sáng lam ngọc.',
     recommendedRodLevel: 5,
-    bounds: { x0: 49, y0: 56, x1: 63, y1: 63 },
+    bounds: { x0: 50, y0: 3, x1: 69, y1: 26 },
     superRareFishId: 'fish_frostwyrm',
+  },
+  // =========================================================================
+  // MAP #2: 🏝️ Quần Đảo San Hô Hoàng Hôn ('coral_island') — Vùng 7..10
+  // =========================================================================
+  {
+    id: 7,
+    mapId: 'coral_island',
+    name: 'Bãi Biển Hải Đường',
+    sub: 'Bán Đảo Tiki Bờ Tây · Cầu Gỗ Tiki Hướng Đông',
+    emoji: '🏖️',
+    color: '#14b8a6',
+    desc: 'Đầm phá pha lê xanh ngọc vỗ nhẹ bãi cát trắng trước Bán Đảo Tiki bờ Tây và Đại Cầu Gỗ Tiki vươn thẳng về Đông, nơi đàn cá rạn san hô rực rỡ tung tăng bơi lội.',
+    recommendedRodLevel: 3,
+    bounds: { x0: 1, y0: 13, x1: 31, y1: 37 },
+    superRareFishId: 'fish_golden_manta',
+  },
+  {
+    id: 8,
+    mapId: 'coral_island',
+    name: 'Xác Tàu Hải Tặc Cổ',
+    sub: 'Đảo Cướp Biển Bờ Bắc · Vịnh Xác Tàu Đắm',
+    emoji: '⚓',
+    color: '#f59e0b',
+    desc: 'Hòn đảo cướp biển phía Bắc ôm lấy xác chiến thuyền hải tặc cổ chìm giữa rạn san hô kho báu, đầy ắp những kẻ săn mồi hung hãn và thủy quái giữ vàng.',
+    recommendedRodLevel: 4,
+    bounds: { x0: 18, y0: 1, x1: 50, y1: 21 },
+    superRareFishId: 'fish_kraken_pirate',
+  },
+  {
+    id: 9,
+    mapId: 'coral_island',
+    name: 'Đền Ngọc Trai Huyền Ảo',
+    sub: 'Đảo San Hô Viễn Đông · Thánh Địa Sò Ngọc',
+    emoji: '🐚',
+    color: '#e879f9',
+    desc: 'Hòn đảo san hô Viễn Đông nối qua cầu cọc giữa đầm phá, nơi làn nước dạ quang lấp lánh ánh xà cừ bao quanh thánh địa sò ngọc cổ xưa.',
+    recommendedRodLevel: 5,
+    bounds: { x0: 45, y0: 13, x1: 71, y1: 36 },
+    superRareFishId: 'fish_pearl_empress',
+  },
+  {
+    id: 10,
+    mapId: 'coral_island',
+    name: 'Hố Sâu Núi Lửa Biển',
+    sub: 'Vành Đai Đá Obsidian Phía Nam · Đại Dương Thẳm',
+    emoji: '🌋',
+    color: '#fb7185',
+    desc: 'Vành đai đá Obsidian trăng khuyết phía Nam nhìn xuống hố sâu đại dương sôi sục quanh khe nhiệt thủy đỏ rực, lãnh địa của cự long dung nham.',
+    recommendedRodLevel: 6,
+    bounds: { x0: 20, y0: 32, x1: 60, y1: 51 },
+    superRareFishId: 'fish_magma_leviathan',
+  },
+  // =========================================================================
+  // MAP #3: 🏮 Cổ Trấn Hoa Đăng Ven Sông ('lantern_town') — Vùng 11..14
+  // =========================================================================
+  {
+    id: 11,
+    mapId: 'lantern_town',
+    name: 'Bến Hoa Đăng Phố Cổ',
+    sub: 'Phố Cổ Bờ Nam · Dòng Sông Chữ S Ánh Vàng',
+    emoji: '🏮',
+    color: '#f59e0b',
+    desc: 'Bến nước phố cổ bờ Nam rực rỡ ánh đèn lồng lụa vàng soi bóng xuống đại kênh đào chữ S êm ả, nơi đàn cá vàng hoa đăng, cá Koi gấm và Kim Long Hoàng Triều ẩn hiện.',
+    recommendedRodLevel: 4,
+    bounds: { x0: 1, y0: 25, x1: 33, y1: 50 },
+    superRareFishId: 'fish_imperial_arowana',
+  },
+  {
+    id: 12,
+    mapId: 'lantern_town',
+    name: 'Rừng Trúc Sương Mù',
+    sub: 'Vịnh Trúc Ngọc Tây Bắc · Cầu Đỏ Tây',
+    emoji: '🎋',
+    color: '#10b981',
+    desc: 'Vịnh trúc ngọc bích nằm gọn giữa đồi trúc Tây Bắc phủ sương bảng lảng ngay phía Bắc cây Cầu Gỗ Đỏ Tây, nơi Thanh Long Trúc Lâm cư ngụ.',
+    recommendedRodLevel: 5,
+    bounds: { x0: 1, y0: 1, x1: 29, y1: 24 },
+    superRareFishId: 'fish_bamboo_dragon',
+  },
+  {
+    id: 13,
+    mapId: 'lantern_town',
+    name: 'Đảo Hoa Sen Cổ Trấn',
+    sub: 'Đảo Nguyệt Liên Giữa Sông · Cổ Tự Bờ Bắc',
+    emoji: '⛩️',
+    color: '#f43f5e',
+    desc: 'Hòn đảo hoa sen thanh nhã nằm giữa lòng sông chữ S soi bóng Cổ Tự Chùa Son bờ Bắc rực ánh đèn lụa đỏ chu sa, thánh địa của Phượng Hoàng Ngư Hoa Đăng.',
+    recommendedRodLevel: 6,
+    bounds: { x0: 29, y0: 4, x1: 49, y1: 35 },
+    superRareFishId: 'fish_lantern_phoenix',
+  },
+  {
+    id: 14,
+    mapId: 'lantern_town',
+    name: 'Sông Ngân Hà Hoa Đăng',
+    sub: 'Vịnh Hoa Đăng Phía Đông · Bến Liễu Trăng Bạc',
+    emoji: '🌕',
+    color: '#818cf8',
+    desc: 'Cửa sông phía Đông mở rộng thành vịnh hoa đăng rực rỡ ngập tràn ánh đèn trôi nổi và ánh trăng bạc, nơi Linh Quy Ngọc Tuyền và Nguyệt Quang Kỳ Lân tọa trấn.',
+    recommendedRodLevel: 7,
+    bounds: { x0: 49, y0: 10, x1: 71, y1: 48 },
+    superRareFishId: 'fish_moon_kirin',
+  },
+  // =========================================================================
+  // MAP #4: 🌌 Vịnh Cực Quang Bắc Cực ('aurora_fjord') — Vùng 15..18
+  // =========================================================================
+  {
+    id: 15,
+    mapId: 'aurora_fjord',
+    name: 'Bến Cảng Cực Quang',
+    sub: 'Làng Cảng Bờ Nam · Đôi Cầu Băng Nhìn Lên Hẻm Vịnh',
+    emoji: '🌌',
+    color: '#34d399',
+    desc: 'Làng cảng gỗ thông ấm áp ở đáy Nam hẻm vịnh chữ V với đôi cầu gỗ băng hướng thẳng lên bầu trời Bắc Cực Quang, nơi Kỳ Lân Biển Cực Quang ẩn hiện.',
+    recommendedRodLevel: 5,
+    bounds: { x0: 16, y0: 30, x1: 56, y1: 50 },
+    superRareFishId: 'fish_aurora_narwhal',
+  },
+  {
+    id: 16,
+    mapId: 'aurora_fjord',
+    name: 'Vịnh Chiến Thuyền Viking',
+    sub: 'Vịnh Băng Trung Tây · Chiến Thuyền Đóng Băng',
+    emoji: '🛡️',
+    color: '#38bdf8',
+    desc: 'Vịnh băng giá nép dưới vách núi tuyết Trung Tây ôm lấy xác chiến thuyền Viking đóng băng nghìn năm, lãnh địa của cá sói răng băng và Bạch Tuộc Băng Giá Cổ Đại.',
+    recommendedRodLevel: 6,
+    bounds: { x0: 1, y0: 19, x1: 31, y1: 35 },
+    superRareFishId: 'fish_frost_kraken',
+  },
+  {
+    id: 17,
+    mapId: 'aurora_fjord',
+    name: 'Đảo Suối Nóng Onsen Tuyết',
+    sub: 'Đảo Nhiệt Trung Đông · Đầm Suối Nóng Ngọc Bích',
+    emoji: '♨️',
+    color: '#fb923c',
+    desc: 'Hòn đảo suối nóng nghi ngút khói ấm nối từ vách đá tuyết Trung Đông giữa làn nước ngọc bích ấm áp, nơi hoa tuyết liên nở rộ và Linh Ngư Suối Nóng ẩn cư.',
+    recommendedRodLevel: 6,
+    bounds: { x0: 41, y0: 19, x1: 71, y1: 35 },
+    superRareFishId: 'fish_onsen_phoenix_koi',
+  },
+  {
+    id: 18,
+    mapId: 'aurora_fjord',
+    name: 'Vực Thẳm Sông Băng Vĩnh Cửu',
+    sub: 'Vòm Băng Cực Bắc · Hố Sâu Pha Lê Tinh Tú',
+    emoji: '🧊',
+    color: '#a78bfa',
+    desc: 'Vòm băng pha lê ở cực Bắc hẻm vịnh nhìn thẳng xuống vực sâu tinh tú thăm thẳm, nơi cá đèn lồng tinh vân và Cá Voi Tinh Tú Bắc Cực Quang ngự trị.',
+    recommendedRodLevel: 7,
+    bounds: { x0: 2, y0: 1, x1: 69, y1: 18 },
+    superRareFishId: 'fish_celestial_whale',
+  },
+  // =========================================================================
+  // MAP #5 (KHUNG GIỜ): 🌅 Đảo Ảo Ảnh Hoàng Hôn ('sunset_mirage') — Vùng 19..20
+  // =========================================================================
+  {
+    id: 19,
+    mapId: 'sunset_mirage',
+    name: 'Biển Gương Hoàng Hôn',
+    sub: 'Bến Gương Vàng · Đầm Phản Chiếu San Hô Đào',
+    emoji: '🌅',
+    color: '#fb923c',
+    desc: 'Mặt biển phẳng lặng như tấm gương phản chiếu trọn bầu trời hoàng hôn vàng hồng rực rỡ quanh bãi cát trăng khuyết, nơi đàn cá hổ phách và Cá Đuối Phượng Hoàng Ảo Ảnh lướt sóng.',
+    recommendedRodLevel: 5,
+    bounds: { x0: 2, y0: 26, x1: 46, y1: 50 },
+    superRareFishId: 'fish_mirage_phoenix_ray',
+    timeLimited: 'sunset_mirage',
+  },
+  {
+    id: 20,
+    mapId: 'sunset_mirage',
+    name: 'Cổng Mặt Trời Chìm',
+    sub: 'Đảo San Hô Đông Bắc · Đền Nhật Thực Hoàng Kim',
+    emoji: '☀️',
+    color: '#f59e0b',
+    desc: 'Đảo vòng cổ đại nơi cánh cổng mặt trời dát vàng chìm nửa dưới mặt nước lấp lánh tia nắng xuyên đáy, thánh địa của Thái Dương Nhật Thực Thần Long.',
+    recommendedRodLevel: 7,
+    bounds: { x0: 30, y0: 2, x1: 69, y1: 29 },
+    superRareFishId: 'fish_solar_eclipse_dragon',
+    timeLimited: 'sunset_mirage',
+  },
+  // =========================================================================
+  // MAP #6 (KHUNG GIỜ): 🌠 Đầm Tinh Vân Sao Băng ('starfall_abyss') — Vùng 21..22
+  // =========================================================================
+  {
+    id: 21,
+    mapId: 'starfall_abyss',
+    name: 'Bến Thiên Hà Trôi',
+    sub: 'Đài Thiên Văn Nam · Đảo Thiên Hà Trung Tâm',
+    emoji: '🌠',
+    color: '#818cf8',
+    desc: 'Quần đảo thiên thạch ánh trăng nối tới Đảo Thiên Hà tròn trĩnh giữa đầm tinh vân lam tím, nơi bụi sao và Cửu Vĩ Tinh Hà Thần Koi nhẹ nhàng tỏa sáng.',
+    recommendedRodLevel: 6,
+    bounds: { x0: 2, y0: 20, x1: 69, y1: 50 },
+    superRareFishId: 'fish_astral_kitsune_koi',
+    timeLimited: 'starfall_abyss',
+  },
+  {
+    id: 22,
+    mapId: 'starfall_abyss',
+    name: 'Hố Đen Pha Lê Sao Băng',
+    sub: 'Vực Thiên Thạch Cực Bắc · Vòng Tinh Vân Cổ',
+    emoji: '🌌',
+    color: '#22d3ee',
+    desc: 'Miệng hố sao băng pha lê sâu thẳm ở cực Bắc với những vòng ánh sáng tinh vân xoáy rực rỡ, lãnh địa tối thượng của Tinh Vân Hư Không Cự Long.',
+    recommendedRodLevel: 7,
+    bounds: { x0: 2, y0: 1, x1: 69, y1: 19 },
+    superRareFishId: 'fish_void_star_leviathan',
+    timeLimited: 'starfall_abyss',
   },
 ];
 
 export const ZONE_BY_ID = Object.fromEntries(FISHING_ZONES.map((z) => [z.id, z]));
+export const PERMANENT_FISHING_ZONES = FISHING_ZONES.filter((z) => !z.timeLimited);
+export const TIMED_FISHING_ZONES = FISHING_ZONES.filter((z) => !!z.timeLimited);
 
-// Danh sách toàn bộ 120+ loài cá trong thế giới game (bao gồm cá 6 vùng câu, cá 4 mùa độc quyền và cá thần thoại 0.00001%)
+export function zonesForMap(mapId: FishingMapId): FishingZoneDef[] {
+  return FISHING_ZONES.filter((z) => z.mapId === mapId);
+}
+
+// Danh sách toàn bộ 206 loài cá (182 loài thường/mùa + 24 loài độc quyền 2 bản đồ khung giờ V19–V22, gồm 22 thần ngư 0.00001%)
 export const ALL_FISH_SPECIES: FishSpeciesDef[] = [
   // =========================================================================
   // VÙNG 1: Bờ Hồ Bình Minh (11 loài)
@@ -211,7 +441,7 @@ export const ALL_FISH_SPECIES: FishSpeciesDef[] = [
   { id: 'fish_sp_golden_fortune', name: 'Cá kim ngân xuân lộc', emoji: '💰', rarity: 'epic', zoneId: 0, season: 'spring', cm: [40, 120], basePrice: 980, difficulty: 0.76, desc: 'Mang lại tài lộc và may mắn đầu năm cho bất cứ cần thủ nào kiên nhẫn câu được.' },
   { id: 'fish_sp_spring_dragon_carp', name: 'Cá chép rồng nghinh xuân', emoji: '🐲', rarity: 'legendary', zoneId: 0, season: 'spring', cm: [70, 180], basePrice: 2200, difficulty: 0.88, desc: 'Cá chép vượt vũ môn đón chào tân xuân, cặp râu rồng vàng óng tỏa linh khí.' },
   { id: 'fish_sp_sacred_turtle_fish', name: 'Xuân Thủy Linh Quy Ngư', emoji: '🐢', rarity: 'legendary', zoneId: 0, season: 'spring', cm: [85, 220], basePrice: 2500, difficulty: 0.9, desc: 'Lưng mang mai rùa hoa văn xuân phân nghìn tuổi, tượng trưng cho phúc thọ vô biên.' },
-  { id: 'fish_sp_phoenix_feather', name: 'Phụng Vũ Nghinh Xuân Thần Ngư', emoji: '🦚', rarity: 'mythic', zoneId: 0, season: 'spring', cm: [180, 360], basePrice: 32000, gemPrice: 480, difficulty: 0.97, desc: 'Thần ngư có vây đuôi xòe rộng như lông chim phượng hoàng, chỉ thức giấc khi xuân về.' },
+  { id: 'fish_sp_phoenix_feather', name: 'Phụng Vũ Nghinh Xuân Thần Ngư', emoji: '🦚', rarity: 'mythic', zoneId: 0, season: 'spring', cm: [180, 360], basePrice: 32000, gemPrice: 480, difficulty: 0.97, isSuperRare: true, desc: 'Thần ngư có vây đuôi xòe rộng như lông chim phượng hoàng, chỉ thức giấc khi xuân về.' },
 
   // =========================================================================
   // ☀️ CÁ MÙA HẠ (Summer Exclusive - 14 loài độc quyền)
@@ -229,7 +459,7 @@ export const ALL_FISH_SPECIES: FishSpeciesDef[] = [
   { id: 'fish_su_ocean_blaze', name: 'Cá cờ lửa đại dương', emoji: '⛵', rarity: 'epic', zoneId: 0, season: 'summer', cm: [80, 240], basePrice: 1250, difficulty: 0.82, desc: 'Vây buồm đỏ chót vươn cao rẽ sóng biển hè, sức quẫy kéo cần thủ ngã dúi dụi.' },
   { id: 'fish_su_night_orca', name: 'Cá hổ kình hạ dạ', emoji: '🐬', rarity: 'legendary', zoneId: 0, season: 'summer', cm: [120, 300], basePrice: 2400, difficulty: 0.9, nightOnly: true, desc: 'Bóng đen khổng lồ lướt đi trong đêm hè ấm áp, săn đuổi đàn cá nhỏ dưới trăng.' },
   { id: 'fish_su_flame_arowana', name: 'Cá Kim Long Hỏa Diễm', emoji: '🐲', rarity: 'legendary', zoneId: 0, season: 'summer', cm: [80, 200], basePrice: 2600, difficulty: 0.92, desc: 'Vảy rồng đỏ rực màu hồng ngọc, tỏa ra hơi ấm kỳ diệu xua tan mọi tà khí.' },
-  { id: 'fish_su_blazing_overlord', name: 'Viêm Dương Bá Vương Thần Ngư', emoji: '☀️', rarity: 'mythic', zoneId: 0, season: 'summer', cm: [240, 480], basePrice: 36000, gemPrice: 520, difficulty: 0.98, desc: 'Thần thú cai quản dương khí mùa hạ, bơi đến đâu nước hồ ấm lên và tỏa hào quang rực rỡ.' },
+  { id: 'fish_su_blazing_overlord', name: 'Viêm Dương Bá Vương Thần Ngư', emoji: '☀️', rarity: 'mythic', zoneId: 0, season: 'summer', cm: [240, 480], basePrice: 36000, gemPrice: 520, difficulty: 0.98, isSuperRare: true, desc: 'Thần thú cai quản dương khí mùa hạ, bơi đến đâu nước hồ ấm lên và tỏa hào quang rực rỡ.' },
 
   // =========================================================================
   // 🍁 CÁ MÙA THU (Autumn Exclusive - 14 loài độc quyền)
@@ -247,7 +477,7 @@ export const ALL_FISH_SPECIES: FishSpeciesDef[] = [
   { id: 'fish_au_golden_mahseer', name: 'Cá chép hoàng đế Mê Kông', emoji: '👑', rarity: 'epic', zoneId: 0, season: 'autumn', cm: [60, 170], basePrice: 1180, difficulty: 0.8, desc: 'Vảy to bằng bàn tay dát vàng rực, chúa tể của những ghềnh đá mùa nước rút.' },
   { id: 'fish_au_blood_dragon', name: 'Cá Huyết Long Mùa Thu', emoji: '🐉', rarity: 'legendary', zoneId: 0, season: 'autumn', cm: [75, 190], basePrice: 2500, difficulty: 0.9, desc: 'Vảy đỏ rực rỡ như rừng phong chuyển màu, tỏa ra vương khí cao quý tột bậc.' },
   { id: 'fish_au_night_tide_lord', name: 'Nguyệt Dạ Thao Giang Ngư', emoji: '🌊', rarity: 'legendary', zoneId: 0, season: 'autumn', cm: [110, 280], basePrice: 2700, difficulty: 0.92, nightOnly: true, desc: 'Cưỡi ngọn triều dâng trong đêm trăng thu tĩnh mịch, quẫy sóng làm rung chuyển bờ bến.' },
-  { id: 'fish_au_nine_autumn_giant', name: 'Cửu Thu Hoàng Kim Cự Ngư', emoji: '🍂', rarity: 'mythic', zoneId: 0, season: 'autumn', cm: [250, 500], basePrice: 38000, gemPrice: 550, difficulty: 0.98, desc: 'Tích lũy linh khí của chín mùa thu ngàn năm, mỗi chiếc vảy là một chiếc lá vàng bất tử.' },
+  { id: 'fish_au_nine_autumn_giant', name: 'Cửu Thu Hoàng Kim Cự Ngư', emoji: '🍂', rarity: 'mythic', zoneId: 0, season: 'autumn', cm: [250, 500], basePrice: 38000, gemPrice: 550, difficulty: 0.98, isSuperRare: true, desc: 'Tích lũy linh khí của chín mùa thu ngàn năm, mỗi chiếc vảy là một chiếc lá vàng bất tử.' },
 
   // =========================================================================
   // ❄️ CÁ MÙA ĐÔNG (Winter Exclusive - 14 loài độc quyền)
@@ -265,7 +495,155 @@ export const ALL_FISH_SPECIES: FishSpeciesDef[] = [
   { id: 'fish_wi_frost_hammer', name: 'Cá đầu búa sông băng', emoji: '🦈', rarity: 'epic', zoneId: 0, season: 'winter', cm: [65, 190], basePrice: 1280, difficulty: 0.82, desc: 'Chiếc đầu ngang bọc băng tuyết kiên cố, lướt đi dũng mãnh phá tan những mảng băng mỏng.' },
   { id: 'fish_wi_ice_scale_dragon', name: 'Cá Rồng Vảy Băng Bắc Hải', emoji: '🐲', rarity: 'legendary', zoneId: 0, season: 'winter', cm: [85, 210], basePrice: 2800, difficulty: 0.92, desc: 'Từng chiếc vảy tựa như phiến kim cương băng giá vĩnh cửu không bao giờ tan chảy.' },
   { id: 'fish_wi_frost_whale', name: 'Hàn Băng Linh Kình', emoji: '🐳', rarity: 'legendary', zoneId: 0, season: 'winter', cm: [140, 340], basePrice: 3000, difficulty: 0.94, desc: 'Sinh vật thần thoại bơi dưới thềm băng vĩnh cửu, hơi thở phun lên hóa thành mưa tuyết trắng xóa.' },
-  { id: 'fish_wi_polar_spirit_deity', name: 'Cực Hàn Thần Ngư Tuyết Lân', emoji: '❄️', rarity: 'mythic', zoneId: 0, season: 'winter', cm: [260, 550], basePrice: 42000, gemPrice: 620, difficulty: 0.99, desc: 'Chúa tể băng tuyết ngàn năm, mỗi lần xuất hiện cả mặt hồ hóa băng và tuyết hoa rơi ngập trời.' },
+  { id: 'fish_wi_polar_spirit_deity', name: 'Cực Hàn Thần Ngư Tuyết Lân', emoji: '❄️', rarity: 'mythic', zoneId: 0, season: 'winter', cm: [260, 550], basePrice: 42000, gemPrice: 620, difficulty: 0.99, isSuperRare: true, desc: 'Chúa tể băng tuyết ngàn năm, mỗi lần xuất hiện cả mặt hồ hóa băng và tuyết hoa rơi ngập trời.' },
+
+  // =========================================================================
+  // 🏖️ VÙNG 7: Bãi Biển Hải Đường — Quần Đảo San Hô Hoàng Hôn (5 loài)
+  // =========================================================================
+  { id: 'fish_clownfish_coral', name: 'Cá Hề San Hô Hải Đường', emoji: '🐠', rarity: 'common', zoneId: 7, cm: [9, 26], basePrice: 135, difficulty: 0.36, desc: 'Chú cá hề màu cam san hô rực rỡ với viền trắng ngọc, thích nô đùa trong rặng hải quỳ đầm phá pha lê.' },
+  { id: 'fish_blue_tang_coral', name: 'Cá Bắp Nẻ Hoàng Gia', emoji: '🐟', rarity: 'common', zoneId: 7, cm: [14, 38], basePrice: 155, difficulty: 0.4, desc: 'Sắc lam ngọc hoàng gia óng ánh cùng vây đuôi vàng rực như tia nắng ban mai chiếu xuống bến Tiki.' },
+  { id: 'fish_parrotfish_rainbow', name: 'Cá Vẹt Cầu Vồng', emoji: '🦜', rarity: 'rare', zoneId: 7, cm: [28, 78], basePrice: 360, difficulty: 0.62, desc: 'Bộ vảy chuyển sắc ngọc lam, hồng đào và vàng chanh tựa cầu vồng nhiệt đới, chiếc mỏ cứng chuyên gặm san hô.' },
+  { id: 'fish_starry_puffer', name: 'Cá Nóc Sao Đêm', emoji: '🐡', rarity: 'epic', zoneId: 7, cm: [22, 62], basePrice: 920, difficulty: 0.74, desc: 'Thân tròn mũm mĩm phủ đầy đốm sao vàng lấp lánh như bầu trời đêm trên đầm phá, phồng to mỗi khi giật mình.' },
+  { id: 'fish_golden_manta', name: 'Cá Đuối Hoàng Kim', emoji: '👑', rarity: 'mythic', zoneId: 7, cm: [240, 480], basePrice: 32000, gemPrice: 360, difficulty: 0.96, isSuperRare: true, titleReward: 'title_golden_manta', desc: 'Linh thú cá đuối khổng lồ sải cánh dát vàng ròng lướt qua đầm phá hoàng hôn, để lại vệt sáng kim sa lộng lẫy. Cực kỳ hiếm hoi và tôn quý!' },
+
+  // =========================================================================
+  // ⚓ VÙNG 8: Xác Tàu Hải Tặc Cổ — Quần Đảo San Hô Hoàng Hôn (5 loài)
+  // =========================================================================
+  { id: 'fish_barracuda_silver', name: 'Cá Nhồng Bạc Hải Tặc', emoji: '🐟', rarity: 'common', zoneId: 8, cm: [45, 135], basePrice: 175, difficulty: 0.46, desc: 'Thân bạc sắc lạnh như lưỡi kiếm cướp biển, ẩn mình quanh mạn tàu đắm chờ phóng tới đớp mồi trong chớp mắt.' },
+  { id: 'fish_lionfish_ruby', name: 'Cá Sư Tử Hồng Ngọc', emoji: '🐠', rarity: 'rare', zoneId: 8, cm: [24, 68], basePrice: 390, difficulty: 0.66, desc: 'Bộ vây tua rua đỏ thẫm màu hồng ngọc kiêu hãnh bảo vệ rương kho báu cổ dưới đáy vịnh.' },
+  { id: 'fish_moray_emerald', name: 'Cá Chình Ngọc Lục Bảo', emoji: '🐍', rarity: 'rare', zoneId: 8, cm: [65, 185], basePrice: 430, difficulty: 0.7, desc: 'Ẩn nấp trong các khẩu đại bác rỉ sét trên tàu đắm, làn da xanh lục bảo óng ánh đầy bí hiểm.' },
+  { id: 'fish_hammerhead_pup', name: 'Cá Mập Đầu Búa Vịnh Cổ', emoji: '🦈', rarity: 'epic', zoneId: 8, cm: [85, 220], basePrice: 1050, difficulty: 0.8, desc: 'Chú cá mập đầu búa hung hăng tuần tra quanh rạn san hô kho báu, cú lắc đầu mạnh mẽ đủ làm đứt dây yếu.' },
+  { id: 'fish_kraken_pirate', name: 'Hải Tặc Bạch Tuộc Đế Vương', emoji: '🐙', rarity: 'mythic', zoneId: 8, cm: [300, 580], basePrice: 38000, gemPrice: 400, difficulty: 0.97, isSuperRare: true, titleReward: 'title_kraken_pirate', desc: 'Thủy quái đế vương canh giữ kho báu nghìn năm trong xác chiến thuyền cổ, xúc tu rực ánh vàng hải tặc. Cực kỳ hiếm hoi và tôn quý!' },
+
+  // =========================================================================
+  // 🐚 VÙNG 9: Đền Ngọc Trai Huyền Ảo — Quần Đảo San Hô Hoàng Hôn (5 loài)
+  // =========================================================================
+  { id: 'fish_seahorse_royal', name: 'Cá Ngựa Hoàng Gia', emoji: '🪸', rarity: 'common', zoneId: 9, cm: [12, 34], basePrice: 195, difficulty: 0.48, desc: 'Chú cá ngựa mang vương miện san hô ánh vàng hồng, nhẹ nhàng uốn lượn bên cổng đền sò ngọc.' },
+  { id: 'fish_pearl_angelfish', name: 'Cá Thần Tiên Ngọc Trai', emoji: '🐠', rarity: 'rare', zoneId: 9, cm: [24, 68], basePrice: 450, difficulty: 0.68, desc: 'Vây dài tha thướt óng ánh sắc xà cừ trắng hồng, mỗi nhịp bơi đều rắc bụi ánh sáng dạ quang.' },
+  { id: 'fish_moon_jelly', name: 'Sứa Trăng Dạ Quang', emoji: '🪼', rarity: 'epic', zoneId: 9, cm: [35, 110], basePrice: 1180, difficulty: 0.8, desc: 'Cơ thể trong suốt phát quang ánh tím lam huyền dịu, dập dềnh như vầng trăng non giữa làn nước thánh địa.' },
+  { id: 'fish_crystal_nautilus', name: 'Ốc Anh Vũ Pha Lê', emoji: '🐚', rarity: 'legendary', zoneId: 9, cm: [48, 130], basePrice: 2800, difficulty: 0.91, desc: 'Hóa thạch sống mang lớp vỏ xoắn ốc kết tinh từ pha lê biển sâu và ngọc trai ngũ sắc quý giá.' },
+  { id: 'fish_pearl_empress', name: 'Nữ Hoàng Ngọc Trai Biển Đông', emoji: '👑', rarity: 'mythic', zoneId: 9, cm: [260, 520], basePrice: 44000, gemPrice: 450, difficulty: 0.98, isSuperRare: true, titleReward: 'title_pearl_empress', desc: 'Vị nữ hoàng linh ngư kết tinh từ ngàn viên minh châu Biển Đông, tỏa hào quang xà cừ lộng lẫy khắp đại dương. Cực kỳ hiếm hoi và tôn quý!' },
+
+  // =========================================================================
+  // 🌋 VÙNG 10: Hố Sâu Núi Lửa Biển — Quần Đảo San Hô Hoàng Hôn (5 loài)
+  // =========================================================================
+  { id: 'fish_obsidian_grouper', name: 'Cá Mú Hắc Diện Thạch', emoji: '🐟', rarity: 'rare', zoneId: 10, cm: [55, 165], basePrice: 520, difficulty: 0.74, desc: 'Lớp vảy đen bóng cứng như đá núi lửa hắc diện thạch điểm vân đỏ cam ấm nóng quanh khe nhiệt thủy.' },
+  { id: 'fish_blue_marlin', name: 'Cá Kiếm Xanh Đại Dương', emoji: '🗡️', rarity: 'epic', zoneId: 10, cm: [140, 340], basePrice: 1380, difficulty: 0.85, desc: 'Chiến binh tốc độ của vùng biển thẳm, chiếc mõm kiếm dài xé nước lao vút với sức kéo kinh thiên.' },
+  { id: 'fish_mola_sunfish', name: 'Cá Mặt Trời Đại Dương', emoji: '☀️', rarity: 'epic', zoneId: 10, cm: [120, 300], basePrice: 1450, difficulty: 0.86, desc: 'Gã khổng lồ thân tròn dẹt lấp lánh ánh đồng đỏ và bạc trắng, thường nổi lên sưởi ấm từ hố sâu đại dương.' },
+  { id: 'fish_abyssal_oarfish', name: 'Cá Mái Chèo Vực Thẳm', emoji: '🐉', rarity: 'legendary', zoneId: 10, cm: [280, 650], basePrice: 3400, difficulty: 0.93, desc: 'Rồng biển thân bạc dài ngoằng cùng chỏm vây đỏ rực như dải lụa lửa, sứ giả huyền bí của hố sâu núi lửa.' },
+  { id: 'fish_magma_leviathan', name: 'Cự Long Núi Lửa Đại Dương', emoji: '🌋', rarity: 'mythic', zoneId: 10, cm: [420, 820], basePrice: 60000, gemPrice: 520, difficulty: 0.99, isSuperRare: true, titleReward: 'title_magma_leviathan', desc: 'Chúa tể dung nham ngủ yên trong miệng núi lửa đáy biển vạn năm, mỗi nhịp vẫy đuôi khiến đại dương rực cháy hào quang. Cực kỳ hiếm hoi và tôn quý!' },
+
+  // =========================================================================
+  // 🏮 VÙNG 11: Bến Hoa Đăng Phố Cổ — Cổ Trấn Hoa Đăng Ven Sông (5 loài)
+  // =========================================================================
+  { id: 'fish_lantern_goldfish', name: 'Cá Vàng Hoa Đăng', emoji: '🏮', rarity: 'common', zoneId: 11, cm: [10, 28], basePrice: 155, difficulty: 0.38, desc: 'Bộ vây lụa cam vàng óng ả tựa ánh nến hoa đăng trôi trên mặt sông Hoài, mang lại niềm vui ấm áp cho khách thưởng đèn.' },
+  { id: 'fish_hoian_goby', name: 'Cá Bống Sông Hoài', emoji: '🐟', rarity: 'common', zoneId: 11, cm: [12, 34], basePrice: 175, difficulty: 0.42, desc: 'Đặc sản trứ danh ven bến sông phố cổ, thân nâu vàng lấp lánh đốm cát, thường nấp dưới những bậc đá rêu cầu tàu.' },
+  { id: 'fish_silk_koi', name: 'Cá Koi Gấm Phố Hội', emoji: '🎏', rarity: 'rare', zoneId: 11, cm: [32, 92], basePrice: 420, difficulty: 0.66, desc: 'Loài cá Koi vảy ngũ sắc tựa gấm vóc tơ lụa Phố Hội, uốn lượn uyển chuyển dưới bóng hàng trăm chiếc đèn lồng.' },
+  { id: 'fish_redtail_catfish', name: 'Cá Trê Đuôi Đỏ Cổ Trấn', emoji: '🐡', rarity: 'epic', zoneId: 11, cm: [65, 185], basePrice: 1120, difficulty: 0.78, desc: 'Kẻ săn mồi đáy sông phố cổ nổi bật với chiếc đuôi đỏ rực như son và cặp râu dài nhạy bén, lực giật vô cùng dũng mãnh.' },
+  { id: 'fish_imperial_arowana', name: '🐉 Kim Long Hoàng Triều', emoji: '🐉', rarity: 'mythic', zoneId: 11, cm: [260, 520], basePrice: 42000, gemPrice: 420, difficulty: 0.97, isSuperRare: true, titleReward: 'title_imperial_arowana', desc: 'Huyền thoại Kim Long vảy hoàng kim điểm vây chu sa từng ngự trị trong ngự uyển hoàng triều xưa, mỗi lần trồi mặt nước cả bến hoa đăng bừng sáng. Cực kỳ hiếm hoi và tôn quý!' },
+
+  // =========================================================================
+  // 🎋 VÙNG 12: Rừng Trúc Sương Mù — Cổ Trấn Hoa Đăng Ven Sông (5 loài)
+  // =========================================================================
+  { id: 'fish_bamboo_loach', name: 'Cá Chạch Rừng Trúc', emoji: '🎋', rarity: 'common', zoneId: 12, cm: [14, 42], basePrice: 195, difficulty: 0.46, desc: 'Thân thuôn dài mang những khoang vằn xanh mướt giống đốt trúc non, lẩn trốn tinh vi giữa đám rễ trúc ven khe nước.' },
+  { id: 'fish_jade_dace', name: 'Cá Trắng Ngọc Bích', emoji: '🐟', rarity: 'common', zoneId: 12, cm: [15, 44], basePrice: 215, difficulty: 0.48, desc: 'Bơi thành đàn qua làn sương sớm rừng trúc, thân cá trắng trong ánh xanh ngọc bích mát rượi như nước suối nguồn.' },
+  { id: 'fish_mist_perch', name: 'Cá Vược Sương Mù', emoji: '🐠', rarity: 'rare', zoneId: 12, cm: [36, 105], basePrice: 470, difficulty: 0.7, desc: 'Kẻ săn mồi điềm tĩnh ẩn mình dưới vòm cầu đá rêu phong, lao ra đớp mồi chớp nhoáng mỗi khi sương mù giăng kín mặt sông.' },
+  { id: 'fish_emerald_gar', name: 'Cá Sấu Hỏa Tiễn Lục Bảo', emoji: '🐊', rarity: 'epic', zoneId: 12, cm: [95, 240], basePrice: 1280, difficulty: 0.82, desc: 'Thủy quái cổ xưa khoác bộ giáp vảy xanh lục bảo cứng như ngọc thạch, chiếc hàm dài sắc nhọn khiến mọi loài cá nhỏ khiếp sợ.' },
+  { id: 'fish_bamboo_dragon', name: '🐉 Thanh Long Trúc Lâm', emoji: '🐉', rarity: 'mythic', zoneId: 12, cm: [300, 600], basePrice: 48000, gemPrice: 460, difficulty: 0.98, isSuperRare: true, titleReward: 'title_bamboo_dragon', desc: 'Linh long màu ngọc bích hóa thân từ tinh khí rừng trúc ngàn năm, lướt đi trong mây sương mang theo hương trúc thanh khiết. Cực kỳ hiếm hoi và tôn quý!' },
+
+  // =========================================================================
+  // ⛩️ VÙNG 13: Đảo Hoa Sen Cổ Trấn — Cổ Trấn Hoa Đăng Ven Sông (5 loài)
+  // =========================================================================
+  { id: 'fish_vermilion_rasbora', name: 'Cá Trâm Chu Sa', emoji: '🐠', rarity: 'common', zoneId: 13, cm: [8, 24], basePrice: 225, difficulty: 0.5, desc: 'Chú cá nhỏ óng ánh sắc đỏ chu sa quý phái cùng đường chỉ vàng kim chạy dọc thân, hay tụ đàn quanh Đảo Hoa Sen & Cổ Tự Chùa Son.' },
+  { id: 'fish_temple_koi_tancho', name: 'Cá Koi Tancho Nhật Nguyệt', emoji: '🎏', rarity: 'rare', zoneId: 13, cm: [42, 118], basePrice: 540, difficulty: 0.73, desc: 'Tuyệt phẩm cá Koi thân trắng muốt tựa sứ ngọc điểm chấm đỏ son tròn vành vạnh trên đỉnh đầu, biểu tượng cát tường thiêng liêng.' },
+  { id: 'fish_lotus_discus', name: 'Cá Đĩa Hoa Đăng', emoji: '🏮', rarity: 'epic', zoneId: 13, cm: [24, 65], basePrice: 1380, difficulty: 0.83, desc: 'Thân tròn dẹt rực rỡ hoa văn hoa đăng đỏ son viền chỉ vàng, dập dềnh trang nhã giữa làn nước phản chiếu đèn lụa thánh địa.' },
+  { id: 'fish_golden_sturgeon_river', name: 'Cá Tầm Hoàng Gia Sông Cổ', emoji: '👑', rarity: 'legendary', zoneId: 13, cm: [140, 340], basePrice: 3300, difficulty: 0.92, desc: 'Dòng cá tầm cổ đại mang hàng giáp xương dát vàng lấp lánh, ẩn cư dưới rặng sen và bến đá trăm tuổi trước Cổ Tự Chùa Son.' },
+  { id: 'fish_lantern_phoenix', name: '🔥 Phượng Hoàng Ngư Hoa Đăng', emoji: '🔥', rarity: 'mythic', zoneId: 13, cm: [320, 660], basePrice: 55000, gemPrice: 500, difficulty: 0.98, isSuperRare: true, titleReward: 'title_lantern_phoenix', desc: 'Thần ngư mang đôi vây lụa rực cháy như cánh phượng hoàng chu sa, sinh ra từ ngàn vạn ngọn hoa đăng nguyện ước trên sông cổ. Cực kỳ hiếm hoi và tôn quý!' },
+
+  // =========================================================================
+  // 🌕 VÙNG 14: Sông Ngân Hà Hoa Đăng — Cổ Trấn Hoa Đăng Ven Sông (5 loài)
+  // =========================================================================
+  { id: 'fish_silver_moonfish', name: 'Cá Ánh Trăng Bạc', emoji: '🌙', rarity: 'rare', zoneId: 14, cm: [45, 130], basePrice: 590, difficulty: 0.76, desc: 'Thân dẹt hình vầng trăng khuyết tỏa ánh bạc thanh tao, mỗi khi ngoi lên đón ánh nguyệt quang cả Vịnh Ngân Hà như phủ sương ngọc.' },
+  { id: 'fish_jade_eel', name: 'Cá Chình Ngọc Lưu Ly', emoji: '✨', rarity: 'epic', zoneId: 14, cm: [85, 220], basePrice: 1520, difficulty: 0.86, desc: 'Làn da bóng mượt trong veo như men ngọc lưu ly phát sáng dịu nhẹ giữa Sông Ngân Hà Hoa Đăng, uốn lượn mềm mại như dải lụa.' },
+  { id: 'fish_celestial_koi', name: 'Cá Koi Ngân Hà Nguyệt Hồ', emoji: '🌌', rarity: 'epic', zoneId: 14, cm: [55, 150], basePrice: 1620, difficulty: 0.87, desc: 'Vảy cá xanh chàm sâu thẳm rắc đầy tinh tú vàng bạc như chứa trọn bầu trời đêm ngân hà soi xuống vịnh đèn lồng phía Đông.' },
+  { id: 'fish_spirit_turtle_jade', name: 'Linh Quy Ngọc Tuyền', emoji: '🐢', rarity: 'legendary', zoneId: 14, cm: [110, 270], basePrice: 3800, difficulty: 0.94, desc: 'Thần quy sống hàng nghìn năm nơi Bến Liễu Nguyệt Quang, chiếc mai ngọc bích khắc họa vân mây vàng tỏa vầng hào quang tường hòa.' },
+  { id: 'fish_moon_kirin', name: '🌕 Nguyệt Quang Kỳ Lân Thủy Thần', emoji: '🌕', rarity: 'mythic', zoneId: 14, cm: [440, 860], basePrice: 68000, gemPrice: 560, difficulty: 0.99, isSuperRare: true, titleReward: 'title_moon_kirin', desc: 'Thủy thần tối thượng của Sông Ngân Hà Hoa Đăng mang hình hài Kỳ Lân ánh trăng bạc, bước chân lướt sóng tạo vầng nhật nguyệt bất diệt. Cực kỳ hiếm hoi và tôn quý!' },
+
+  // =========================================================================
+  // 🌌 VÙNG 15: Bến Cảng Cực Quang — Vịnh Cực Quang Bắc Cực (5 loài)
+  // =========================================================================
+  { id: 'fish_arctic_char_fjord', name: 'Cá Hồi Bắc Cực', emoji: '🐟', rarity: 'common', zoneId: 15, cm: [24, 72], basePrice: 185, difficulty: 0.44, desc: 'Loài cá hồi chịu lạnh đặc trưng vùng vịnh Bắc Âu, lưng xanh thẫm điểm đốm bạc và bụng ánh cam hồng ấm áp dưới bầu trời cực quang.' },
+  { id: 'fish_polar_cod_fjord', name: 'Cá Tuyết Vịnh Băng', emoji: '🐟', rarity: 'common', zoneId: 15, cm: [22, 68], basePrice: 205, difficulty: 0.47, desc: 'Bơi thành đàn dọc bến gỗ thông làng tuyết Bắc Âu, lớp vảy bạc xanh lạnh giá lấp lánh như tinh thể sương muối.' },
+  { id: 'fish_aurora_trout', name: 'Cá Hồi Vân Cực Quang', emoji: '🌌', rarity: 'rare', zoneId: 15, cm: [38, 112], basePrice: 490, difficulty: 0.69, desc: 'Dọc thân cá hiện lên dải vân xanh ngọc lục bảo pha tím dạ quang uốn lượn y hệt cực quang phản chiếu trên mặt vịnh.' },
+  { id: 'fish_glacial_halibut', name: 'Cá Bơn Khổng Lồ Bắc Âu', emoji: '🛸', rarity: 'epic', zoneId: 15, cm: [95, 250], basePrice: 1320, difficulty: 0.81, desc: 'Gã khổng lồ thân dẹt sống sát thềm băng đáy vịnh Bắc Âu, sức ghì mặt nước nặng tựa tảng băng trôi khiến cần thủ toát mồ hôi.' },
+  { id: 'fish_aurora_narwhal', name: '🦄 Kỳ Lân Biển Cực Quang', emoji: '🦄', rarity: 'mythic', zoneId: 15, cm: [320, 640], basePrice: 52000, gemPrice: 480, difficulty: 0.97, isSuperRare: true, titleReward: 'title_aurora_narwhal', desc: 'Linh thú kỳ lân biển Bắc Cực mang chiếc ngà xoắn ốc pha lê tỏa dải ánh sáng cực quang lục bảo và tím lam, mỗi lần trồi mặt nước cả bầu trời bừng sáng. Cực kỳ hiếm hoi và tôn quý!' },
+
+  // =========================================================================
+  // 🛡️ VÙNG 16: Vịnh Chiến Thuyền Viking — Vịnh Cực Quang Bắc Cực (5 loài)
+  // =========================================================================
+  { id: 'fish_fjord_herring', name: 'Cá Trích Vịnh Viking', emoji: '🐟', rarity: 'common', zoneId: 16, cm: [16, 46], basePrice: 220, difficulty: 0.49, desc: 'Bầy cá trích vảy bạc xanh thép lấp lánh như khiên giáp chiến binh, tụ hội dày đặc quanh thân chiến thuyền Viking cổ đóng băng.' },
+  { id: 'fish_nordic_wolffish', name: 'Cá Sói Răng Băng', emoji: '🐺', rarity: 'rare', zoneId: 16, cm: [48, 140], basePrice: 540, difficulty: 0.72, desc: 'Hàm răng nanh cứng như băng thép chuyên nghiền nát vỏ sò đá dưới mũi thuyền rồng, ánh mắt xanh băng lạnh lùng đầy uy lực.' },
+  { id: 'fish_valkyrie_salmon', name: 'Cá Hồi Chiến Binh Bắc Âu', emoji: '🛡️', rarity: 'rare', zoneId: 16, cm: [52, 150], basePrice: 580, difficulty: 0.74, desc: 'Bộ vảy ánh lam bạc viền vàng cổ ngữ Bắc Âu, nổi tiếng dũng mãnh vượt qua những dòng hải lưu băng giá khắc nghiệt nhất.' },
+  { id: 'fish_ice_shark', name: 'Cá Mập Sông Băng', emoji: '🦈', rarity: 'epic', zoneId: 16, cm: [130, 320], basePrice: 1480, difficulty: 0.84, desc: 'Thợ săn thượng cổ sống hàng trăm năm dưới băng hà Bắc Cực, làn da xám lam phủ lớp sương băng lạnh buốt cùng cú lao đầy uy lực.' },
+  { id: 'fish_frost_kraken', name: '🐙 Bạch Tuộc Băng Giá Cổ Đại', emoji: '🐙', rarity: 'mythic', zoneId: 16, cm: [380, 740], basePrice: 58000, gemPrice: 520, difficulty: 0.98, isSuperRare: true, titleReward: 'title_frost_kraken', desc: 'Thủy quái Kraken cổ đại trong truyền thuyết Viking thức giấc từ hầm băng chiến thuyền, vầng ánh sáng lam cực hàn tỏa ra khiến cả mặt vịnh kết sương. Cực kỳ hiếm hoi và tôn quý!' },
+
+  // =========================================================================
+  // ♨️ VÙNG 17: Đảo Suối Nóng Onsen Tuyết — Vịnh Cực Quang Bắc Cực (5 loài)
+  // =========================================================================
+  { id: 'fish_steam_minnow', name: 'Cá Ngọc Suối Ấm', emoji: '♨️', rarity: 'common', zoneId: 17, cm: [10, 28], basePrice: 240, difficulty: 0.51, desc: 'Chú cá nhỏ ánh ngọc cam đào lấp lánh bơi lội thư thái trong làn nước suối nóng bốc khói mờ ảo giữa tuyết trắng.' },
+  { id: 'fish_thermal_koi', name: 'Cá Koi Nhiệt Tuyền', emoji: '🎏', rarity: 'rare', zoneId: 17, cm: [42, 120], basePrice: 610, difficulty: 0.75, desc: 'Loài cá Koi đặc hữu của đầm nhiệt ngọc bích, hoa văn cam hổ phách và trắng tuyết hòa quyện tỏa hơi ấm dịu kỳ.' },
+  { id: 'fish_snow_lotus_carp', name: 'Cá Chép Tuyết Liên', emoji: '🪷', rarity: 'epic', zoneId: 17, cm: [48, 135], basePrice: 1560, difficulty: 0.85, desc: 'Cá chép tiên vảy trắng tinh khôi viền hồng cam như cánh hoa tuyết liên nở bên suối nóng, bộ vây lụa phất phơ giữa làn khói ấm.' },
+  { id: 'fish_amber_sturgeon', name: 'Cá Tầm Hổ Phách Suối Nóng', emoji: '🟠', rarity: 'legendary', zoneId: 17, cm: [155, 360], basePrice: 3700, difficulty: 0.93, desc: 'Dòng cá tầm cổ đại quý hiếm mang hàng giáp xương óng ánh như hổ phách nung chảy, ẩn mình gần mạch nước nóng ngầm dưới đáy đầm.' },
+  { id: 'fish_onsen_phoenix_koi', name: '♨️ Linh Ngư Suối Nóng Tuyết Sơn', emoji: '♨️', rarity: 'mythic', zoneId: 17, cm: [350, 700], basePrice: 64000, gemPrice: 560, difficulty: 0.98, isSuperRare: true, titleReward: 'title_onsen_phoenix_koi', desc: 'Phượng hoàng linh ngư kết tinh từ hơi ấm địa nhiệt và sương tuyết linh sơn, đôi vây cam vàng rực rỡ xua tan giá lạnh khắp đầm Onsen. Cực kỳ hiếm hoi và tôn quý!' },
+
+  // =========================================================================
+  // 🧊 VÙNG 18: Vực Thẳm Sông Băng Vĩnh Cửu — Vịnh Cực Quang Bắc Cực (5 loài)
+  // =========================================================================
+  { id: 'fish_crystal_icefish', name: 'Cá Trong Suốt Pha Lê', emoji: '🧊', rarity: 'rare', zoneId: 18, cm: [34, 98], basePrice: 660, difficulty: 0.77, desc: 'Loài cá băng kỳ lạ có máu và cơ thể trong vắt như khối pha lê cắt gọt, phản chiếu sắc cầu vồng lạnh lẽo dưới đáy sông băng.' },
+  { id: 'fish_glacial_beluga_pup', name: 'Cá Voi Trắng Sông Băng', emoji: '🐳', rarity: 'epic', zoneId: 18, cm: [145, 340], basePrice: 1720, difficulty: 0.87, desc: 'Chú cá voi trắng Beluga thân thiện mang ánh lam băng tinh khiết, tiếng ngân trong trẻo vang vọng qua những hang động băng vĩnh cửu.' },
+  { id: 'fish_nebula_angler', name: 'Cá Đèn Lồng Tinh Vân', emoji: '🌌', rarity: 'epic', zoneId: 18, cm: [55, 165], basePrice: 1820, difficulty: 0.88, desc: 'Kẻ săn mồi hố sâu pha lê mang chiếc đèn lồng phát sáng ánh tím tinh vân và lục bảo cực quang mê hoặc mọi sinh vật vùng đáy vực.' },
+  { id: 'fish_arctic_oarfish', name: 'Cá Mái Chèo Băng Hà', emoji: '❄️', rarity: 'legendary', zoneId: 18, cm: [310, 720], basePrice: 4300, difficulty: 0.95, desc: 'Rồng biển băng hà thân bạc dài ngoằng cùng dải vây lưng phát sáng sắc xanh cực quang huyền bí, sứ giả cổ xưa của đại dương tinh tú Bắc Cực.' },
+  { id: 'fish_celestial_whale', name: '🐋 Cá Voi Tinh Tú Bắc Cực Quang', emoji: '🐋', rarity: 'mythic', zoneId: 18, cm: [520, 980], basePrice: 78000, gemPrice: 640, difficulty: 0.99, isSuperRare: true, titleReward: 'title_celestial_whale', desc: 'Cự kình thần thoại chở cả dải ngân hà tinh tú và sóng cực quang lục bảo trên lưng, mỗi nhịp quẫy đuôi mở ra bầu trời sao rực rỡ trên đại dương băng giá. Cực kỳ hiếm hoi và tôn quý!' },
+
+  // =========================================================================
+  // 🌅 VÙNG 19: Biển Gương Hoàng Hôn — Đảo Ảo Ảnh Hoàng Hôn (6 loài độc quyền)
+  // =========================================================================
+  { id: 'fish_amber_chromis', name: 'Cá Thia Hổ Phách', emoji: '🐠', rarity: 'common', zoneId: 19, timeLimited: 'sunset_mirage', cm: [10, 28], basePrice: 230, difficulty: 0.48, desc: 'Đàn cá thia nhỏ óng ánh sắc cam mật ong bơi lướt sát mặt biển gương, phản chiếu ráng chiều ấm áp.' },
+  { id: 'fish_rose_butterfly', name: 'Cá Bướm Ánh Hồng Hôn', emoji: '🦋', rarity: 'common', zoneId: 19, timeLimited: 'sunset_mirage', cm: [14, 38], basePrice: 270, difficulty: 0.52, desc: 'Bộ vây phớt hồng đào pha viền vàng kim mỏng manh như cánh mây chiều in bóng trên đầm phá.' },
+  { id: 'fish_mirror_carp', name: 'Cá Chép Gương Vàng', emoji: '🎏', rarity: 'rare', zoneId: 19, timeLimited: 'sunset_mirage', cm: [34, 98], basePrice: 620, difficulty: 0.72, desc: 'Lớp vảy phẳng láng tựa gương đồng dát vàng, mỗi lần ngoi lên tạo thành vòng sóng rực sáng.' },
+  { id: 'fish_coral_dancer', name: 'Cá Vũ Công San Hô Đào', emoji: '🌸', rarity: 'epic', zoneId: 19, timeLimited: 'sunset_mirage', cm: [42, 120], basePrice: 1680, difficulty: 0.84, desc: 'Đôi vây lụa hồng san hô dài thướt tha uốn lượn như vũ điệu hoàng hôn trên bãi cát trăng khuyết.' },
+  { id: 'fish_horizon_sailfish', name: 'Cá Buồm Chân Trời Đỏ', emoji: '⛵', rarity: 'legendary', zoneId: 19, timeLimited: 'sunset_mirage', cm: [160, 380], basePrice: 4200, difficulty: 0.93, desc: 'Cánh buồm lưng rực sắc đỏ cam chân trời xé toạc mặt nước gương với tốc độ chớp nhoáng.' },
+  { id: 'fish_mirage_phoenix_ray', name: 'Cá Đuối Phượng Hoàng Ảo Ảnh', emoji: '🌅', rarity: 'mythic', zoneId: 19, timeLimited: 'sunset_mirage', cm: [380, 760], basePrice: 82000, gemPrice: 660, difficulty: 0.98, isSuperRare: true, titleReward: 'title_mirage_phoenix_ray', desc: 'Linh thú cá đuối mang sải cánh lửa hồng đào rực rỡ như chim phượng hoàng soi bóng trên Biển Gương Hoàng Hôn. Độc quyền khung giờ!' },
+
+  // =========================================================================
+  // ☀️ VÙNG 20: Cổng Mặt Trời Chìm — Đảo Ảo Ảnh Hoàng Hôn (6 loài độc quyền)
+  // =========================================================================
+  { id: 'fish_sunbeam_tetra', name: 'Cá Tia Nắng Chiều', emoji: '✨', rarity: 'common', zoneId: 20, timeLimited: 'sunset_mirage', cm: [12, 32], basePrice: 280, difficulty: 0.54, desc: 'Dọc sống lưng phát ra dải sáng vàng ròng như tia nắng xiên qua vòm Cổng Mặt Trời chìm dưới đáy.' },
+  { id: 'fish_gilded_seahorse', name: 'Cá Ngựa Dát Vàng Cổng Trời', emoji: '🪸', rarity: 'rare', zoneId: 20, timeLimited: 'sunset_mirage', cm: [18, 52], basePrice: 680, difficulty: 0.74, desc: 'Thân uốn cong chạm khắc hoa văn cổ đại ánh vàng hồng, canh giữ những bậc đá mosaic ngập nước.' },
+  { id: 'fish_eclipse_snapper', name: 'Cá Hồng Nhật Thực', emoji: '🐠', rarity: 'rare', zoneId: 20, timeLimited: 'sunset_mirage', cm: [42, 124], basePrice: 760, difficulty: 0.77, desc: 'Giữa thân mang vòng tròn đen tuyền viền hào quang cam rực y hệt khoảnh khắc nhật thực toàn phần.' },
+  { id: 'fish_solstice_angelfish', name: 'Cá Thần Tiên Hạ Chí', emoji: '☀️', rarity: 'epic', zoneId: 20, timeLimited: 'sunset_mirage', cm: [36, 105], basePrice: 1950, difficulty: 0.86, desc: 'Vây hình vầng thái dương tỏa sáng rạng ngời, chỉ xuất hiện khi cổng ảo ảnh hoàng hôn hé mở.' },
+  { id: 'fish_sundial_arowana', name: 'Kim Long Đồng Hồ Mặt Trời', emoji: '🐉', rarity: 'legendary', zoneId: 20, timeLimited: 'sunset_mirage', cm: [150, 340], basePrice: 4800, difficulty: 0.95, desc: 'Hàng vảy vàng 24K khắc vân kim đồng hồ cổ, chuyển sắc theo từng phút hoàng hôn buông xuống.' },
+  { id: 'fish_solar_eclipse_dragon', name: 'Thái Dương Nhật Thực Thần Long', emoji: '👑', rarity: 'mythic', zoneId: 20, timeLimited: 'sunset_mirage', cm: [500, 960], basePrice: 96000, gemPrice: 760, difficulty: 0.99, isSuperRare: true, titleReward: 'title_solar_eclipse_dragon', desc: 'Cổ long thái dương ngự trị sau Cổng Mặt Trời Chìm, vầng hào quang nhật thực trên sừng chiếu rọi cả đại dương vàng. Độc quyền khung giờ!' },
+
+  // =========================================================================
+  // 🌠 VÙNG 21: Bến Thiên Hà Trôi — Đầm Tinh Vân Sao Băng (6 loài độc quyền)
+  // =========================================================================
+  { id: 'fish_stardust_minnow', name: 'Cá Bụi Sao Ngân Hà', emoji: '🌟', rarity: 'common', zoneId: 21, timeLimited: 'starfall_abyss', cm: [10, 28], basePrice: 260, difficulty: 0.51, desc: 'Mỗi cú quẫy đuôi rắc lại vệt bụi sao xanh lơ lửng dưới mặt đầm thiên văn tĩnh mịch.' },
+  { id: 'fish_indigo_goby', name: 'Cá Bống Thiên Thanh', emoji: '🐟', rarity: 'common', zoneId: 21, timeLimited: 'starfall_abyss', cm: [14, 40], basePrice: 310, difficulty: 0.55, desc: 'Làn da chàm tím điểm tinh tú trắng bạc, ẩn mình quanh các khối đá mặt trăng phát sáng.' },
+  { id: 'fish_comet_beta', name: 'Cá Thia Đuôi Sao Chổi', emoji: '☄️', rarity: 'rare', zoneId: 21, timeLimited: 'starfall_abyss', cm: [22, 64], basePrice: 720, difficulty: 0.75, desc: 'Bộ đuôi lụa lam ngọc pha hồng tím kéo vệt dài tựa ngôi sao chổi băng ngang bầu trời đêm.' },
+  { id: 'fish_pulsar_jelly', name: 'Sứa Xung Quang Tinh Tú', emoji: '🪼', rarity: 'epic', zoneId: 21, timeLimited: 'starfall_abyss', cm: [45, 130], basePrice: 2050, difficulty: 0.87, desc: 'Tán sứa trong suốt chớp sáng nhịp nhàng sắc cyan và magenta như ngôi sao xung giữa vũ trụ.' },
+  { id: 'fish_zodiac_sturgeon', name: 'Cá Tầm Hoàng Đạo Pha Lê', emoji: '🌠', rarity: 'legendary', zoneId: 21, timeLimited: 'starfall_abyss', cm: [170, 410], basePrice: 5100, difficulty: 0.94, desc: 'Giáp lưng kết tinh từ pha lê ánh sao nối thành chòm hoàng đạo cổ đại lấp lánh quanh Đảo Thiên Hà.' },
+  { id: 'fish_astral_kitsune_koi', name: 'Cửu Vĩ Tinh Hà Thần Koi', emoji: '🦊', rarity: 'mythic', zoneId: 21, timeLimited: 'starfall_abyss', cm: [420, 840], basePrice: 92000, gemPrice: 720, difficulty: 0.99, isSuperRare: true, titleReward: 'title_astral_kitsune_koi', desc: 'Thần Koi chín đuôi lụa ngân hà sinh ra từ những điều ước dưới mưa sao băng, tỏa hào quang tím ngọc huyền ảo. Độc quyền khung giờ!' },
+
+  // =========================================================================
+  // 🌌 VÙNG 22: Hố Đen Pha Lê Sao Băng — Đầm Tinh Vân Sao Băng (6 loài độc quyền)
+  // =========================================================================
+  { id: 'fish_meteor_dace', name: 'Cá Thiên Thạch Lam', emoji: '💎', rarity: 'common', zoneId: 22, timeLimited: 'starfall_abyss', cm: [18, 48], basePrice: 320, difficulty: 0.58, desc: 'Vảy cứng óng ánh sắc thép lam của mảnh thiên thạch cổ chìm dưới lòng hố pha lê.' },
+  { id: 'fish_eclipse_viperfish', name: 'Cá Răng Nanh Hố Đen', emoji: '🗡️', rarity: 'rare', zoneId: 22, timeLimited: 'starfall_abyss', cm: [55, 160], basePrice: 820, difficulty: 0.79, desc: 'Kẻ săn mồi vực sao băng với cặp nanh pha lê phát quang tím biếc và ánh mắt rực sáng trong bóng tối.' },
+  { id: 'fish_quasar_lantern', name: 'Cá Lồng Đèn Chuẩn Tinh', emoji: '🔮', rarity: 'rare', zoneId: 22, timeLimited: 'starfall_abyss', cm: [48, 138], basePrice: 890, difficulty: 0.81, desc: 'Cần câu ánh sáng trên trán rực rỡ như một chuẩn tinh thu nhỏ, thu hút bụi sao khắp miệng hố.' },
+  { id: 'fish_crystal_manta', name: 'Cá Đuối Pha Lê Sao Băng', emoji: '🌌', rarity: 'epic', zoneId: 22, timeLimited: 'starfall_abyss', cm: [140, 340], basePrice: 2350, difficulty: 0.89, desc: 'Đôi cánh bán trong suốt ánh ngọc lục bảo pha tím ngân hà, lướt êm như du hành qua không gian.' },
+  { id: 'fish_supernova_oarfish', name: 'Cá Mái Chèo Siêu Tân Tinh', emoji: '⚡', rarity: 'legendary', zoneId: 22, timeLimited: 'starfall_abyss', cm: [340, 780], basePrice: 5800, difficulty: 0.96, desc: 'Rồng biển khổng lồ mang dải vây bùng nổ bảy sắc siêu tân tinh, chỉ trồi lên khi mưa sao băng đạt đỉnh.' },
+  { id: 'fish_void_star_leviathan', name: 'Tinh Vân Hư Không Cự Long', emoji: '🌌', rarity: 'mythic', zoneId: 22, timeLimited: 'starfall_abyss', cm: [600, 1150], basePrice: 120000, gemPrice: 900, difficulty: 0.99, isSuperRare: true, titleReward: 'title_void_star_leviathan', desc: 'Chúa tể cổ xưa ngủ say trong tâm Hố Đen Pha Lê Sao Băng, cơ thể cuộn tròn cả một dải tinh vân sống động. Tuyệt phẩm tối thượng độc quyền khung giờ!' },
 ];
 
 export const FISH_BY_ID = Object.fromEntries(ALL_FISH_SPECIES.map((f) => [f.id, f]));
@@ -278,21 +656,49 @@ export const FISH_BY_ID = Object.fromEntries(ALL_FISH_SPECIES.map((f) => [f.id, 
 export const SUPER_RARE_CHANCE = 0.0000001; // 0.00001%
 
 /**
- * Tự động phát hiện người chơi đang ở Vùng Câu Cá nào (1..6)
- * dựa vào tọa độ tile (x, y) trên bản đồ thế giới
+ * Tự động phát hiện người chơi đang ở Vùng Câu Cá nào theo bản đồ:
+ * - 'lake': Vùng 1..6 (Hồ Làng Bình Minh)
+ * - 'coral_island': Vùng 7..10 (Quần Đảo San Hô Hoàng Hôn)
+ * - 'lantern_town': Vùng 11..14 (Cổ Trấn Hoa Đăng Ven Sông)
+ * - 'aurora_fjord': Vùng 15..18 (Vịnh Cực Quang Bắc Cực)
+ * Kiểm tra bounds trước, nếu chồng ranh giới hoặc ngoài bounds thì chọn tâm vùng gần nhất trong cùng bản đồ.
  */
 export function detectFishingZone(mapId: string, tx: number, ty: number): FishingZoneDef {
-  if (mapId === 'glacier') {
-    return FISHING_ZONES[5]; // Zone 6: Thác Băng Cực Phong & Vực Băng Vĩnh Cửu
-  }
-  if (mapId === 'deepsea') {
-    return ty < 28 ? FISHING_ZONES[4] : FISHING_ZONES[3]; // Zone 5 (Vịnh San Hô) & Zone 4 (Biển Sâu)
-  }
-  if (mapId === 'lake') {
-    if (tx < 18 && ty >= 8 && ty <= 32) return FISHING_ZONES[1]; // Zone 2: Đầm Sen Cổ Thụ
-    if (ty >= 30) return FISHING_ZONES[2]; // Zone 3: Vực Thẳm Lòng Hồ
-    return FISHING_ZONES[0]; // Zone 1: Bờ Hồ Bình Minh
-  }
+  const targetMap: FishingMapId =
+    mapId === 'coral_island'
+      ? 'coral_island'
+      : mapId === 'lantern_town'
+      ? 'lantern_town'
+      : mapId === 'aurora_fjord'
+      ? 'aurora_fjord'
+      : mapId === 'sunset_mirage'
+      ? 'sunset_mirage'
+      : mapId === 'starfall_abyss'
+      ? 'starfall_abyss'
+      : 'lake';
+  const candidates = zonesForMap(targetMap);
 
-  return FISHING_ZONES[0]; // Mặc định Vùng 1
+  const distSqToCenter = (z: FishingZoneDef) => {
+    const cx = (z.bounds.x0 + z.bounds.x1) / 2;
+    const cy = (z.bounds.y0 + z.bounds.y1) / 2;
+    const dx = tx - cx;
+    const dy = ty - cy;
+    return dx * dx + dy * dy;
+  };
+
+  const inBounds = candidates.filter(
+    (z) => tx >= z.bounds.x0 && tx <= z.bounds.x1 && ty >= z.bounds.y0 && ty <= z.bounds.y1,
+  );
+  const pool = inBounds.length > 0 ? inBounds : candidates;
+
+  let best = pool[0] ?? FISHING_ZONES[0];
+  let bestDist = distSqToCenter(best);
+  for (let i = 1; i < pool.length; i++) {
+    const d = distSqToCenter(pool[i]);
+    if (d < bestDist) {
+      bestDist = d;
+      best = pool[i];
+    }
+  }
+  return best;
 }

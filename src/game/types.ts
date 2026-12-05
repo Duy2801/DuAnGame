@@ -5,6 +5,211 @@ export type HeroClass = 'warrior' | 'mage' | 'archer' | 'healer' | 'farmer';
 export type ItemKind = 'crop' | 'seed' | 'food' | 'material' | 'fish' | 'animal' | 'potion' | 'bait' | 'ore';
 export type QuestEvent = 'harvest' | 'plant' | 'sell' | 'cook' | 'mission' | 'recruit' | 'upgrade' | 'kill' | 'fish';
 export type GearSlot = 'sword' | 'armor';
+export type FishingMapId =
+  | 'lake'
+  | 'coral_island'
+  | 'lantern_town'
+  | 'aurora_fjord'
+  | 'sunset_mirage'
+  | 'starfall_abyss';
+
+export type TimedMapId = 'sunset_mirage' | 'starfall_abyss';
+
+export type FishMutationId = 'golden' | 'crystal' | 'solar' | 'nebula' | 'frost';
+
+export type RodEnchantId =
+  | 'swift'
+  | 'resilient'
+  | 'colossal'
+  | 'lucky'
+  | 'gilded'
+  | 'focus'
+  | 'blessed'
+  | 'oceanic'
+  | 'frenzied'
+  | 'divine';
+
+export type WeatherTotemId = 'totem_sun' | 'totem_rain' | 'totem_star' | 'totem_mutation';
+
+export type AquariumHabitatId = 'lake_tank' | 'coral_tank' | 'lantern_tank' | 'aurora_tank' | 'cosmic_tank';
+
+export type CosmeticSlot = 'wings' | 'hat' | 'pet' | 'top' | 'bottom' | 'shoes' | 'neck' | 'ear' | 'face' | 'back';
+
+/** 🐉 Tiến độ Săn Thủy Quái Đại Dương xoay vòng 15 phút (Phase 7) */
+export interface WorldSeaBossState {
+  cycleId: string;
+  bossId: string;
+  hp: number;
+  maxHp: number;
+  myDamage: number;
+  hits: number;
+  claimedMilestones: number[];
+  defeated: boolean;
+  defeatClaimed: boolean;
+}
+
+/** ⚔️ Thông tin đối thủ cho trận Thách Đấu Cần Thủ 1v1 (Fishing Clash Duel) */
+export interface DuelOpponentSpec {
+  id: string;
+  name: string;
+  chibiId: PlayableChibiId;
+  gender?: 'm' | 'f' | 'male' | 'female';
+  level: number;
+  rodId: string;
+  cosmetics?: Partial<Record<CosmeticSlot, string | null>>;
+  power: number;
+  isNpc: boolean;
+  stakeGold: number;
+  title?: string;
+  badge?: string;
+  mapId?: FishingMapId;
+  avatarHint?: string;
+}
+
+/** ⚔️ Thành tích Thách Đấu Cần Thủ 1v1 */
+export interface DuelStatsState {
+  wins: number;
+  losses: number;
+  streak: number;
+  bestStreak: number;
+  trophies: number;
+  lastPlayedAt: number;
+}
+
+/** ✨ Buff Điểm Câu Hoàng Kim 3 phút từ Bản Đồ Kho Báu / Chai Thư Trôi Dạt */
+export interface GoldenSpotBuffState {
+  mapId: FishingMapId;
+  zoneId: number;
+  zoneName: string;
+  until: number;
+  source: string;
+}
+
+/** 🎫 Vé Sự Kiện Mùa 10 Mốc + Ví Xu Sự Kiện */
+export interface EventPassState {
+  seasonKey: string;
+  points: number;
+  tokens: number;
+  claimedTiers: number[];
+  shopBought: Record<string, number>;
+}
+
+/** ⛵ 6 Mẫu Thuyền Xưởng Đóng Thuyền (Phase 8) */
+export type CustomBoatId =
+  | 'boat_bamboo'
+  | 'boat_coral'
+  | 'boat_lantern'
+  | 'boat_pirate'
+  | 'boat_aurora'
+  | 'boat_phoenix';
+
+export interface BoatCollectionState {
+  owned: CustomBoatId[];
+  equipped: CustomBoatId;
+}
+
+/** 🎆 3 Loại Phúc Lành Phòng / Lễ Hội Bến Tàu (Phase 8) */
+export type RoomBlessingKind = 'fireworks' | 'sky_lantern' | 'golden_feast';
+
+export interface RoomBlessingState {
+  kind: RoomBlessingKind;
+  hostName: string;
+  startedAt: number;
+  until: number;
+  mapId: FishingMapId;
+}
+
+/** 🐾 Tiến độ nâng cấp & tiến hóa Thú Cưng Đồng Hành Lv.1→10 (Phase 8) */
+export interface PetProgressState {
+  level: number;
+  xp: number;
+}
+
+export interface CrabTrapSlot {
+  id: string;
+  mapId: FishingMapId;
+  x: number;
+  y: number;
+  deployedAt: number;
+  readyAt: number;
+  tier: number;
+}
+
+export interface ActiveTotemState {
+  id: WeatherTotemId;
+  expiresAt: number;
+}
+
+export interface AquariumMuseumState {
+  tanks: Record<string, CaughtFish[]>;
+  lastCollectAt: number;
+  claimedMilestones: string[];
+}
+
+export type TrophyMomentKind =
+  | 'mythic'
+  | 'legendary'
+  | 'record'
+  | 'mutation'
+  | 'first_epic'
+  | 'derby'
+  | 'title'
+  | 'snapshot';
+
+export interface TrophyMomentLookSnapshot {
+  gender: 'm' | 'f';
+  hair?: number;
+  hairStyle?: string;
+  skin?: number;
+  eyes?: number;
+  eyeStyle?: string;
+  cloth?: number;
+  rodId?: string;
+  cosmetics?: Partial<
+    Record<'hat' | 'top' | 'bottom' | 'shoes' | 'neck' | 'ear' | 'face' | 'back' | 'wings' | 'pet', string | null>
+  >;
+}
+
+export interface TrophyMoment {
+  id: string;
+  kind: TrophyMomentKind;
+  createdAt: number;
+  fishId?: string;
+  fishName?: string;
+  fishEmoji?: string;
+  rarity?: CaughtFish['rarity'];
+  mutation?: FishMutationId;
+  cm?: number;
+  kg?: number;
+  priceGold?: number;
+  zoneId: number;
+  zoneName: string;
+  mapId: FishingMapId;
+  mapName: string;
+  title: string;
+  caption: string;
+  note?: string;
+  pinned?: boolean;
+  chibiId: PlayableChibiId;
+  lookSnapshot?: TrophyMomentLookSnapshot;
+  /** Ảnh chụp trực tiếp từ Phaser Live Photo Mode (PNG/JPEG data URL) */
+  photoDataUrl?: string;
+  /** Bộ lọc màu áp dụng khi chụp Photo Mode */
+  photoFilter?: string;
+}
+
+export interface FishingComboState {
+  streak: number;
+  best: number;
+  lastAt: number;
+}
+
+export interface DerbyProgressState {
+  hourKey: string;
+  progress: number;
+  claimed: number[];
+}
+
 export interface CaughtFish {
   uuid: string;
   id: string;
@@ -20,10 +225,59 @@ export interface CaughtFish {
   tierName: string;
   caughtAt: number;
   isSuperRare?: boolean;
+  mutation?: FishMutationId;
+  perfectHook?: boolean;
   priceGold: number;
   priceGems?: number;
   locked?: boolean;
+  /** Số lần đã định giá (giới hạn 5 lần/con để cân bằng kinh tế) */
+  appraisedCount?: number;
+  /** Vương miện kích thước: king (top 8% lớn nhất) | mini (bottom 8% nhỏ nhất) */
+  crown?: 'king' | 'mini';
 }
+
+export interface FishOrderSlot {
+  id: string;
+  npcName: string;
+  npcEmoji: string;
+  title: string;
+  desc: string;
+  /** Điều kiện chọn cá giao đơn */
+  req: {
+    count: number;
+    minRarity?: CaughtFish['rarity'];
+    zoneId?: number;
+    mapId?: FishingMapId;
+    minCm?: number;
+    requireMutation?: boolean;
+    speciesId?: string;
+  };
+  rewardGold: number;
+  rewardShells: number;
+  rewardGems: number;
+  rewardXp: number;
+  expiresAt: number;
+}
+
+export interface ActiveTreasureMapState {
+  bottleId: string;
+  mapId: FishingMapId;
+  zoneId: number;
+  zoneName: string;
+  hint: string;
+  createdAt: number;
+}
+
+export interface BoatUpgradeState {
+  hull: number;
+  lantern: number;
+  sonar: number;
+  fishWell: number;
+  /** 🕸️ Lưới Kéo Đuôi Thuyền thụ động khi lái thuyền (0..3) */
+  trawlNet?: number;
+}
+
+export type FishingDepthId = 'surface' | 'mid' | 'deep';
 
 export type EquipSlot = 'weapon' | 'armor' | 'accessory';
 export type MonsterAi = 'hop' | 'run' | 'fly' | 'slam' | 'dragon';
@@ -166,7 +420,17 @@ export interface Order {
 export interface Reward {
   gold?: number;
   gems?: number;
+  /** 🐚 Sò Biển dùng để đổi Cần Câu Vĩnh Viễn tuyển chọn */
+  shells?: number;
   items?: Record<string, number>;
+  /** Cần câu trao thưởng trực tiếp (nếu đã sở hữu sẽ quy đổi +120 Kim Cương) */
+  rod?: string;
+  /** Máy câu trao thưởng trực tiếp (nếu đã sở hữu sẽ quy đổi +80 Kim Cương) */
+  reel?: string;
+  /** Phao câu trao thưởng trực tiếp (nếu đã sở hữu sẽ quy đổi +60 Kim Cương) */
+  bobber?: string;
+  /** Trang phục / Cánh / Thú cưng trao thưởng trực tiếp (nếu đã sở hữu sẽ quy đổi +150 Kim Cương) */
+  cosmetic?: string;
   /** danh sách id danh hiệu mở khóa (tự đeo danh hiệu đầu tiên) */
   titles?: string[];
   /** nâng cấp nhân vật lên tối thiểu cấp này */
@@ -253,6 +517,35 @@ export interface BountyState {
   claimed: boolean;
 }
 
+export type PlayableChibiId =
+  | 'f_lotus'
+  | 'f_angler'
+  | 'f_sailor'
+  | 'f_rainy'
+  | 'f_kimono'
+  | 'f_cozy'
+  | 'm_angler'
+  | 'm_sailor'
+  | 'm_rainy'
+  | 'm_aloha'
+  | 'm_captain'
+  | 'm_casual';
+
+export interface Profile {
+  name: string;
+  gender: 'm' | 'f';
+  /** chỉ số trong bảng màu/kiểu ở art/avatar.ts */
+  hair: number;
+  hairStyle: string;
+  skin: number;
+  eyes: number;
+  eyeStyle?: string;
+  cloth: number;
+  /** ID nhân vật Chibi cố định gắn khóa vĩnh viễn với tài khoản */
+  chibiId?: PlayableChibiId;
+  created: boolean;
+}
+
 /** Nhân vật người chơi điều khiển */
 export interface PlayerState {
   level: number;
@@ -273,6 +566,10 @@ export interface GameState {
   player: PlayerState;
   gold: number;
   gems: number;
+  /** 🐚 Sò Biển nhận từ Hộp Cần Câu (tối đa ×5/lượt) để đổi 16 mẫu Cần Vĩnh Viễn tuyển chọn */
+  shells?: number;
+  /** 🌟 Khí Vận Thần Ngư (0..100): tích lũy khi mở Hộp Cần Câu; đầy 100 chắc chắn bùng nổ Cần Vĩnh Viễn */
+  rodBoxResonance?: number;
   inventory: Record<string, number>;
   plots: Plot[];
   buildings: Record<BuildingId, number>;
@@ -310,15 +607,35 @@ export interface GameState {
     wings: string | null;
     hat: string | null;
     pet: string | null;
-    /** đồ mặc ngoài (ghi đè hình giáp) + trang sức */
+    /** đồ mặc ngoài + phụ kiện + ba-lô / giỏ cá */
     top: string | null;
     bottom: string | null;
     shoes: string | null;
     neck: string | null;
     ear: string | null;
     face: string | null;
+    back?: string | null;
+    presets?: { name: string; slots: Record<string, string | null> }[];
   };
-  fishingGear: { rods: string[]; rod: string };
+  fishingGear: {
+    rods: string[];
+    rod: string;
+    /** true = đang rút cần cầm trên tay; false/undefined = cất cần đi dạo tay không (chỉ cầm khi chọn!) */
+    rodDrawn?: boolean;
+    reels?: string[];
+    reel?: string;
+    bobbers?: string[];
+    bobber?: string;
+  };
+  /** 🏆 Trạng thái Ghi Danh & Rương Mốc Đại Hội Đua Top Tuần */
+  weeklyTournament?: {
+    weekKey: string;
+    registered: boolean;
+    registeredAt?: number;
+    claimedTiers: string[];
+    dailyCheckInDay?: string;
+    bonusPoints?: number;
+  };
   /** kỷ lục câu cá + điểm đua top câu cá theo tuần + kho cá cá nhân */
   fishing: {
     best: Record<string, number>;
@@ -326,21 +643,100 @@ export interface GameState {
     week: { key: string; points: number; lastResult: { rank: number; gems: number } | null };
     fishBag?: CaughtFish[];
   };
+  /** 🏆 Album Khoảnh Khắc Vinh Danh & Lưu Niệm */
+  memories?: TrophyMoment[];
+  /** 🎟️ Vé mở cổng Bản Đồ Khung Giờ (mapId -> timestamp hết hạn ms) */
+  mapPasses?: Record<string, number>;
+  /** Ngày (YYYY-MM-DD) đã nhận 1 Vé Mở Cổng miễn phí trong ngày */
+  dailyFreePassDay?: string;
+  /** 🔥 Chuỗi câu cá liên tiếp (tăng may mắn/vàng/XP) */
+  fishingCombo?: FishingComboState;
+  /** 🏆 Tiến độ Giải Đấu Câu Cá Theo Giờ */
+  derby?: DerbyProgressState;
+  /** 🔮 Phù phép cần câu (rodId -> enchantId) */
+  rodEnchants?: Record<string, RodEnchantId>;
+  /** 🔮 Cổ Vật Phù Phép thường (khởi đầu có sẵn 2 cái) */
+  enchantRelics?: number;
+  /** 🌌 Cổ Vật Vũ Trụ (đảm bảo SR+ & tăng mạnh SSR/UR/MYTHIC) */
+  cosmicRelics?: number;
+  /** 🗿 Kho Vật Tổ Thời Tiết (totemId -> số lượng) */
+  totems?: Partial<Record<WeatherTotemId, number>>;
+  /** 🗿 Vật Tổ Thời Tiết đang kích hoạt (10 phút) */
+  activeTotem?: ActiveTotemState | null;
+  /** 🦀 Các lồng bắt cua đang thả trên mặt nước */
+  crabTraps?: CrabTrapSlot[];
+  /** 🦀 Cấp độ Lồng Bắt Cua hiện tại (1..3) */
+  crabTrapTier?: number;
+  /** 🏛️ Bảo Tàng Thủy Cung Sống 5 khu bể (tối đa 30 cá) */
+  aquariumMuseum?: AquariumMuseumState;
+  /** 🐉 Săn Thủy Quái Đại Dương xoay vòng (Phase 7) */
+  seaBoss?: WorldSeaBossState;
+  /** ⚔️ Thống kê Thách Đấu Cần Thủ 1v1 (Phase 7) */
+  duelStats?: DuelStatsState;
+  /** ✨ Buff Điểm Câu Hoàng Kim từ Kho Báu Trôi Dạt / Chai Thư (Phase 7) */
+  goldenSpotBuff?: GoldenSpotBuffState | null;
+  /** 🎫 Vé Sự Kiện Mùa 10 Mốc & Xu Sự Kiện (Phase 7) */
+  eventPass?: EventPassState;
+  /** ⛵ Bộ sưu tập 6 mẫu Thuyền & thuyền đang lái (Phase 8) */
+  boats?: BoatCollectionState;
+  /** 🐾 Cấp độ & XP tiến hóa của từng Thú Cưng (petId -> { level, xp }) (Phase 8) */
+  petLevels?: Record<string, PetProgressState>;
+  /** 🎆 Túi vật phẩm Lễ Hội / Phúc Lành Phòng (Pháo Hoa, Đèn Trời, Tiệc Thính) (Phase 8) */
+  partyBlessings?: Partial<Record<RoomBlessingKind, number>>;
+  /** 🎆 Phúc Lành Phòng đang hiệu lực (3 phút) (Phase 8) */
+  activeRoomBlessing?: RoomBlessingState | null;
+  /** 🔥 Danh sách công thức Lò Rèn Huyền Thoại đã chế tác (Phase 8) */
+  forgedItems?: string[];
+  /** 🤝 Tổng số Rương Tổ Đội đã mở (Phase 8) */
+  partyChestsClaimed?: number;
+  /** 🪱 Mồi câu đang ghim sẵn trên thanh nhanh & tự chọn khi thả câu */
+  selectedBaitId?: string | null;
+  /** 🍾 Danh sách ID Chai Thư Đại Dương đã sưu tập */
+  discoveredBottles?: string[];
+  /** 🗺️ Bản Đồ Kho Báu đang theo dấu từ Chai Thư */
+  activeTreasureMap?: ActiveTreasureMapState | null;
+  /** Số Kho Báu Đại Dương đã giải mã thành công */
+  treasureMapsFound?: number;
+  /** 🍣 Kho món ăn hải sản đã chế biến (recipeId -> số lượng) */
+  cookedDishes?: Record<string, number>;
+  /** 📋 4 Đơn hàng cá sống động từ dân làng ven hồ */
+  fishOrders?: FishOrderSlot[];
+  /** 🚤 Cấp độ nâng cấp thuyền (Thân / Đèn / Radar / Khoang Cá) */
+  boatUpgrades?: BoatUpgradeState;
+  /** ⭐ Các mốc Thông Thạo Thế Giới đã nhận (vd: "lake:40", "coral_island:100") */
+  worldMasteryClaimed?: string[];
+  /** 🫧 Số Xô Thính Dụ Cá (tạo Điểm Sủi Bọt ngay tại vị trí câu) */
+  chumBuckets?: number;
+  /** 📊 Thống kê câu cá mở rộng */
+  fishingStats?: {
+    perfectHooks?: number;
+    treasureChests?: number;
+    bottlesFound?: number;
+    dishesCooked?: number;
+    ordersDone?: number;
+  };
+  /** 👑 Kỷ lục vương miện theo loài (speciesId -> { king?: boolean; mini?: boolean }) */
+  fishCrowns?: Record<string, { king?: boolean; mini?: boolean }>;
+  /** ★ Số lần câu từng loài (speciesId -> count) để nâng Cấp Tinh Thông ★/★★/★★★ */
+  fishCounts?: Record<string, number>;
+  /** 🌊 Tầng nước thả câu đang chọn (Tầng Mặt / Tầng Giữa / Đáy Sâu) */
+  selectedDepth?: FishingDepthId;
+  /** ⚙️ Mảnh Trục Vớt Tàu Đắm dùng để rèn 6 Cần Câu Cổ Đại & nâng cấp thuyền */
+  salvageParts?: number;
+  /** 🐉 Vảy Thủy Quái thu được từ Đấu Trường Săn Thủy Quái */
+  bossScales?: number;
+  /** 🗿 Lệnh Triệu Hồi Thủy Quái để mở Đấu Trường Boss bất cứ lúc nào */
+  bossTokens?: number;
+  /** ⚒️ Các cây Cần Câu Cổ Đại đã rèn thành công */
+  craftedRods?: string[];
+  /** Số lần hoàn thành Trục Vớt Tàu Đắm & Hạ Thủy Quái */
+  dredgeWins?: number;
+  bossHuntWins?: number;
   kites: { owned: string[]; equipped: string | null };
   waypoints: string[];
   bounties: { dayKey: string; list: BountyState[] };
   /** nhân vật người chơi tạo lúc vào game */
-  profile: {
-    name: string;
-    gender: 'm' | 'f';
-    /** chỉ số trong bảng màu/kiểu ở art/avatar.ts */
-    hair: number;
-    hairStyle: string;
-    skin: number;
-    eyes: number;
-    cloth: number;
-    created: boolean;
-  };
+  profile: Profile;
   /** thanh 10 ô: id vũ khí / cần câu, sel = ô đang cầm */
   hotbar: { slots: (string | null)[]; sel: number };
   titles: { owned: string[]; active: string | null };

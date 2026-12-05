@@ -1,8 +1,10 @@
 import { CROP_BY_ID, ITEMS } from '../config/farm';
+import { TIMED_MAPS_CONFIG, WARP_PASS_COST, WARP_PASS_DURATION_MS } from '../config/events';
 import { COSMETICS, COSMETIC_BY_ID, COS_BOX_BY_ID, COS_DUP_GOLD, COS_SHOP_KINDS, fitsGender, type CosmeticDef, type CosmeticKind, type Gender, type RodRarity } from '../config/shops';
-import type { GameState } from '../types';
-import { DAY_MS, fail, fmt, fmtTime } from '../utils';
-import { addItem, earnGold, spendGems, spendGold } from './core';
+import { STARTER_COSMETICS, cosmeticDirectPrice } from '../config/tackle';
+import type { GameState, TimedMapId } from '../types';
+import { DAY_MS, dayKey, fail, fmt, fmtTime } from '../utils';
+import { addItem, earnGold, spendGems, spendGold, spendShells } from './core';
 
 // ---------------- Hệ thống Hạn Sử Dụng (1 / 3 / 7 Ngày · Vĩnh Viễn 0.0001%) cho mọi Khu Buôn Bán
 // Khớp với server (docs/fishing-api.md): 1d 60% · 3d 30% · 7d ~10% · perm 0.0001% (1e-6)
@@ -31,7 +33,7 @@ export const DURATION_TEXT: Record<DurationRoll, string> = {
 /** dòng mô tả tỉ lệ hạn sử dụng hiển thị ở các tiệm */
 export const DURATION_ODDS_TEXT = '⏳ 1 Ngày (60%) · 3 Ngày (30%) · 7 Ngày (~10%) · ♾️ Vĩnh Viễn (0.0001%)';
 
-const STARTER_PERM_IDS = new Set(['wood_sword', 'cloth', 'rod_bamboo']);
+const STARTER_PERM_IDS = new Set(['rod_bamboo', 'reel_wood', 'bobber_classic', 'bobber_gourd', ...STARTER_COSMETICS]);
 
 /** Quay ngẫu nhiên hạn sử dụng theo DURATION_ODDS */
 export function rollItemDuration(): DurationRoll {
@@ -113,11 +115,11 @@ export function purgeExpiredItems(g: GameState, now: number) {
     delete g.itemExpiry[id];
     if (STARTER_PERM_IDS.has(id)) continue;
 
-    // 1. Trang bị (Vũ khí / Giáp / Phụ kiện)
+    // 1. Trang bị cũ
     if (g.player.owned.includes(id)) {
       g.player.owned = g.player.owned.filter((x) => x !== id);
-      if (g.player.equip.weapon === id) g.player.equip.weapon = 'wood_sword';
-      if (g.player.equip.armor === id) g.player.equip.armor = 'cloth';
+      if (g.player.equip.weapon === id) g.player.equip.weapon = null;
+      if (g.player.equip.armor === id) g.player.equip.armor = null;
       if (g.player.equip.accessory === id) g.player.equip.accessory = null;
     }
     // 2. Cần câu
@@ -130,7 +132,7 @@ export function purgeExpiredItems(g: GameState, now: number) {
       g.kites.owned = g.kites.owned.filter((x) => x !== id);
       if (g.kites.equipped === id) g.kites.equipped = g.kites.owned[0] ?? null;
     }
-    // 4. Thời trang / Cánh / Thú cưng / Mũ / Trang sức
+    // 4. Thời trang / Cánh / Thú cưng / Mũ / Trang sức / Ba-lô
     if (g.cosmetics.owned.includes(id)) {
       g.cosmetics.owned = g.cosmetics.owned.filter((x) => x !== id);
       for (const s of WORN_SLOTS) {
@@ -138,14 +140,25 @@ export function purgeExpiredItems(g: GameState, now: number) {
       }
     }
     // 5. Thanh nhanh 10 ô
-    g.hotbar.slots = g.hotbar.slots.map((s, idx) => (s === id ? (idx === 0 ? 'wood_sword' : null) : s));
+    g.hotbar.slots = g.hotbar.slots.map((s, idx) => (s === id ? (idx === 0 ? 'rod_bamboo' : null) : s));
   }
 }
 
 // ---------------- Khu Mua Sắm: cánh, thú cưng, thời trang — mở hộp quà ngẫu nhiên kèm Hạn Sử Dụng
 
-type WornSlot = Exclude<keyof GameState['cosmetics'], 'owned'>;
-const SLOT: Record<CosmeticKind, WornSlot> = { wings: 'wings', hat: 'hat', pet: 'pet', top: 'top', bottom: 'bottom', shoes: 'shoes', neck: 'neck', ear: 'ear', face: 'face' };
+export type WornSlot = 'wings' | 'hat' | 'pet' | 'top' | 'bottom' | 'shoes' | 'neck' | 'ear' | 'face' | 'back';
+const SLOT: Record<CosmeticKind, WornSlot> = {
+  wings: 'wings',
+  hat: 'hat',
+  pet: 'pet',
+  top: 'top',
+  bottom: 'bottom',
+  shoes: 'shoes',
+  neck: 'neck',
+  ear: 'ear',
+  face: 'face',
+  back: 'back',
+};
 export const WORN_SLOTS = Object.values(SLOT);
 
 const RARITY_ORDER: RodRarity[] = ['N', 'R', 'SR', 'SSR', 'UR'];
@@ -217,15 +230,218 @@ export function openCosBox(g: GameState, boxId: string, n: number): CosBoxResult
 /** Bấm lần nữa vào món đang đeo để tháo ra */
 export function toggleCosmetic(g: GameState, id: string): string {
   const c = COSMETIC_BY_ID[id];
-  if (!c || !g.cosmetics.owned.includes(id)) fail('Bạn chưa có món này');
+  if (!c || !g.cosmetics.owned.includes(id)) fail('Bạn chưa sở hữu trang phục này');
   const slot = SLOT[c.kind];
   if (g.cosmetics[slot] === id) {
     g.cosmetics[slot] = null;
     return `Đã tháo ${c.name}`;
   }
-  if (!fitsGender(id, g.profile.gender)) fail(c.gender === 'f' ? 'Món này chỉ dành cho nhân vật nữ' : 'Món này chỉ dành cho nhân vật nam');
+  if (!fitsGender(id, g.profile.gender)) fail(c.gender === 'f' ? 'Trang phục này dành cho nhân vật nữ' : 'Trang phục này dành cho nhân vật nam');
   g.cosmetics[slot] = id;
-  return `Đang dùng ${c.emoji} ${c.name}`;
+  return `👗 Đã mặc ${c.name}`;
+}
+
+/** Mua trực tiếp 1 món trang phục vĩnh viễn trong Tiệm Thời Trang và mặc ngay */
+export function buyCosmeticDirect(g: GameState, id: string): string {
+  const c = COSMETIC_BY_ID[id];
+  if (!c) fail('Không có món trang phục này');
+  if (!fitsGender(id, g.profile.gender)) fail(c.gender === 'f' ? 'Trang phục này dành cho nhân vật nữ' : 'Trang phục này dành cho nhân vật nam');
+  if (g.cosmetics.owned.includes(id) && isPermanent(g, id)) {
+    const slot = SLOT[c.kind];
+    g.cosmetics[slot] = id;
+    return `👗 Đã mặc ${c.name}`;
+  }
+  const price = cosmeticDirectPrice(c);
+  if (price.gems && price.gems > 0) spendGems(g, price.gems);
+  else if (price.gold && price.gold > 0) spendGold(g, price.gold);
+  if (!g.cosmetics.owned.includes(id)) g.cosmetics.owned.push(id);
+  if (g.itemExpiry) delete g.itemExpiry[id];
+  const slot = SLOT[c.kind];
+  g.cosmetics[slot] = id;
+  return `✨ Đã mua vĩnh viễn & mặc ${c.name}!`;
+}
+
+export interface CosmeticBatchResult {
+  ok: boolean;
+  boughtCount: number;
+  totalGold: number;
+  totalGems: number;
+  reason?: string;
+}
+
+export interface CosmeticBatchQuote {
+  ok: boolean;
+  items: CosmeticDef[];
+  toBuy: CosmeticDef[];
+  totalGold: number;
+  totalGems: number;
+  canAfford: boolean;
+  reason?: string;
+}
+
+/** Tính tổng giá Vàng & Kim Cương cho danh sách món trang phục (bỏ qua món đã sở hữu, kiểm tra hợp giới tính) */
+export function quoteCosmeticsBatch(g: GameState, ids: readonly string[]): CosmeticBatchQuote {
+  const uniqueIds: string[] = [];
+  const seen = new Set<string>();
+  for (const rawId of ids) {
+    if (typeof rawId !== 'string' || !rawId || seen.has(rawId)) continue;
+    seen.add(rawId);
+    uniqueIds.push(rawId);
+  }
+  if (uniqueIds.length === 0) {
+    return {
+      ok: false,
+      items: [],
+      toBuy: [],
+      totalGold: 0,
+      totalGems: 0,
+      canAfford: false,
+      reason: 'Chưa chọn trang phục nào',
+    };
+  }
+
+  const items: CosmeticDef[] = [];
+  const toBuy: CosmeticDef[] = [];
+  const ownedSet = new Set(g.cosmetics.owned);
+  let totalGold = 0;
+  let totalGems = 0;
+
+  for (const id of uniqueIds) {
+    const def = COSMETIC_BY_ID[id];
+    if (!def) {
+      return {
+        ok: false,
+        items: [],
+        toBuy: [],
+        totalGold: 0,
+        totalGems: 0,
+        canAfford: false,
+        reason: 'Có món trang phục không tồn tại',
+      };
+    }
+    if (!fitsGender(id, g.profile.gender)) {
+      const reason =
+        def.gender === 'f'
+          ? `« ${def.name} » chỉ dành cho nhân vật nữ`
+          : `« ${def.name} » chỉ dành cho nhân vật nam`;
+      return {
+        ok: false,
+        items: [],
+        toBuy: [],
+        totalGold: 0,
+        totalGems: 0,
+        canAfford: false,
+        reason,
+      };
+    }
+    items.push(def);
+    if (!ownedSet.has(id)) {
+      toBuy.push(def);
+      const price = cosmeticDirectPrice(def);
+      if (price.gold && price.gold > 0) totalGold += Math.floor(price.gold);
+      if (price.gems && price.gems > 0) totalGems += Math.floor(price.gems);
+    }
+  }
+
+  const canAfford = g.gold >= totalGold && g.gems >= totalGems;
+  return { ok: true, items, toBuy, totalGold, totalGems, canAfford };
+}
+
+/**
+ * Mua hàng loạt (atomic) mọi món chưa sở hữu trong `ids` và mặc toàn bộ `ids` vào đúng ô trang phục.
+ * - Kiểm tra hợp giới tính & khử trùng lặp món đã sở hữu.
+ * - Chỉ trừ Vàng/Kim Cương khi đủ cả 2 loại tiền.
+ * - KHÔNG BAO GIỜ thay đổi `profile.chibiId` hoặc `profile.hairStyle`.
+ */
+export function buyAndEquipCosmeticsBatch(g: GameState, ids: string[]): CosmeticBatchResult {
+  const q = quoteCosmeticsBatch(g, ids);
+  if (!q.ok) {
+    return { ok: false, boughtCount: 0, totalGold: 0, totalGems: 0, reason: q.reason };
+  }
+  if (!q.canAfford) {
+    let reason: string;
+    if (g.gold < q.totalGold && g.gems < q.totalGems) {
+      reason = `Không đủ vàng và kim cương (cần 🪙 ${fmt(q.totalGold)} & 💎 ${fmt(q.totalGems)})`;
+    } else if (g.gold < q.totalGold) {
+      reason = `Không đủ vàng (cần 🪙 ${fmt(q.totalGold)})`;
+    } else {
+      reason = `Không đủ kim cương (cần 💎 ${fmt(q.totalGems)})`;
+    }
+    return { ok: false, boughtCount: 0, totalGold: q.totalGold, totalGems: q.totalGems, reason };
+  }
+
+  if (q.totalGold > 0) spendGold(g, q.totalGold);
+  if (q.totalGems > 0) spendGems(g, q.totalGems);
+
+  for (const def of q.toBuy) {
+    if (!g.cosmetics.owned.includes(def.id)) g.cosmetics.owned.push(def.id);
+    if (g.itemExpiry) delete g.itemExpiry[def.id];
+  }
+  for (const def of q.items) {
+    const slot = SLOT[def.kind];
+    g.cosmetics[slot] = def.id;
+  }
+
+  return {
+    ok: true,
+    boughtCount: q.toBuy.length,
+    totalGold: q.totalGold,
+    totalGems: q.totalGems,
+  };
+}
+
+/** Mặc hoặc tháo 1 ô trang phục cụ thể (không bao giờ làm thay đổi `profile.chibiId` hay `profile.hairStyle`) */
+export function equipCosmeticSlot(g: GameState, kind: CosmeticKind, id: string | null): string {
+  const slot = SLOT[kind];
+  if (!id) {
+    g.cosmetics[slot] = null;
+    return 'Đã tháo trang phục ô này';
+  }
+  const c = COSMETIC_BY_ID[id];
+  if (!c || !g.cosmetics.owned.includes(id)) fail('Bạn chưa sở hữu món này');
+  if (c.kind !== kind) fail('Trang phục không khớp ô này');
+  if (!fitsGender(id, g.profile.gender)) fail('Không phù hợp giới tính hiện tại');
+  g.cosmetics[slot] = id;
+  return `👗 Đã mặc ${c.name}`;
+}
+
+/** Áp dụng nhanh 1 bộ phối đồ (preset) — chỉ đổi các ô trang phục, tuyệt đối giữ nguyên `profile.chibiId` & `profile.hairStyle` */
+export function applyOutfitPreset(g: GameState, slots: Partial<Record<CosmeticKind, string | null>>, presetName?: string): string {
+  for (const [k, id] of Object.entries(slots) as [CosmeticKind, string | null][]) {
+    const slot = SLOT[k];
+    if (!slot) continue;
+    if (!id) {
+      g.cosmetics[slot] = null;
+    } else if (g.cosmetics.owned.includes(id) && fitsGender(id, g.profile.gender)) {
+      g.cosmetics[slot] = id;
+    }
+  }
+  return presetName ? `✨ Đã thay bộ « ${presetName} »!` : '✨ Đã thay bộ trang phục!';
+}
+
+/** Lưu bộ phối đồ hiện tại vào tủ preset cá nhân (tối đa 4 bộ) */
+export function saveOutfitPreset(g: GameState, slotIdx: number, name: string): string {
+  if (slotIdx < 0 || slotIdx >= 4) fail('Ô lưu không hợp lệ');
+  if (!g.cosmetics.presets) g.cosmetics.presets = [];
+  const snap: Record<string, string | null> = {};
+  for (const s of WORN_SLOTS) snap[s] = g.cosmetics[s] ?? null;
+  const label = name.trim().slice(0, 18) || `Bộ phối #${slotIdx + 1}`;
+  g.cosmetics.presets[slotIdx] = { name: label, slots: snap };
+  return `💾 Đã lưu bộ phối « ${label} »!`;
+}
+
+/** Đổi ngoại hình (giới tính, kiểu tóc, màu tóc, màu da, màu mắt, màu đồ cơ bản) — giữ nguyên `chibiId` đã khóa */
+export function updateAppearance(
+  g: GameState,
+  patch: Partial<Pick<GameState['profile'], 'gender' | 'hair' | 'hairStyle' | 'skin' | 'eyes' | 'cloth'>>,
+): string {
+  const lockedChibiId = g.profile.chibiId;
+  g.profile = { ...g.profile, ...patch, chibiId: lockedChibiId };
+  for (const k of WORN_SLOTS) {
+    const id = g.cosmetics[k];
+    if (id && !fitsGender(id, g.profile.gender)) g.cosmetics[k] = null;
+  }
+  return '💇 Đã cập nhật diện mạo nhân vật!';
 }
 
 export function cosmeticBonus(g: GameState) {
@@ -249,4 +465,111 @@ export function buySeeds(g: GameState, cropId: string, qty: number): string {
   spendGold(g, seedPrice(cropId, qty));
   addItem(g, `seed_${cropId}`, qty);
   return `🌱 Đã mua ${ITEMS[`seed_${cropId}`].name} ×${qty} (🪙${fmt(seedPrice(cropId, qty))})`;
+}
+
+// ---------------- 🎟️ Vé Mở Cổng Bản Đồ Khung Giờ (15 phút)
+
+export interface WarpPassResult {
+  ok: boolean;
+  mapId: TimedMapId;
+  expiresAt: number;
+  cost: number;
+  currency: 'free' | 'gold' | 'shells';
+  msg: string;
+}
+
+/** Kiểm tra hôm nay người chơi còn lượt nhận 1 Vé Mở Cổng miễn phí (15 phút) hay không */
+export function canClaimFreeDailyWarpPass(g: GameState, now: number = Date.now()): boolean {
+  return g.dailyFreePassDay !== dayKey(now);
+}
+
+/** Nhận 1 Vé Mở Cổng 15 phút miễn phí mỗi ngày cho `sunset_mirage` hoặc `starfall_abyss` */
+export function claimFreeDailyWarpPass(
+  g: GameState,
+  mapId: TimedMapId,
+  now: number = Date.now(),
+): WarpPassResult {
+  const cfg = TIMED_MAPS_CONFIG[mapId];
+  if (!cfg) {
+    return { ok: false, mapId, expiresAt: 0, cost: 0, currency: 'free', msg: 'Bản đồ khung giờ không hợp lệ' };
+  }
+  const today = dayKey(now);
+  if (g.dailyFreePassDay === today) {
+    return {
+      ok: false,
+      mapId,
+      expiresAt: g.mapPasses?.[mapId] ?? 0,
+      cost: 0,
+      currency: 'free',
+      msg: 'Hôm nay bạn đã dùng Vé Mở Cổng miễn phí rồi — hãy mua thêm bằng Vàng hoặc Sò Biển!',
+    };
+  }
+  if (!g.mapPasses || typeof g.mapPasses !== 'object') g.mapPasses = {};
+  const base = Math.max(now, Number(g.mapPasses[mapId] ?? 0));
+  const expiresAt = base + WARP_PASS_DURATION_MS;
+  g.mapPasses[mapId] = expiresAt;
+  g.dailyFreePassDay = today;
+  return {
+    ok: true,
+    mapId,
+    expiresAt,
+    cost: 0,
+    currency: 'free',
+    msg: `🎟️ Đã kích hoạt Vé Miễn Phí 15 phút vào ${cfg.emoji} ${cfg.name}!`,
+  };
+}
+
+/** Mua Vé Mở Cổng 15 phút (cộng dồn thời gian nếu đang có vé) bằng Vàng 🪙 hoặc Sò Biển 🐚 */
+export function buyTimedMapPass(
+  g: GameState,
+  mapId: TimedMapId,
+  currency: 'gold' | 'shells',
+  now: number = Date.now(),
+): WarpPassResult {
+  const cfg = TIMED_MAPS_CONFIG[mapId];
+  const pricing = WARP_PASS_COST[mapId];
+  if (!cfg || !pricing) {
+    return { ok: false, mapId, expiresAt: 0, cost: 0, currency, msg: 'Bản đồ khung giờ không hợp lệ' };
+  }
+  const cost = currency === 'shells' ? pricing.shells : pricing.gold;
+  if (currency === 'shells') {
+    const have = Math.floor(Number(g.shells) || 0);
+    if (have < cost) {
+      return {
+        ok: false,
+        mapId,
+        expiresAt: g.mapPasses?.[mapId] ?? 0,
+        cost,
+        currency,
+        msg: `Không đủ 🐚 Sò Biển (cần 🐚 ${fmt(cost)}, hiện có 🐚 ${fmt(have)})`,
+      };
+    }
+    spendShells(g, cost);
+  } else {
+    if (g.gold < cost) {
+      return {
+        ok: false,
+        mapId,
+        expiresAt: g.mapPasses?.[mapId] ?? 0,
+        cost,
+        currency,
+        msg: `Không đủ vàng (cần 🪙 ${fmt(cost)})`,
+      };
+    }
+    spendGold(g, cost);
+  }
+
+  if (!g.mapPasses || typeof g.mapPasses !== 'object') g.mapPasses = {};
+  const base = Math.max(now, Number(g.mapPasses[mapId] ?? 0));
+  const expiresAt = base + WARP_PASS_DURATION_MS;
+  g.mapPasses[mapId] = expiresAt;
+  const priceTag = currency === 'shells' ? `🐚 ${fmt(cost)}` : `🪙 ${fmt(cost)}`;
+  return {
+    ok: true,
+    mapId,
+    expiresAt,
+    cost,
+    currency,
+    msg: `🎟️ Đã mở cổng ${cfg.emoji} ${cfg.name} thêm 15 phút (-${priceTag})!`,
+  };
 }

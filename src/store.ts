@@ -3,6 +3,7 @@ import { tickGame } from './game/logic/meta';
 import { syncTopTitles, weekStatsRollover } from './game/logic/ranks';
 import { refillOrders } from './game/logic/orders';
 import { trackOnline } from './game/logic/rewards';
+import { STARTER_COSMETICS } from './game/config/tackle';
 import { BOARD_BY_ID, TITLE_BY_ID } from './game/config/titles';
 import { SAVE_VERSION, createInitialState } from './game/state';
 import type { GameState } from './game/types';
@@ -80,27 +81,57 @@ function normalizeSave(data: any): GameState | null {
     if (!verifySaveIntegrity(data)) {
       console.warn('[Security] Phát hiện save bị can thiệp bộ nhớ! Kích hoạt chế độ khử trùng dữ liệu...');
     }
+    const prevMap = data.player?.map;
+    const stayOnLake = !moved && prevMap === 'lake' && typeof data.player?.x === 'number' && data.player.x >= 0;
+    const mergedOwnedCos = [...new Set<string>([...STARTER_COSMETICS, ...(Array.isArray(data.cosmetics?.owned) ? data.cosmetics.owned : [])])];
+    const mergedReels = [...new Set<string>(['reel_wood', ...(Array.isArray(data.fishingGear?.reels) ? data.fishingGear.reels : [])])];
+    const mergedBobbers = [...new Set<string>(['bobber_classic', 'bobber_gourd', ...(Array.isArray(data.fishingGear?.bobbers) ? data.fishingGear.bobbers : [])])];
+    const rawSlots: (string | null)[] = Array.isArray(data.hotbar?.slots)
+      ? data.hotbar.slots.map((s: string | null) => (s && s.startsWith('rod_') ? s : null))
+      : [data.fishingGear?.rod ?? 'rod_bamboo', ...new Array(9).fill(null)];
+    const activeRod = data.fishingGear?.rod ?? 'rod_bamboo';
+    if (!rawSlots.includes(activeRod)) {
+      const empty = rawSlots.indexOf(null);
+      rawSlots[empty >= 0 ? empty : 0] = activeRod;
+    }
+    const selSlot = rawSlots[data.hotbar?.sel ?? 0] ? (data.hotbar?.sel ?? 0) : Math.max(0, rawSlots.indexOf(activeRod));
     const state: GameState = {
       ...init,
       ...data,
       version: SAVE_VERSION,
-      // save trước khi tách bản đồ (chưa có player.map): toạ độ cũ không còn đúng → về quảng trường
-      player: { ...init.player, ...data.player, ...(moved || !data.player?.map ? { map: 'town', x: -1, y: -1 } : {}) },
+      // Chỉ giữ duy nhất bản đồ câu cá 'lake': mọi bản đồ cũ tự động đưa về bến hồ câu
+      player: {
+        ...init.player,
+        ...data.player,
+        ...(stayOnLake ? {} : { map: 'lake', x: -1, y: -1 }),
+      },
       stats: { ...init.stats, ...data.stats },
       profile: { ...init.profile, ...data.profile },
-      cosmetics: { ...init.cosmetics, ...data.cosmetics },
+      cosmetics: {
+        ...init.cosmetics,
+        ...data.cosmetics,
+        owned: mergedOwnedCos,
+        back: data.cosmetics?.back ?? init.cosmetics.back ?? null,
+        presets: Array.isArray(data.cosmetics?.presets) ? data.cosmetics.presets : [],
+      },
+      fishingGear: {
+        ...init.fishingGear,
+        ...data.fishingGear,
+        rods: [...new Set<string>(['rod_bamboo', ...(Array.isArray(data.fishingGear?.rods) ? data.fishingGear.rods : [])])],
+        rod: activeRod,
+        reels: mergedReels,
+        reel: data.fishingGear?.reel ?? 'reel_wood',
+        bobbers: mergedBobbers,
+        bobber: data.fishingGear?.bobber ?? 'bobber_classic',
+      },
       titles: { owned, active },
       // chỉ giữ id mã quà của DB (gift_*); mã offline cũ đã bị xoá
       redeemed: Array.isArray(data.redeemed) ? data.redeemed.filter((c: unknown) => typeof c === 'string' && c.startsWith('gift_')) : [],
       inventory: moved ? { ...init.inventory, ...data.inventory } : data.inventory,
-      // bản đồ mới có 24 ô ruộng, story đổi chương
       story: moved ? init.story : data.story,
-      hotbar: data.hotbar ?? {
-        slots: [data.player?.equip?.weapon ?? 'wood_sword', data.fishingGear?.rod ?? 'rod_bamboo', ...new Array(8).fill(null)],
-        sel: 0,
-      },
+      hotbar: { slots: rawSlots.slice(0, 10), sel: selSlot },
     };
-    if (state.player?.equip?.armor === 'cloth') {
+    if (state.player?.equip?.armor) {
       state.player.equip.armor = null;
     }
     if (Array.isArray(state.player?.owned)) {
@@ -212,14 +243,16 @@ export const useGame = create<Store>()((set, get) => ({
 
   importSave: (code) => {
     try {
-      const data = JSON.parse(decodeURIComponent(escape(atob(code.trim()))));
+      // Ở chế độ Online (tài khoản đã liên kết đám mây), không cho dán mã save thô đè lên tiến trình đám mây
+      if (localStorage.getItem('nong-trai-mao-hiem:owner')) return false;
+      const trimmed = code.trim();
+      if (!trimmed || trimmed.length > 700_000) return false;
+      const data = JSON.parse(decodeURIComponent(escape(atob(trimmed))));
       if (typeof data?.version !== 'number' || data.version > SAVE_VERSION || !data.player || !data.profile) return false;
-      const backup = localStorage.getItem(SAVE_KEY);
-      localStorage.setItem(SAVE_KEY, JSON.stringify(data));
-      if (!readSave()) {
-        if (backup) localStorage.setItem(SAVE_KEY, backup);
-        return false;
-      }
+      if (!verifySaveIntegrity(data)) return false;
+      const clean = normalizeSave(data);
+      if (!clean) return false;
+      localStorage.setItem(SAVE_KEY, JSON.stringify(clean));
       saveBlocked = true;
       location.reload();
       return true;

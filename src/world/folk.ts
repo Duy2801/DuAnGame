@@ -1,12 +1,13 @@
 import Phaser from 'phaser';
 import { ORIGIN_Y } from '../art/avatar';
+import { NPC_KEY_TO_CHIBI, type ChibiSpriteId } from '../art/chibiSprites';
 import { NPC_DEFS } from '../game/config/story';
 import { npcQuestState } from '../game/logic/story';
 import { useGame } from '../store';
-import { bus } from './bus';
+import { bus, worldInfo } from './bus';
 import type { MapData } from './map';
 import { sfx } from './sfx';
-import { T } from './textures';
+import { T, TILE, isWaterTile } from './textures';
 import type { WorldScene } from './WorldScene';
 
 type Dir = 'down' | 'up' | 'left' | 'right';
@@ -15,101 +16,261 @@ const TEXT_FONT = 'system-ui, "Segoe UI", sans-serif';
 
 const pick = <T>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)];
 
-/** tạo bong bóng thoại nhỏ bay nhẹ trên đầu nhân vật */
-function showBubble(scene: Phaser.Scene, x: number, y: number, text: string, color = '#fffbe8') {
+const FOLK_TEX_TO_CHIBI: Record<string, ChibiSpriteId> = {
+  folk_angler: 'm_angler',
+  folk_boy: 'm_rainy',
+  folk_gent: 'm_casual',
+  folk_lady: 'f_lotus',
+  folk_girl: 'f_angler',
+  folk_farmer: 'm_aloha',
+  folk_mage: 'f_cozy',
+};
+
+interface ChibiResolution {
+  chibiId: ChibiSpriteId;
+  sheetKey: string | null;
+  staticKey: string | null;
+}
+
+function resolveChibiInfo(
+  scene: Phaser.Scene,
+  texKey: string,
+  npcId?: string,
+  explicit?: ChibiSpriteId,
+): ChibiResolution {
+  const byId = npcId ? NPC_KEY_TO_CHIBI[`npc_${npcId}`] : undefined;
+  const chibiId: ChibiSpriteId = explicit ?? byId ?? NPC_KEY_TO_CHIBI[texKey] ?? FOLK_TEX_TO_CHIBI[texKey] ?? 'm_casual';
+  const sheetKey = scene.textures.exists(`chibi_sheet_${chibiId}`) ? `chibi_sheet_${chibiId}` : null;
+  const staticKey = scene.textures.exists(`chibi_${chibiId}`) ? `chibi_${chibiId}` : null;
+  return { chibiId, sheetKey, staticKey };
+}
+
+type ChibiAnimSuffix = 'idle' | 'walk' | 'reel' | 'idle_up' | 'walk_up';
+
+function resolveFacing(dx: number, dy: number, fallback: Dir): Dir {
+  if (Math.hypot(dx, dy) < 0.01) return fallback;
+  if (dy < 0 && Math.abs(dy) >= Math.abs(dx) * 0.72) return 'up';
+  if (dy > 0 && Math.abs(dy) >= Math.abs(dx) * 0.72) return 'down';
+  return dx < 0 ? 'left' : 'right';
+}
+
+function playChibiAnim(
+  scene: Phaser.Scene,
+  s: Phaser.GameObjects.Sprite,
+  chibiId: ChibiSpriteId,
+  suffix: ChibiAnimSuffix,
+) {
+  const key = `chibi_anim_${chibiId}_${suffix}`;
+  if (scene.anims.exists(key)) {
+    s.anims.play(key, true);
+    return;
+  }
+  if (suffix === 'walk_up' || suffix === 'idle_up') {
+    const fallback = `chibi_anim_${chibiId}_${suffix === 'walk_up' ? 'walk' : 'idle'}`;
+    if (scene.anims.exists(fallback)) s.anims.play(fallback, true);
+  }
+}
+
+function animateStaticChibiFallback(
+  s: Phaser.GameObjects.Sprite,
+  baseScale: number,
+  time: number,
+  seed: number,
+  moving: boolean,
+  extraTilt = 0,
+) {
+  if (moving) {
+    const phase = (time + seed) * 0.014;
+    const hop = Math.abs(Math.sin(phase));
+    s.setScale(baseScale * (1 + (0.5 - hop) * 0.06), baseScale * (1 + (hop - 0.5) * 0.08));
+    s.setAngle(Math.sin(phase) * 5.2);
+    s.setOrigin(0.5, 0.945 + hop * 0.055);
+  } else {
+    const br = Math.sin((time + seed) * 0.0038);
+    s.setScale(baseScale * (1 - br * 0.016), baseScale * (1 + br * 0.024));
+    s.setAngle(extraTilt);
+    s.setOrigin(0.5, 0.945);
+  }
+}
+
+/** Tạo bong bóng thoại nhỏ nhắn, mềm mại trên đầu nhân vật */
+function showBubble(scene: Phaser.Scene, x: number, y: number, text: string, color = '#f0f9ff') {
   const b = scene.add
     .text(x, y, text, {
       fontFamily: TEXT_FONT,
-      fontSize: '6px',
+      fontSize: '4.2px',
       fontStyle: 'bold',
       color,
-      backgroundColor: '#1a1208d8',
+      backgroundColor: '#071a2cd4',
       padding: { x: 3, y: 1.5 },
+      wordWrap: { width: 88, useAdvancedWrap: true },
+      align: 'center',
       resolution: 4,
     })
     .setOrigin(0.5, 1)
     .setDepth(99600);
   scene.tweens.add({
     targets: b,
-    y: y - 8,
-    alpha: { from: 1, to: 0 },
-     delay: 1600,
-    duration: 700,
+    y: y - 6,
+    alpha: { from: 0.96, to: 0 },
+    delay: 2000,
+    duration: 750,
     onComplete: () => b.destroy(),
   });
   return b;
 }
 
-// ============================================================ 1. NPC chính (cốt truyện / cửa hàng) sống động
+// ============================================================ 1. 3 NPC chính đồng hành xuyên suốt 4 thế giới câu cá
 
-const MAIN_NPC_ACT: Record<string, { radius: number; lines: string[]; kite?: string; weapon?: string; anvil?: [number, number] }> = {
-  kid: {
-    radius: 2.6,
-    kite: 'kite_butterfly',
-    lines: ['🪁 Gió trên đồi mát quá~', '✨ Diều bướm bay cao chưa nè!', '🪁 Anh chị thả diều đua với em không?', '🌸 Chạy theo cánh diều vui ghê!'],
-  },
+interface MainNpcActConfig {
+  radius: number;
+  rod?: string;
+  lines: string[];
+  mapLines: Record<string, string[]>;
+}
+
+const MAIN_NPC_ACT: Record<string, MainNpcActConfig> = {
   fisher: {
-    radius: 1.6,
-    lines: ['🎣 Suỵt... cá lớn đang rỉa mồi!', '🐟 Mặt hồ hôm nay gợn sóng đẹp thật.', '🎣 Cần tốt, mồi thơm là ắt lên hàng!'],
-  },
-  smith: {
-    radius: 1.8,
-    weapon: 'iron_sword',
-    anvil: [45.4, 14.9],
-    lines: ['🔨 Keng! Keng! Thép đỏ lửa rồi!', '🔥 Nhát búa dứt khoát mới ra thần binh!', '⚔️ Ai cần cường hóa trang bị thì ghé vô!'],
-  },
-  chief: {
-    radius: 2.2,
-    lines: ['🧙 Hội Mạo Hiểm luôn mở cửa đón người tài!', '⚔️ Nhớ chuẩn bị thuốc trước khi qua cổng đông.', '✨ Hôm nay sảnh Hội đông vui quá!'],
-  },
-  clerk: {
-    radius: 0.7,
-    lines: ['📋 Bảng săn thưởng mới cập nhật đây!', '✨ Hạ đủ quái nhớ ghé nhận thưởng nha!'],
-  },
-  armorer: {
-    radius: 1.8,
-    weapon: 'spear',
-    lines: ['🛡️ Giáp dày, kiếm sắc — quái nào cũng sợ!', '⚔️ Hàng mới rèn vừa lên kệ!'],
-  },
-  alchemist: {
-    radius: 1.8,
-    lines: ['🧪 Thảo dược hôm nay thơm lừng!', '🍷 Bình máu đầy túi thì đi đâu cũng yên tâm.'],
-  },
-  merchant: {
-    radius: 0.7,
-    lines: ['🏪 Nông sản tươi rói mới thu hoạch đây!', '🪙 Giá chợ hôm nay tốt lắm nha cưng!'],
-  },
-  seeder: {
-    radius: 2.0,
-    lines: ['🌱 Hạt giống khỏe, gieo là lên mầm!', '🌾 Mùa màng bội thu nha bà con!'],
-  },
-  rancher: {
-    radius: 2.2,
-    lines: ['🐄 Bò cừu ăn no là cho sữa, cho lông liền!', '🐔 Nghe tiếng gà cục tác vui tai ghê!'],
-  },
-  winger: {
-    radius: 1.8,
-    lines: ['🪽 Đeo đôi cánh vào nhẹ bẫng như bay!', '✨ Lông vũ ánh sáng vừa về thêm đó!'],
-  },
-  breeder: {
-    radius: 1.8,
-    lines: ['🐾 Mấy bé thú cưng hôm nay quấn người ghê!', '🦊 Có thú cưng đi cùng đỡ buồn hẳn!'],
+    radius: 1.5,
+    rod: 'rod_wood',
+    lines: [
+      '🎣 Nắng sớm mặt hồ lấp lánh đẹp quá cháu ơi!',
+      '🐟 Nâng cấp Máy Câu & Phao Câu kéo cá khủng sướng tay lắm!',
+      '✨ Hồ Thanh Bình có tới 6 vùng nước từ Đầm Sen tới Thác Băng đó!',
+      '🪱 Nhớ ghé Tiệm Câu Ông Năm sắm mồi xịn trước khi ra khơi nha!',
+    ],
+    mapLines: {
+      lake: [
+        '🎣 Nắng sớm mặt hồ lấp lánh đẹp quá cháu ơi!',
+        '🐟 Nâng cấp Máy Câu & Phao Câu kéo cá khủng sướng tay lắm!',
+        '✨ Hồ Thanh Bình có tới 6 vùng nước từ Đầm Sen tới Thác Băng đó!',
+        '🪱 Nhớ ghé Tiệm Câu Ông Năm sắm mồi xịn trước khi ra khơi nha!',
+      ],
+      coral_island: [
+        '🏝️ Chào mừng tới Quần Đảo San Hô! Tiệm Tiki của ta có đủ mồi biển xịn nha!',
+        '🐠 Bãi Biển Hải Đường trong vắt, chèo thuyền ra Xác Tàu Hải Tặc săn cá dữ cực đã!',
+        '🐚 Đêm xuống Đền Ngọc Trai phát sáng lung linh, nhớ gắn Phao Sao Biển mà câu!',
+        '🌋 Hố Sâu Núi Lửa Biển ngoài kia ẩn giấu Cự Long Dung Nham đó cháu ơi!',
+      ],
+      lantern_town: [
+        '🏮 Phố cổ lên đèn lồng lụa đẹp mê hồn, ghé Tiệm Câu Phố Hội sắm mồi thơm nha!',
+        '🎋 Từ Bến Hoa Đăng bờ Nam qua Cầu Đỏ Tây tới Rừng Trúc Sương Mù, cá Koi gấm cắn câu đều tay lắm!',
+        '⛩️ Gắn Phao Đèn Lồng thả cần bên Đảo Hoa Sen Cổ Trấn & Cổ Tự Chùa Son săn Phượng Hoàng Ngư nào!',
+        '🌕 Đêm trăng rằm ở Sông Ngân Hà Hoa Đăng phía Đông dễ gặp Nguyệt Quang Kỳ Lân lắm đó!',
+      ],
+      aurora_fjord: [
+        '🌌 Cực Quang Bắc Cực rực sáng cả vịnh băng! Ghé Nhà Gỗ Cực Quang sưởi ấm sắm mồi nào!',
+        '❄️ Lạnh thế này mà cá hồi băng & cá tuyết pha lê ở Vịnh Cực Quang béo núc luôn cháu!',
+        '⛵ Ra mạn Chiến Thuyền Viking hay Vực Sông Băng nhớ chuẩn bị cần xịn + Phao Pha Lê nha!',
+        '♨️ Câu lạnh tay thì ghé Suối Nước Nóng Onsen nghỉ chân rồi kéo tiếp mẻ cá thần thoại!',
+      ],
+      sunset_mirage: [
+        '🌅 Mặt biển Đảo Ảo Ảnh phẳng như gương soi mây chiều vàng hồng — tranh thủ khung giờ mở cổng mà câu lớn nhé!',
+        '🪞 Bước qua Đại Cầu Chéo ra Cổng Mặt Trời Chìm (V20) dễ gặp cá đột biến Nhật Thực giá ×2.5 lắm cháu ơi!',
+        '✨ Nghe đồn lúc Nhật Thực Hoàng Kim, Thần Ngư Hoàng Hôn hay lượn ngay dưới chân Cổng Mặt Trời đó!',
+        '🎣 Ghé Tiệm Câu Gương Vàng sắm mồi xịn trước khi hết giờ mở cổng nha!',
+      ],
+      starfall_abyss: [
+        '🌠 Đầm Tinh Vân Sao Băng chỉ mở trong khung giờ đặc biệt — mưa sao băng soi xuống mặt nước đẹp siêu thực luôn!',
+        '☄️ Cần xịn + Phao Pha Lê ra Hố Đen Sao Băng (V22) cực dễ trúng đột biến Tinh Vân giá ×2.8 đó cháu!',
+        '🌌 Từ Đảo Thiên Hà Trôi (V21) rẽ sang đôi Đảo Sao Rơi ngắm thiên thạch rơi cũng nhiều cá quý lắm!',
+        '🎣 Chuẩn bị thật kỹ ở Đài Câu Sao Băng rồi chinh phục Thần Ngư Vũ Trụ nào!',
+      ],
+    },
   },
   stylist: {
-    radius: 1.8,
-    lines: ['👗 Xoay một vòng xem dáng áo mới nào~', '✨ Mặc đẹp đi dạo phố ai cũng ngoái nhìn!'],
+    radius: 1.5,
+    lines: [
+      '👗 Đi câu cá cũng phải thật phong cách & rạng rỡ nha!',
+      '🎀 Mở Tủ Đồ (phím C) thử ngay bộ Cần Thủ & Nàng Thơ miễn phí nè~',
+      '👒 Mũ Bucket, Áo Mưa Vàng hay Váy Hoa Cúc — bộ nào cũng siêu xinh!',
+      '✨ Em có thể lưu tới 4 bộ phối yêu thích để thay nhanh bên bờ hồ đó!',
+    ],
+    mapLines: {
+      lake: [
+        '👗 Đi câu cá cũng phải thật phong cách & rạng rỡ nha!',
+        '🎀 Mở Tủ Đồ (phím C) thử ngay bộ Cần Thủ & Nàng Thơ miễn phí nè~',
+        '👒 Mũ Bucket, Áo Mưa Vàng hay Váy Hoa Cúc — bộ nào cũng siêu xinh!',
+        '✨ Em có thể lưu tới 4 bộ phối yêu thích để thay nhanh bên bờ hồ đó!',
+      ],
+      coral_island: [
+        '🌺 Chào mừng tới Biệt Thự Resort Cô Linh! Phối đồ biển nhiệt đới siêu xinh nào~',
+        '👒 Mũ rơm ruy-băng với váy hoa đi dạo Bãi Biển Hải Đường lên ảnh hết nấc!',
+        '🐚 Mở Tủ Đồ (phím C) đổi bộ Thủy Thủ hoặc Aloha ngắm hoàng hôn Đền Ngọc Trai nè!',
+        '✨ Nắng gió Quần Đảo San Hô hợp diện phụ kiện vỏ sò lấp lánh lắm luôn đó!',
+      ],
+      lantern_town: [
+        '👘 Ghé Tiệm Lụa Phố Hội chọn bộ Yukata đi ngắm đèn hoa đăng lung linh nha~',
+        '🏮 Ánh đèn lồng vàng đỏ trên Cầu Đỏ & Đảo Hoa Sen chụp ảnh với trang phục lễ hội đẹp mê ly!',
+        '🌸 Mở Tủ Đồ (phím C) thử ngay bộ đồ lụa bay bổng dạo bước giữa Rừng Trúc nào!',
+        '✨ Đêm hội Cổ Trấn Hoa Đăng mà diện đồ mới thì ai đi ngang cũng phải ngoái nhìn~',
+      ],
+      aurora_fjord: [
+        '❄️ Ghé Tiệm Thời Trang Băng Giá thử bộ áo len cổ lọ & mũ len quả bông ấm áp nào~',
+        '🌌 Dưới bầu trời Cực Quang xanh tím, diện đồ đông tone bạc-lam lên hình đỉnh lắm luôn!',
+        '🧣 Mở Tủ Đồ (phím C) phối ngay set Ngọt Ngào Ngày Đông đi ngắm Suối Onsen nhé!',
+        '✨ Trời Bắc Cực tuyết rơi lất phất — mặc thật ấm để câu cá băng hết mình nha em~',
+      ],
+      sunset_mirage: [
+        '🌅 Ánh nắng vàng hồng ở Biển Gương mà diện Bộ Ảo Ảnh Hoàng Hôn thì chụp ảnh lưu niệm đẹp ngất ngây!',
+        '✨ Mở Tủ Đồ (phím C) thử ngay Áo Choàng Hoàng Hôn, Vòng Hào Quang & Cánh Nhật Quang nè~',
+        '🪞 Ghé Biệt Thự Hoàng Hôn phối tone cam đào – vàng đồng cho hợp biển gương nhé em!',
+        '🌸 Chụp một tấm Polaroid trước Cổng Mặt Trời Chìm chắc chắn là kỷ niệm khó quên luôn đó!',
+      ],
+      starfall_abyss: [
+        '🌠 Đêm Sao Băng tím biếc thế này cực hợp diện Bộ Tinh Vân Sao Băng lấp lánh ánh sao~',
+        '💎 Mở Tủ Đồ (phím C) thử Vương Miện Sao Băng, Dải Lụa Ngân Hà & Sứa Tinh Vân nha em!',
+        '✨ Ghé Tiệm Lụa Ngân Hà lên đồ lung linh rồi ra Đảo Thiên Hà Trôi câu cá thần thoại nè!',
+        '☄️ Diện trang phục phát sáng bên Hố Đen Pha Lê đảm bảo nổi bật nhất cả đầm tinh vân!',
+      ],
+    },
   },
-  hatter: {
-    radius: 1.8,
-    lines: ['🎩 Mũ nón che nắng che mưa, lại còn sang!', '👒 Đội thử chiếc này xem hợp không nè!'],
-  },
-  jeweler: {
-    radius: 1.8,
-    lines: ['💎 Ngọc sáng lung linh dưới nắng!', '💍 Đeo nhẫn quý tăng vận may lắm đó!'],
-  },
-  baker: {
-    radius: 1.8,
-    lines: ['🥐 Bánh nướng thơm phức vừa ra lò đây!', '☕ Làm tách cà phê nóng cho tỉnh táo nào!'],
+  boatman: {
+    radius: 1.4,
+    lines: [
+      '⛵ Lại gần thuyền neo bên bến bấm [E] hoặc [V] là chèo ra khơi ngay!',
+      '🌊 Chèo thuyền ra Vực Thẳm Lòng Hồ hay Vịnh San Hô săn cá thần thoại nào!',
+      '🐟 Cá câu được nhớ kiểm tra Kho Cá (phím B) để khóa con kỷ lục nhé!',
+      '🧭 Mặt nước cả 6 vùng thông nhau hết, tha hồ du ngoạn trên thuyền!',
+    ],
+    mapLines: {
+      lake: [
+        '⛵ Lại gần thuyền neo bên bến bấm [E] hoặc [V] là chèo ra khơi ngay!',
+        '🌊 Chèo thuyền ra Vực Thẳm Lòng Hồ hay Vịnh San Hô săn cá thần thoại nào!',
+        '🐟 Cá câu được nhớ kiểm tra Kho Cá (phím B) để khóa con kỷ lục nhé!',
+        '🧭 Mặt nước cả 6 vùng thông nhau hết, tha hồ du ngoạn trên thuyền!',
+      ],
+      coral_island: [
+        '⛵ Chèo thuyền qua rạn san hô tới Xác Tàu Hải Tặc & Hố Sâu Núi Lửa cực phê luôn!',
+        '🏝️ Muốn sang đảo khác cứ lại Bến Phà bấm [E] hoặc mở Bản Đồ [M] dịch chuyển nhé!',
+        '🌊 Gió biển Quần Đảo San Hô êm ru, lướt thuyền giữa nước ngọc nhìn thấy cả đàn cá!',
+        '🐟 Săn được cá biển quý nhớ mở Kho Cá [B] khóa lại kẻo bán nhầm nha cháu!',
+      ],
+      lantern_town: [
+        '🏮 Chèo thuyền len qua dòng hoa đăng trôi trên đại kênh đào chữ S thơ mộng hết ý luôn!',
+        '⛩️ Mặt sông nối liền từ Phố Cổ, Rừng Trúc, Đảo Hoa Sen tới tận Sông Ngân Hà Hoa Đăng đó cháu!',
+        '⛵ Bấm [E] ngay Bến Phà Cổ Trấn hoặc [M] để du ngoạn giữa các vùng đất nhé!',
+        '🌕 Đêm trăng chèo đò ngắm đèn lồng phản chiếu mặt sông đúng chuẩn tuyệt tác!',
+      ],
+      aurora_fjord: [
+        '⛵ Chèo thuyền rẽ sóng băng qua Chiến Thuyền Viking & Vực Sông Băng cực kỳ sảng khoái!',
+        '🌌 Nhìn vệt bọt nước lấp lánh ánh Cực Quang sau đuôi thuyền kìa — đẹp khó tin!',
+        '🧭 Muốn về lại Vịnh Thanh Bình hay đổi bản đồ cứ ra Bến Phà bấm [E] hoặc phím [M] nha!',
+        '❄️ Chú đã neo sẵn thuyền quanh Bến Băng, Suối Onsen và Vực Băng cho cháu vi vu!',
+      ],
+      sunset_mirage: [
+        '⛵ Chèo thuyền trên Biển Gương Hoàng Hôn như đang lướt giữa bầu trời mây chiều vậy đó cháu!',
+        '🌅 Chú neo sẵn thuyền quanh Bến Gương Vàng, Trạm Ngắm Gương Trời và Cổng Mặt Trời Chìm rồi nha!',
+        '🧭 Sắp hết giờ mở cổng hoặc muốn về Vịnh Thanh Bình cứ ra Bến Phà phía Bắc bấm [E] nhé!',
+        '✨ Nhớ chú ý mấy điểm nước sủi bọt lấp lánh — thả câu trúng đó tỉ lệ đột biến tăng vọt luôn!',
+      ],
+      starfall_abyss: [
+        '⛵ Chèo thuyền giữa Đầm Tinh Vân Sao Băng cảm giác như đang du hành giữa dải ngân hà vậy!',
+        '☄️ Nước thông thoáng 360° quanh Đảo Thiên Hà, Đôi Đảo Sao Rơi và cả vòng ngoài Hố Đen Sao Băng!',
+        '🧭 Bến Phà phía Đông Đài Thiên Văn luôn sẵn sàng đưa cháu về lại Vịnh Thanh Bình bất cứ lúc nào!',
+        '🌠 Tranh thủ từng phút khung giờ Sao Băng để kéo những con cá đột biến Tinh Vân nhé cháu!',
+      ],
+    },
   },
 };
 
@@ -119,8 +280,6 @@ export class StoryNpcActor {
   nameLabel: Phaser.GameObjects.Text;
   marker: Phaser.GameObjects.Text;
   bubble?: Phaser.GameObjects.Text;
-  kiteImg?: Phaser.GameObjects.Image;
-  kiteLine?: Phaser.GameObjects.Graphics;
   heldImg?: Phaser.GameObjects.Image;
   readonly homeX: number;
   readonly homeY: number;
@@ -132,10 +291,15 @@ export class StoryNpcActor {
   private facing: Dir = 'down';
   private nextMoveAt = 0;
   private nextActAt = 0;
-  private swingAt = -9999;
+  private readonly chibiId: ChibiSpriteId;
+  private readonly hasSheet: boolean;
+  private readonly isChibi: boolean;
+  private readonly chibiScale = 0.142;
+  private readonly staticScale = 0.071;
+  private readonly seed = Math.random() * 1000;
 
   constructor(private scene: WorldScene, public id: string, nx: number, ny: number, talk?: [number, number]) {
-    const def = NPC_DEFS[id];
+    const def = NPC_DEFS[id] ?? NPC_DEFS.fisher;
     const x = nx * T;
     const y = ny * T;
     this.homeX = x;
@@ -144,32 +308,71 @@ export class StoryNpcActor {
     this.ty = y;
     this.fixedTalk = !!talk;
 
-    this.sprite = scene.add.sprite(x, y, def.tex, 'down_0').setOrigin(0.5, ORIGIN_Y).setDepth(y + 8);
-    this.shadow = scene.add.image(x, y + 7, 'shadow').setDepth(y + 7);
+    const info = resolveChibiInfo(scene, def.tex, id);
+    this.chibiId = info.chibiId;
+    this.hasSheet = !!info.sheetKey;
+    this.isChibi = !!(info.sheetKey || info.staticKey);
+
+    if (info.sheetKey) {
+      this.sprite = scene.add
+        .sprite(x, y, info.sheetKey, 'idle_0')
+        .setOrigin(0.5, 0.945)
+        .setScale(this.chibiScale)
+        .setDepth(y);
+      playChibiAnim(scene, this.sprite, this.chibiId, 'idle');
+      this.shadow = scene.textures.exists('soft_shadow')
+        ? scene.add.image(x, y + 1, 'soft_shadow').setDisplaySize(23, 7.5).setAlpha(0.75).setDepth(y - 1)
+        : scene.add.image(x, y + 1, 'shadow').setScale(1.18).setDepth(y - 1);
+    } else if (info.staticKey) {
+      this.sprite = scene.add.sprite(x, y, info.staticKey).setOrigin(0.5, 0.945).setScale(this.staticScale).setDepth(y);
+      this.shadow = scene.textures.exists('soft_shadow')
+        ? scene.add.image(x, y + 1, 'soft_shadow').setDisplaySize(23, 7.5).setAlpha(0.75).setDepth(y - 1)
+        : scene.add.image(x, y + 1, 'shadow').setScale(1.18).setDepth(y - 1);
+    } else {
+      this.sprite = scene.add.sprite(x, y, def.tex, 'down_0').setOrigin(0.5, ORIGIN_Y).setDepth(y + 8);
+      this.shadow = scene.add.image(x, y + 7, 'shadow').setDepth(y + 7);
+    }
+
     this.nameLabel = scene.add
-      .text(x, y - 19, def.name, { fontFamily: TEXT_FONT, fontSize: '6px', fontStyle: 'bold', color: '#fff2b0', stroke: '#1a1208', strokeThickness: 2, resolution: 4 })
+      .text(x, this.isChibi ? y - 35 : y - 19, def.name, {
+        fontFamily: TEXT_FONT,
+        fontSize: '4.8px',
+        fontStyle: 'bold',
+        color: '#fef08a',
+        stroke: '#071726',
+        strokeThickness: 1.6,
+        resolution: 4,
+      })
       .setOrigin(0.5, 1)
       .setDepth(99000);
     this.marker = scene.add
-      .text(x, y - 26, '❗', { fontFamily: TEXT_FONT, fontSize: '9px', fontStyle: 'bold', color: '#ffd23a', stroke: '#1a1208', strokeThickness: 2, resolution: 4 })
+      .text(x, this.isChibi ? y - 42 : y - 26, '❗', {
+        fontFamily: TEXT_FONT,
+        fontSize: '9px',
+        fontStyle: 'bold',
+        color: '#ffd23a',
+        stroke: '#1a1208',
+        strokeThickness: 2,
+        resolution: 4,
+      })
       .setOrigin(0.5, 1)
       .setDepth(99001)
       .setVisible(false);
 
     const cfg = MAIN_NPC_ACT[id];
-    if (cfg?.kite) {
-      this.kiteLine = scene.add.graphics().setDepth(94999);
-      this.kiteImg = scene.add.image(x + 18, y - 54, cfg.kite).setDepth(95002);
-    }
-    if (cfg?.weapon) {
-      this.heldImg = scene.add.image(x + 4, y - 1, `weptex_${cfg.weapon}`).setOrigin(0.15, 0.85).setScale(0.75).setDepth(y + 8.3);
+    if (cfg?.rod) {
+      this.heldImg = scene.add
+        .image(x + (this.isChibi ? 6.6 : 4), this.isChibi ? y - 9.6 : y - 1, `rodtex_${cfg.rod}`)
+        .setOrigin(0.15, 0.85)
+        .setScale(this.isChibi ? 0.86 : 0.76)
+        .setDepth((this.isChibi ? y : y + 8) + 0.3);
     }
 
     const [ix, iy] = talk ?? [nx, ny + 0.5];
     this.it = {
       x: ix * T,
       y: iy * T,
-      r: 20,
+      r: 22,
       label: () => {
         const st = npcQuestState(useGame.getState().game, id);
         return st === 'offer' ? `❗ Nói chuyện · ${def.name}` : st === 'done' ? `❓ Trả nhiệm vụ · ${def.name}` : `💬 ${def.name}`;
@@ -179,167 +382,147 @@ export class StoryNpcActor {
         bus.emit('dialog', id);
       },
     };
-    this.nextMoveAt = 800 + Math.random() * 2000;
-    this.nextActAt = 2500 + Math.random() * 4500;
+    this.nextMoveAt = 1200 + Math.random() * 2000;
+    this.nextActAt = 2800 + Math.random() * 4200;
   }
 
   update(time: number, delta: number) {
-    const def = NPC_DEFS[this.id];
+    const def = NPC_DEFS[this.id] ?? NPC_DEFS.fisher;
     const cfg = MAIN_NPC_ACT[this.id];
     const s = this.sprite;
     const p = this.scene.player;
     const distP = Math.hypot(p.x - s.x, p.y - s.y);
 
-    // Khi người chơi đứng gần thì dừng lại quay mặt về phía người chơi cho thân thiện
-    if (distP < 26 && !this.fixedTalk) {
+    if (distP < 28 && !this.fixedTalk) {
       if (this.moving) {
         this.moving = false;
-        s.anims.stop();
+        if (!this.isChibi) s.anims.stop();
       }
       const dx = p.x - s.x;
       const dy = p.y - s.y;
-      this.facing = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down';
-      const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
-      s.setFlipX(this.facing === 'left').setFrame(`${ad}_0`);
+      this.facing = resolveFacing(dx, dy, this.facing);
+      if (this.isChibi) {
+        if (this.facing === 'up') s.setFlipX(false);
+        else if (Math.abs(dx) > 2) s.setFlipX(dx < 0);
+      } else {
+        const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
+        s.setFlipX(this.facing === 'left').setFrame(`${ad}_0`);
+      }
     } else if (this.moving) {
       const dx = this.tx - s.x;
       const dy = this.ty - s.y;
       const d = Math.hypot(dx, dy);
-      const speed = this.id === 'kid' ? 38 : 26;
-      const step = (speed * delta) / 1000;
-      if (d <= step || this.scene.canWalkAt(s.x + (dx / (d || 1)) * 6, s.y + (dy / (d || 1)) * 6) === false) {
+      const step = (24 * delta) / 1000;
+      const nx = s.x + (dx / (d || 1)) * Math.min(d, step);
+      const ny = s.y + (dy / (d || 1)) * Math.min(d, step);
+      if (d <= step || !this.scene.canWalkAt(nx, ny)) {
         if (d <= step) {
           s.x = this.tx;
           s.y = this.ty;
         }
         this.moving = false;
-        s.anims.stop();
-        const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
-        s.setFrame(`${ad}_0`);
-        this.nextMoveAt = time + 1600 + Math.random() * 2800;
-        // Thợ rèn tới cạnh đe thì gõ búa tóe lửa
-        if (cfg?.anvil && Math.hypot(s.x - cfg.anvil[0] * T, s.y - cfg.anvil[1] * T) < 16) {
-          this.facing = 'left';
-          s.setFlipX(true).setFrame('side_0');
-          this.swingAt = time;
-          this.scene.puffs(cfg.anvil[0] * T - 4, cfg.anvil[1] * T - 6, 3);
+        if (!this.isChibi) {
+          s.anims.stop();
+          const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
+          s.setFrame(`${ad}_0`);
         }
+        this.nextMoveAt = time + 2200 + Math.random() * 3200;
       } else {
-        s.x += (dx / d) * step;
-        s.y += (dy / d) * step;
-        this.facing = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down';
-        const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
-        s.setFlipX(this.facing === 'left');
-        s.anims.play(`${def.tex}_walk_${ad}`, true);
+        s.x = nx;
+        s.y = ny;
+        this.facing = resolveFacing(dx, dy, this.facing);
+        if (this.isChibi) {
+          if (this.facing === 'up') s.setFlipX(false);
+          else if (Math.abs(dx) > 0.5) s.setFlipX(dx < 0);
+        } else {
+          const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
+          s.setFlipX(this.facing === 'left');
+          s.anims.play(`${def.tex}_walk_${ad}`, true);
+        }
       }
     } else if (time > this.nextMoveAt) {
-      const r = (cfg?.radius ?? 1.5) * T;
-      if (this.fixedTalk) {
-        // NPC đứng sau quầy: đi ngang nhẹ phía sau quầy
-        this.tx = this.homeX + Phaser.Math.Between(-9, 9);
-        this.ty = this.homeY;
-        this.moving = Math.abs(this.tx - s.x) > 3;
-      } else if (cfg?.anvil && Math.random() < 0.45) {
-        this.tx = cfg.anvil[0] * T + 8;
-        this.ty = cfg.anvil[1] * T;
-        this.moving = true;
-      } else {
-        for (let k = 0; k < 10; k++) {
-          const a = Math.random() * Math.PI * 2;
-          const d = (0.3 + Math.random() * 0.7) * r;
-          const nx = this.homeX + Math.cos(a) * d;
-          const ny = this.homeY + Math.sin(a) * d;
-          if (this.scene.canWalkAt(nx, ny)) {
-            this.tx = nx;
-            this.ty = ny;
-            this.moving = true;
-            break;
-          }
+      const r = (cfg?.radius ?? 1.4) * T;
+      for (let k = 0; k < 8; k++) {
+        const a = Math.random() * Math.PI * 2;
+        const d = (0.3 + Math.random() * 0.7) * r;
+        const nx = this.homeX + Math.cos(a) * d;
+        const ny = this.homeY + Math.sin(a) * d;
+        if (this.scene.canWalkAt(nx, ny)) {
+          this.tx = nx;
+          this.ty = ny;
+          this.moving = true;
+          break;
         }
       }
-      if (!this.moving) this.nextMoveAt = time + 2000;
+      if (!this.moving) this.nextMoveAt = time + 2200;
     }
 
-    // Nhún nhẹ khi đứng yên
-    const bob = this.moving ? 0 : Math.sin(time / 280 + this.homeX) * 0.6;
-    const feet = s.y + 8;
+    if (this.hasSheet) {
+      const isUp = this.facing === 'up';
+      if (isUp) s.setFlipX(false);
+      playChibiAnim(this.scene, s, this.chibiId, this.moving ? (isUp ? 'walk_up' : 'walk') : isUp ? 'idle_up' : 'idle');
+      s.setScale(this.chibiScale).setOrigin(0.5, 0.945).setAngle(0);
+    } else if (this.isChibi) {
+      animateStaticChibiFallback(s, this.staticScale, time, this.seed, this.moving);
+    }
+
+    const bob = this.moving ? 0 : Math.sin(time / 300 + this.homeX) * 0.4;
+    const feet = this.isChibi ? s.y : s.y + 8;
     s.setDepth(feet);
-    this.shadow.setPosition(s.x, feet - 1).setDepth(feet - 1);
-    this.nameLabel.setPosition(s.x, s.y - 19 + bob);
-    this.marker.setPosition(s.x, s.y - 26 + Math.sin(time / 180) * 1.5);
+    this.shadow.setPosition(s.x, this.isChibi ? s.y + 1 : feet - 1).setDepth(feet - 1);
+    this.nameLabel.setPosition(s.x, (this.isChibi ? s.y - 35 : s.y - 19) + bob);
+    this.marker.setPosition(s.x, (this.isChibi ? s.y - 42 : s.y - 26) + Math.sin(time / 180) * 1.4);
     if (!this.fixedTalk) {
       this.it.x = s.x;
-      this.it.y = s.y + 5;
+      this.it.y = this.isChibi ? s.y - 2 : s.y + 5;
     }
 
-    // Vũ khí / búa cầm tay
     if (this.heldImg) {
-      const left = this.facing === 'left';
+      const left = this.isChibi ? s.flipX : this.facing === 'left';
       const up = this.facing === 'up';
-      const t = (time - this.swingAt) / 200;
-      const swing = t >= 0 && t < 1 ? -1.2 + 2.2 * Math.sin((t * Math.PI) / 2) : 0;
+      const handSway = this.moving ? Math.sin((time + this.seed) / 100) * 0.45 : bob;
       this.heldImg
-        .setPosition(s.x + (left || up ? -4 : 4), s.y + (up ? -3 : -1))
-        .setFlipX(left || up)
-        .setRotation(swing * (left || up ? -1 : 1))
-        .setDepth(up ? feet - 0.3 : feet + 0.3);
+        .setOrigin(left ? 0.85 : 0.15, 0.85)
+        .setPosition(
+          s.x + (this.isChibi ? (up ? 4.5 : left ? -6.6 : 6.6) : left ? -4 : 5),
+          (this.isChibi ? s.y - 9.6 : s.y - 2) + handSway,
+        )
+        .setFlipX(!up && left)
+        .setRotation(this.isChibi ? (up ? -0.16 : left ? -0.08 : 0.08) : left ? -0.28 : -0.24)
+        .setDepth(up ? feet - 0.5 : feet + 0.3);
     }
 
-    // Diều bay trên đầu (Bé Na)
-    if (this.kiteImg && this.kiteLine) {
-      const kx = s.x + 18 + Math.sin(time / 520) * 9;
-      const ky = s.y - 54 + Math.cos(time / 380) * 5;
-      this.kiteImg.setPosition(kx, ky).setRotation(Math.sin(time / 420) * 0.14);
-      const hx = s.x + (this.facing === 'left' ? -3 : 3);
-      const hy = s.y - 2;
-      this.kiteLine.clear().lineStyle(0.6, 0xf8f4e8, 0.85);
-      this.kiteLine.beginPath();
-      this.kiteLine.moveTo(hx, hy);
-      const mx = (hx + kx) / 2 + 4;
-      const my = (hy + ky) / 2 + 6;
-      this.kiteLine.lineTo(mx, my);
-      this.kiteLine.lineTo(kx, ky + 4);
-      this.kiteLine.strokePath();
-    }
-
-    // Bong bóng hoạt động / câu nói vui
+    const bubbleY = this.isChibi ? s.y - 45 : s.y - 25;
     if (time > this.nextActAt) {
-      this.nextActAt = time + 6500 + Math.random() * 7500;
-      if (distP < 210 && cfg?.lines.length) {
-        if (this.id === 'smith') {
-          this.swingAt = time;
-          this.scene.puffs(s.x + (this.facing === 'left' ? -6 : 6), s.y - 2, 2);
-        }
+      this.nextActAt = time + 12000 + Math.random() * 12000;
+      const mapKey: string = worldInfo.map;
+      const lines = cfg?.mapLines?.[mapKey] ?? cfg?.lines;
+      if (distP < 110 && lines?.length) {
         this.bubble?.destroy();
-        this.bubble = showBubble(this.scene, s.x, s.y - 26, pick(cfg.lines));
+        this.bubble = showBubble(this.scene, s.x, bubbleY, pick(lines));
       }
     } else if (this.bubble?.active) {
-      this.bubble.setPosition(s.x, s.y - 26);
+      this.bubble.setPosition(s.x, bubbleY);
     }
   }
 }
 
-// ============================================================ 2. Cư dân & Mạo hiểm giả hoạt động khắp các bản đồ
+// ============================================================ 2. Cần thủ & Du khách thư giãn quanh 6 vùng câu
 
-export type FolkRole = 'stroll' | 'shopper' | 'angler' | 'kiter' | 'farmer' | 'trainee' | 'miner' | 'hunter' | 'camper';
+export type FolkRole = 'stroll' | 'angler';
 
 interface FolkSpec {
   name: string;
   tex: string;
+  chibi?: ChibiSpriteId;
   role: FolkRole;
-  /** các điểm mốc (tile cục bộ của bản đồ) để di chuyển qua lại */
   waypoints: [number, number][];
-  /** bán kính tản bộ quanh mỗi mốc (tile) */
   wander?: number;
   speed?: number;
-  weapon?: string;
   rod?: string;
-  kite?: string;
+  bobber?: string;
   pet?: string;
-  wings?: string;
-  /** điểm mặt nước để quăng phao (cho angler) */
   waterAt?: [number, number];
-  /** các câu thoại / cảm xúc khi hoạt động hoặc khi người chơi bắt chuyện */
   lines: string[];
 }
 
@@ -347,12 +530,9 @@ export class FolkActor {
   sprite: Phaser.GameObjects.Sprite;
   shadow: Phaser.GameObjects.Image;
   nameTag: Phaser.GameObjects.Text;
-  wingsImg?: Phaser.GameObjects.Image;
   petSprite?: Phaser.GameObjects.Sprite;
   petShadow?: Phaser.GameObjects.Image;
   heldImg?: Phaser.GameObjects.Image;
-  kiteImg?: Phaser.GameObjects.Image;
-  kiteLine?: Phaser.GameObjects.Graphics;
   fishLine?: Phaser.GameObjects.Graphics;
   bobber?: Phaser.GameObjects.Image;
   ripple?: Phaser.GameObjects.Image;
@@ -369,6 +549,11 @@ export class FolkActor {
   private swingAt = -9999;
   private seed = Math.random() * 1000;
   private fishingCast = false;
+  private readonly chibiId: ChibiSpriteId;
+  private readonly hasSheet: boolean;
+  private readonly isChibi: boolean;
+  private readonly chibiScale = 0.136;
+  private readonly staticScale = 0.068;
 
   constructor(private scene: WorldScene, public spec: FolkSpec) {
     const start = this.safeTile(spec.waypoints[0]);
@@ -377,53 +562,87 @@ export class FolkActor {
     this.tx = x;
     this.ty = y;
 
-    if (spec.wings) {
-      this.wingsImg = scene.add.image(x, y - 4, spec.wings);
+    const info = resolveChibiInfo(scene, spec.tex, undefined, spec.chibi);
+    this.chibiId = info.chibiId;
+    this.hasSheet = !!info.sheetKey;
+    this.isChibi = !!(info.sheetKey || info.staticKey);
+
+    if (info.sheetKey) {
+      this.sprite = scene.add
+        .sprite(x, y, info.sheetKey, 'idle_0')
+        .setOrigin(0.5, 0.945)
+        .setScale(this.chibiScale)
+        .setDepth(y);
+      playChibiAnim(scene, this.sprite, this.chibiId, 'idle');
+      this.shadow = scene.textures.exists('soft_shadow')
+        ? scene.add.image(x, y + 1, 'soft_shadow').setDisplaySize(22, 7).setAlpha(0.72).setDepth(y - 1)
+        : scene.add.image(x, y + 1, 'shadow').setScale(1.12).setDepth(y - 1);
+    } else if (info.staticKey) {
+      this.sprite = scene.add.sprite(x, y, info.staticKey).setOrigin(0.5, 0.945).setScale(this.staticScale).setDepth(y);
+      this.shadow = scene.textures.exists('soft_shadow')
+        ? scene.add.image(x, y + 1, 'soft_shadow').setDisplaySize(22, 7).setAlpha(0.72).setDepth(y - 1)
+        : scene.add.image(x, y + 1, 'shadow').setScale(1.12).setDepth(y - 1);
+    } else {
+      this.sprite = scene.add.sprite(x, y, spec.tex, 'down_0').setOrigin(0.5, ORIGIN_Y).setDepth(y + 8);
+      this.shadow = scene.add.image(x, y + 7, 'shadow').setDepth(y + 7);
     }
-    this.sprite = scene.add.sprite(x, y, spec.tex, 'down_0').setOrigin(0.5, ORIGIN_Y).setDepth(y + 8);
-    this.shadow = scene.add.image(x, y + 7, 'shadow').setDepth(y + 7);
-    const tagColor = spec.role === 'hunter' || spec.role === 'trainee' || spec.role === 'camper' ? '#ffd89a' : '#d8f4ff';
+
     this.nameTag = scene.add
-      .text(x, y - 19, spec.name, { fontFamily: TEXT_FONT, fontSize: '5.5px', fontStyle: 'bold', color: tagColor, stroke: '#1a1208', strokeThickness: 2, resolution: 4 })
+      .text(x, this.isChibi ? y - 35 : y - 19, spec.name, {
+        fontFamily: TEXT_FONT,
+        fontSize: '4.4px',
+        fontStyle: 'bold',
+        color: '#bae6fd',
+        stroke: '#071726',
+        strokeThickness: 1.5,
+        resolution: 4,
+      })
       .setOrigin(0.5, 1)
       .setDepth(98900);
 
-    if (spec.pet) {
-      this.petSprite = scene.add.sprite(x - 10, y + 4, spec.pet, '0').play(`${spec.pet}_move`);
-      this.petShadow = scene.add.image(x - 10, y + 10, 'shadow').setScale(0.7);
+    if (spec.pet && scene.textures.exists(spec.pet)) {
+      const py = this.isChibi ? y - 2 : y + 4;
+      this.petSprite = scene.add.sprite(x - 10, py, spec.pet, '0').play(`${spec.pet}_move`);
+      this.petShadow = scene.add.image(x - 10, py + 6, 'shadow').setScale(0.7);
     }
-    if (spec.weapon || spec.rod) {
-      const key = spec.weapon ? `weptex_${spec.weapon}` : `rodtex_${spec.rod}`;
-      this.heldImg = scene.add.image(x + 4, y - 1, key).setOrigin(0.15, 0.85).setScale(spec.rod ? 0.75 : 0.8);
-    }
-    if (spec.kite) {
-      this.kiteLine = scene.add.graphics().setDepth(94999);
-      this.kiteImg = scene.add.image(x + 16, y - 52, spec.kite).setDepth(95002);
+    if (spec.rod) {
+      this.heldImg = scene.add
+        .image(x + (this.isChibi ? 6.4 : 4), this.isChibi ? y - 9.4 : y - 1, `rodtex_${spec.rod}`)
+        .setOrigin(0.15, 0.85)
+        .setScale(this.isChibi ? 0.82 : 0.74);
     }
     if (spec.role === 'angler') {
+      const bobTex = spec.bobber && scene.textures.exists(`bobber_${spec.bobber}`) ? `bobber_${spec.bobber}` : 'bobber';
       this.fishLine = scene.add.graphics().setDepth(98950);
-      this.bobber = scene.add.image(x, y, 'bobber').setDepth(98951).setVisible(false);
+      this.bobber = scene.add.image(x, y, bobTex).setScale(0.78).setDepth(98951).setVisible(false);
       this.ripple = scene.add.image(x, y, 'ripple').setAlpha(0.7).setDepth(y - 2).setVisible(false);
-      scene.tweens.add({ targets: this.ripple, scale: { from: 0.5, to: 1.45 }, alpha: { from: 0.8, to: 0 }, duration: 1350, repeat: -1 });
+      scene.tweens.add({ targets: this.ripple, scale: { from: 0.45, to: 1.35 }, alpha: { from: 0.78, to: 0 }, duration: 1450, repeat: -1 });
+      // Bắt đầu thả câu ngay tại mốc đầu tiên cho thế giới sinh động từ giây đầu tiên!
+      if (spec.waterAt) {
+        this.faceWater();
+        this.fishingCast = true;
+        this.pauseUntil = 5000 + Math.random() * 6000;
+      }
     }
 
     this.it = {
       x,
       y: y + 4,
-      r: 13,
-      label: () => `💬 Chào ${spec.name}`,
+      r: 16,
+      label: () => `💬 Trò chuyện · ${spec.name}`,
       run: () => this.greetPlayer(),
     };
 
-    this.pauseUntil = Math.random() * 1200;
-    this.nextActAt = 1800 + Math.random() * 4500;
+    if (!this.fishingCast) this.pauseUntil = 600 + Math.random() * 1400;
+    this.nextActAt = 2400 + Math.random() * 4800;
   }
 
   private safeTile([wx, wy]: [number, number]): [number, number] {
     if (this.scene.canWalkAt(wx * T + 8, wy * T + 8)) return [wx, wy];
-    for (let r = 1; r <= 4; r++) {
+    for (let r = 1; r <= 6; r++) {
       for (let dy = -r; dy <= r; dy++) {
         for (let dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
           if (this.scene.canWalkAt((wx + dx) * T + 8, (wy + dy) * T + 8)) return [wx + dx, wy + dy];
         }
       }
@@ -431,17 +650,41 @@ export class FolkActor {
     return [wx, wy];
   }
 
+  private faceWater() {
+    if (!this.spec.waterAt) return;
+    const s = this.sprite;
+    const wx = this.spec.waterAt[0] * T + 8;
+    const wy = this.spec.waterAt[1] * T + 8;
+    const dx = wx - s.x;
+    const dy = wy - s.y;
+    this.facing = resolveFacing(dx, dy, this.facing);
+    if (this.isChibi) {
+      if (this.facing === 'up') s.setFlipX(false);
+      else if (Math.abs(dx) > 2) s.setFlipX(dx < 0);
+      else s.setFlipX(this.facing === 'left');
+    } else {
+      const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
+      s.setFlipX(this.facing === 'left').setFrame(`${ad}_0`);
+    }
+  }
+
   private greetPlayer() {
     const s = this.sprite;
     const p = this.scene.player;
     const dx = p.x - s.x;
     const dy = p.y - s.y;
-    this.facing = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down';
-    const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
+    this.facing = resolveFacing(dx, dy, this.facing);
     this.moving = false;
-    s.anims.stop();
-    s.setFlipX(this.facing === 'left').setFrame(`${ad}_0`);
-    this.pauseUntil = this.scene.time.now + 3000;
+    this.fishingCast = false;
+    if (this.isChibi) {
+      if (this.facing === 'up') s.setFlipX(false);
+      else if (Math.abs(dx) > 2) s.setFlipX(dx < 0);
+    } else {
+      const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
+      s.anims.stop();
+      s.setFlipX(this.facing === 'left').setFrame(`${ad}_0`);
+    }
+    this.pauseUntil = this.scene.time.now + 3200;
     const line = pick(this.spec.lines);
     this.say(line);
     sfx.open();
@@ -450,19 +693,16 @@ export class FolkActor {
 
   private say(text: string, color = '#fffbe8') {
     this.bubble?.destroy();
-    this.bubble = showBubble(this.scene, this.sprite.x, this.sprite.y - 25, text, color);
+    this.bubble = showBubble(this.scene, this.sprite.x, this.isChibi ? this.sprite.y - 45 : this.sprite.y - 25, text, color);
   }
 
   update(time: number, delta: number) {
     const s = this.sprite;
     const p = this.scene.player;
     const distP = Math.hypot(p.x - s.x, p.y - s.y);
-    const sp = this.spec.speed ?? (this.spec.role === 'kiter' || this.spec.role === 'hunter' ? 44 : 32);
+    const sp = this.spec.speed ?? 26;
 
-    // 1. Thợ săn ở vùng quái: ưu tiên tìm quái gần đó để giao chiến tạo không khí
-    if (this.spec.role === 'hunter') {
-      this.updateHunter(time, delta, sp, distP);
-    } else if (this.moving) {
+    if (this.moving) {
       const dx = this.tx - s.x;
       const dy = this.ty - s.y;
       const d = Math.hypot(dx, dy);
@@ -475,45 +715,64 @@ export class FolkActor {
           s.y = this.ty;
         }
         this.moving = false;
-        s.anims.stop();
+        if (!this.isChibi) s.anims.stop();
         this.onArrive(time);
       } else {
         s.x = nx;
         s.y = ny;
-        this.facing = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down';
-        const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
-        s.setFlipX(this.facing === 'left');
-        s.anims.play(`${this.spec.tex}_walk_${ad}`, true);
+        this.facing = resolveFacing(dx, dy, this.facing);
+        if (this.isChibi) {
+          if (this.facing === 'up') s.setFlipX(false);
+          else if (Math.abs(dx) > 0.5) s.setFlipX(dx < 0);
+        } else {
+          const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
+          s.setFlipX(this.facing === 'left');
+          s.anims.play(`${this.spec.tex}_walk_${ad}`, true);
+        }
       }
     } else if (time > this.pauseUntil) {
       this.pickNextTarget(time);
     }
 
-    // 2. Thực hiện hoạt động định kỳ tại chỗ
     if (time > this.nextActAt) {
-      this.nextActAt = time + 3500 + Math.random() * 5500;
+      this.nextActAt = time + 4800 + Math.random() * 6200;
       this.performActivity(time, distP);
     }
 
-    // 3. Cập nhật vị trí bóng, tên, thú cưng, cánh, vũ khí, cần câu, diều
-    const feet = s.y + 8;
-    s.setDepth(feet);
-    this.shadow.setPosition(s.x, feet - 1).setDepth(feet - 1);
-    this.nameTag.setPosition(s.x, s.y - 19);
-    this.it.x = s.x;
-    this.it.y = s.y + 4;
-    if (this.bubble?.active) this.bubble.setPosition(s.x, s.y - 25);
+    const tSwing = (time - this.swingAt) / 360;
+    const tug = tSwing >= 0 && tSwing < 1 ? Math.sin(tSwing * Math.PI) * 0.42 : 0;
 
-    if (this.wingsImg) {
-      this.wingsImg
-        .setPosition(s.x, s.y - 4)
-        .setDepth(this.facing === 'up' ? feet + 0.4 : feet - 0.4)
-        .setScale(0.78 + 0.18 * Math.abs(Math.sin((time + this.seed) / 115)), 0.95);
+    if (this.hasSheet) {
+      const isUp = this.facing === 'up';
+      if (isUp) s.setFlipX(false);
+      const animKind: ChibiAnimSuffix = this.moving
+        ? isUp
+          ? 'walk_up'
+          : 'walk'
+        : this.fishingCast && tug > 0.04
+          ? 'reel'
+          : isUp
+            ? 'idle_up'
+            : 'idle';
+      playChibiAnim(this.scene, s, this.chibiId, animKind);
+      s.setScale(this.chibiScale).setOrigin(0.5, 0.945).setAngle(0);
+    } else if (this.isChibi) {
+      const tugTilt = this.fishingCast && tug > 0 ? (s.flipX ? 5 : -5) * (tug / 0.42) : 0;
+      animateStaticChibiFallback(s, this.staticScale, time, this.seed, this.moving, tugTilt);
     }
+
+    const feet = this.isChibi ? s.y : s.y + 8;
+    s.setDepth(feet);
+    this.shadow.setPosition(s.x, this.isChibi ? s.y + 1 : feet - 1).setDepth(feet - 1);
+    this.nameTag.setPosition(s.x, this.isChibi ? s.y - 35 : s.y - 19);
+    this.it.x = s.x;
+    this.it.y = this.isChibi ? s.y - 2 : s.y + 4;
+    if (this.bubble?.active) this.bubble.setPosition(s.x, this.isChibi ? s.y - 45 : s.y - 25);
+
     if (this.petSprite && this.petShadow) {
       const [fx, fy] = DIR_VEC[this.facing];
       const ptx = s.x - fx * 12 - (fy !== 0 ? 8 : 0);
-      const pty = s.y + 4 - fy * 9;
+      const pty = (this.isChibi ? s.y - 2 : s.y + 4) - fy * 9;
       const k = Math.min(1, delta * 0.006);
       const pdx = ptx - this.petSprite.x;
       this.petSprite.x += pdx * k;
@@ -522,81 +781,67 @@ export class FolkActor {
       this.petSprite.setDepth(this.petSprite.y + 6);
       this.petShadow.setPosition(this.petSprite.x, this.petSprite.y + 6).setDepth(this.petSprite.y + 5);
     }
+
+    let rodTipX = this.isChibi
+      ? s.x + (s.flipX ? -18 : 18)
+      : s.x + (this.facing === 'left' ? -11 : this.facing === 'right' ? 11 : 6);
+    let rodTipY = this.isChibi ? s.y - 23 : s.y - 10;
+
     if (this.heldImg) {
-      const left = this.facing === 'left';
+      const left = this.isChibi ? s.flipX : this.facing === 'left';
       const up = this.facing === 'up';
-      const t = (time - this.swingAt) / 190;
-      const isSwinging = t >= 0 && t < 1;
-      const isRod = !!this.spec.rod;
-      const isMoving = this.moving;
-      const bobY = isMoving ? Math.sin((time + this.seed) / 85) * 0.75 : Math.sin((time + this.seed) / 400) * 0.25;
-      const bobRot = isMoving ? Math.sin((time + this.seed) / 85) * 0.05 : 0;
+      const bobY = this.moving ? Math.sin((time + this.seed) / 100) * 0.45 : Math.sin((time + this.seed) / 420) * 0.25;
 
-      let hx = s.x;
-      let hy = s.y - 2 + bobY;
-      let originX = 0.15;
-      let baseRot = 0;
+      if (this.isChibi) {
+        const hx = s.x + (up ? 4.4 : left ? -6.4 : 6.4);
+        const hy = s.y - 9.4 + bobY;
+        const originX = !up && left ? 0.85 : 0.15;
+        let rot = up ? -0.16 : left ? -0.08 : 0.08;
+        if (this.fishingCast) rot = (up ? -0.1 : left ? -0.02 : 0.02) + (left ? -tug : tug);
+        this.heldImg
+          .setOrigin(originX, 0.85)
+          .setPosition(hx, hy)
+          .setFlipX(!up && left)
+          .setRotation(rot)
+          .setDepth(up ? feet - 0.5 : feet + 0.3);
+        const localTipX = !up && left ? -14.2 : 14.2;
+        const localTipY = -14.2;
+        const cosR = Math.cos(rot);
+        const sinR = Math.sin(rot);
+        rodTipX = hx + localTipX * cosR - localTipY * sinR;
+        rodTipY = hy + localTipX * sinR + localTipY * cosR;
+      } else {
+        const hx = s.x + (left ? -3.5 : this.facing === 'right' ? 3.5 : 5.2);
+        const hy = s.y - (up ? 3 : 2) + bobY;
+        const originX = left ? 0.85 : 0.15;
+        let rot = left ? -0.3 : -0.24;
+        if (this.fishingCast) rot = (left ? 0.22 : -0.22) + (left ? -tug : tug);
 
-      if (this.facing === 'left') {
-        hx = s.x - 3.5;
-        originX = 0.85;
-        baseRot = isRod ? -0.32 + bobRot : -0.12 + bobRot;
-      } else if (this.facing === 'right') {
-        hx = s.x + 3.5;
-        originX = 0.15;
-        baseRot = isRod ? -0.32 - bobRot : 0.12 - bobRot;
-      } else if (this.facing === 'down') {
-        hx = s.x + 5.5;
-        originX = 0.15;
-        baseRot = isRod ? -0.22 + bobRot : 0.15 + bobRot;
-      } else if (this.facing === 'up') {
-        hx = s.x + 5.5;
-        hy = s.y - 3 + bobY;
-        originX = 0.15;
-        baseRot = isRod ? -0.25 + bobRot : -0.2 + bobRot;
+        this.heldImg
+          .setOrigin(originX, 0.85)
+          .setPosition(hx, hy)
+          .setFlipX(left)
+          .setRotation(rot)
+          .setDepth(up ? feet - 0.5 : feet + 0.3);
       }
-
-      let finalRot = baseRot;
-      if (isSwinging) {
-        const swingProg = -1.4 + 2.8 * Math.sin((t * Math.PI) / 2);
-        finalRot = left ? -swingProg : swingProg;
-      } else if (isRod && this.fishingCast) {
-        finalRot = left ? 0.35 : -0.35;
-      }
-
-      this.heldImg
-        .setOrigin(originX, 0.85)
-        .setPosition(hx, hy)
-        .setFlipX(left)
-        .setRotation(finalRot)
-        .setDepth(up ? feet - 0.3 : feet + 0.3);
     }
-    if (this.kiteImg && this.kiteLine) {
-      const kx = s.x + 16 + Math.sin((time + this.seed) / 480) * 11;
-      const ky = s.y - 52 + Math.cos((time + this.seed) / 360) * 6;
-      this.kiteImg.setPosition(kx, ky).setRotation(Math.sin((time + this.seed) / 390) * 0.16);
-      const hx = s.x + (this.facing === 'left' ? -3 : 3);
-      const hy = s.y - 2;
-      this.kiteLine.clear().lineStyle(0.6, 0xf8f4e8, 0.85);
-      this.kiteLine.beginPath();
-      this.kiteLine.moveTo(hx, hy);
-      this.kiteLine.lineTo((hx + kx) / 2 + 3, (hy + ky) / 2 + 6);
-      this.kiteLine.lineTo(kx, ky + 4);
-      this.kiteLine.strokePath();
-    }
+
     if (this.fishLine && this.bobber && this.ripple) {
       if (this.fishingCast && !this.moving && this.spec.waterAt) {
         const wx = this.spec.waterAt[0] * T + 8;
-        const wy = this.spec.waterAt[1] * T + 8 + Math.sin((time + this.seed) / 260) * 1.2;
+        const wy = this.spec.waterAt[1] * T + 8 + Math.sin((time + this.seed) / 280) * 1.1;
         this.bobber.setVisible(true).setPosition(wx, wy);
         this.ripple.setVisible(true).setPosition(wx, this.spec.waterAt[1] * T + 10);
-        const hx = s.x + (this.facing === 'left' ? -8 : this.facing === 'right' ? 8 : 3);
-        const hy = s.y - 4;
-        this.fishLine.clear().lineStyle(0.55, 0xf0f8ff, 0.85);
+        const hx = rodTipX;
+        const hy = rodTipY;
+        const sag = 5.5 + Math.sin((time + this.seed) / 360) * 1.1;
+        this.fishLine.clear().lineStyle(0.6, 0xf0f8ff, 0.82);
         this.fishLine.beginPath();
         this.fishLine.moveTo(hx, hy);
-        this.fishLine.lineTo((hx + wx) / 2, (hy + wy) / 2 + 5);
-        this.fishLine.lineTo(wx, wy - 2);
+        for (let i = 1; i <= 6; i++) {
+          const k = i / 6;
+          this.fishLine.lineTo(hx + (wx - hx) * k, hy + (wy - 3 - hy) * k + Math.sin(k * Math.PI) * sag);
+        }
         this.fishLine.strokePath();
       } else {
         this.fishLine.clear();
@@ -611,8 +856,8 @@ export class FolkActor {
     const wps = this.spec.waypoints;
     this.wpIdx = (this.wpIdx + 1) % wps.length;
     const [bx, by] = wps[this.wpIdx];
-    const w = this.spec.wander ?? 0.8;
-    for (let k = 0; k < 10; k++) {
+    const w = this.spec.wander ?? 0.4;
+    for (let k = 0; k < 8; k++) {
       const nx = (bx + (Math.random() - 0.5) * 2 * w) * T + 8;
       const ny = (by + (Math.random() - 0.5) * 2 * w) * T + 8;
       if (this.scene.canWalkAt(nx, ny)) {
@@ -622,348 +867,935 @@ export class FolkActor {
         return;
       }
     }
-    this.pauseUntil = time + 1500;
+    this.pauseUntil = time + 1600;
   }
 
   private onArrive(time: number) {
     const s = this.sprite;
     if (this.spec.role === 'angler' && this.spec.waterAt && this.wpIdx === 0) {
-      const wx = this.spec.waterAt[0] * T + 8;
-      const wy = this.spec.waterAt[1] * T + 8;
-      const dx = wx - s.x;
-      const dy = wy - s.y;
-      this.facing = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down';
+      this.faceWater();
       this.fishingCast = true;
       this.swingAt = time;
-      this.pauseUntil = time + 6500 + Math.random() * 5500;
-    } else if (this.spec.role === 'trainee') {
-      this.facing = 'up';
-      this.swingAt = time;
-      this.pauseUntil = time + 2600 + Math.random() * 2000;
-    } else {
+      this.pauseUntil = time + 7500 + Math.random() * 6500;
+      return;
+    }
+    if (!this.isChibi) {
       const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
       s.setFlipX(this.facing === 'left').setFrame(`${ad}_0`);
-      this.pauseUntil = time + 1800 + Math.random() * 3200;
     }
-    const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
-    s.setFlipX(this.facing === 'left').setFrame(`${ad}_0`);
+    this.pauseUntil = time + 2000 + Math.random() * 2800;
   }
 
   private performActivity(time: number, distP: number) {
-    if (distP > 240) return;
+    if (distP > 260) return;
     const s = this.sprite;
-    const role = this.spec.role;
-
-    if (role === 'angler' && this.fishingCast && this.spec.waterAt) {
-      // Giật cần câu cá lên!
+    if (this.spec.role === 'angler' && this.fishingCast && this.spec.waterAt) {
       this.swingAt = time;
       const wx = this.spec.waterAt[0] * T + 8;
       const wy = this.spec.waterAt[1] * T + 8;
-      if (Math.random() < 0.55) {
-        const fishEmoji = pick(['🐟', '🐠', '🐡', '🦐', '🦀']);
+      if (Math.random() < 0.52) {
+        const fishEmoji = pick(['🐟', '🐠', '🎏', '🐡', '🦐']);
         const fish = this.scene.add.text(wx, wy, fishEmoji, { fontSize: '10px', resolution: 4 }).setOrigin(0.5).setDepth(99500);
+        const targetY = this.isChibi ? s.y - 23 : s.y - 10;
         this.scene.tweens.addCounter({
           from: 0,
           to: 1,
-          duration: 580,
+          duration: 600,
           onUpdate: (tw) => {
             const k = tw.getValue() ?? 0;
-            fish.setPosition(wx + (s.x - wx) * k, wy + (s.y - 10 - wy) * k - Math.sin(k * Math.PI) * 20).setAngle(k * 360);
+            fish
+              .setPosition(wx + (s.x - wx) * k, wy + (targetY - wy) * k - Math.sin(k * Math.PI) * 22)
+              .setAngle(k * 360);
           },
           onComplete: () => fish.destroy(),
         });
-        this.say(pick(['🎣 Dính cá rồi!', `✨ Lên được ${fishEmoji} nè!`, '🐟 Cá tươi rói luôn!']), '#b8f8ff');
+        this.say(pick(['🎣 Dính hàng rồi!', `✨ Lên được ${fishEmoji} tươi rói!`, '🐟 Cá hôm nay cắn đều quá!']), '#bae6fd');
       } else {
         this.say(pick(this.spec.lines));
       }
       return;
     }
-
-    if (role === 'trainee' && !this.moving) {
-      this.swingAt = time;
-      const [dx, dy] = DIR_VEC[this.facing];
-      const hx = s.x + dx * 12;
-      const hy = s.y + dy * 10;
-      const sl = this.scene.add.image(hx, hy, 'slash').setRotation(Math.atan2(dy, dx)).setDepth(s.depth + 1).setScale(0.85);
-      this.scene.tweens.add({ targets: sl, alpha: 0, scale: 1.15, duration: 160, onComplete: () => sl.destroy() });
-      this.scene.puffs(hx, hy, 2);
-      if (Math.random() < 0.65) this.say(pick(this.spec.lines), '#ffe29a');
-      return;
-    }
-
-    if (role === 'miner' && !this.moving) {
-      this.swingAt = time;
-      const [dx, dy] = DIR_VEC[this.facing];
-      this.scene.puffs(s.x + dx * 10, s.y + dy * 8, 3);
-      if (Math.random() < 0.7) this.say(pick(this.spec.lines), '#ffe29a');
-      return;
-    }
-
-    if (role === 'farmer' && !this.moving) {
-      this.scene.puffs(s.x, s.y + 4, 2);
-      if (Math.random() < 0.75) this.say(pick(this.spec.lines), '#d8f8b8');
-      return;
-    }
-
-    if (Math.random() < 0.65) {
-      this.say(pick(this.spec.lines));
-    }
-  }
-
-  /** AI của mạo hiểm giả săn quái ngoài chiến trường */
-  private updateHunter(time: number, delta: number, sp: number, distP: number) {
-    const s = this.sprite;
-    const foe = this.scene.findMonsterNear(s.x, s.y, 95);
-    if (foe) {
-      const mx = foe.sprite.x;
-      const my = foe.sprite.y;
-      const dx = mx - s.x;
-      const dy = my - s.y;
-      const d = Math.hypot(dx, dy) || 1;
-      this.facing = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down';
-      const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
-      s.setFlipX(this.facing === 'left');
-
-      if (d > 18) {
-        const step = (sp * 1.15 * delta) / 1000;
-        const nx = s.x + (dx / d) * step;
-        const ny = s.y + (dy / d) * step;
-        if (this.scene.canWalkAt(nx, ny)) {
-          s.x = nx;
-          s.y = ny;
-          s.anims.play(`${this.spec.tex}_walk_${ad}`, true);
-        }
-      } else {
-        s.anims.stop();
-        s.setFrame(`${ad}_0`);
-        if (time - this.swingAt > 680) {
-          this.swingAt = time;
-          const hx = s.x + (dx / d) * 13;
-          const hy = s.y + (dy / d) * 11;
-          const sl = this.scene.add.image(hx, hy, 'slash').setRotation(Math.atan2(dy, dx)).setDepth(s.depth + 1).setTint(0x9fe8ff).setScale(0.9);
-          this.scene.tweens.add({ targets: sl, alpha: 0, scale: 1.2, duration: 160, onComplete: () => sl.destroy() });
-          // Chém phụ sát thương tạo hiệu ứng chiến đấu sôi động nhưng chừa lại máu cuối cho người chơi kết liễu
-          if (foe.hp > foe.def.hp * 0.25) {
-            const chip = Math.max(1, Math.round(foe.def.hp * 0.04));
-            foe.hurt(chip, false, dx / d, dy / d, time);
-          } else {
-            foe.sprite.setTintFill(0xffffff);
-            this.scene.time.delayedCall(60, () => foe.restoreTint());
-            this.scene.puffs(mx, my, 2);
-          }
-          if (distP < 180 && Math.random() < 0.22) {
-            this.say(pick(this.spec.lines), '#ffd89a');
-          }
-        }
-      }
-      return;
-    }
-
-    // Không có quái gần đó thì tuần tra theo mốc
-    if (this.moving) {
-      const dx = this.tx - s.x;
-      const dy = this.ty - s.y;
-      const d = Math.hypot(dx, dy);
-      const step = (sp * delta) / 1000;
-      const nx = s.x + (dx / (d || 1)) * Math.min(d, step);
-      const ny = s.y + (dy / (d || 1)) * Math.min(d, step);
-      if (d <= step || !this.scene.canWalkAt(nx, ny)) {
-        this.moving = false;
-        s.anims.stop();
-        const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
-        s.setFrame(`${ad}_0`);
-        this.pauseUntil = time + 1200 + Math.random() * 1800;
-      } else {
-        s.x = nx;
-        s.y = ny;
-        this.facing = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down';
-        const ad = this.facing === 'left' || this.facing === 'right' ? 'side' : this.facing;
-        s.setFlipX(this.facing === 'left');
-        s.anims.play(`${this.spec.tex}_walk_${ad}`, true);
-      }
-    } else if (time > this.pauseUntil) {
-      this.pickNextTarget(time);
-    }
+    if (Math.random() < 0.6) this.say(pick(this.spec.lines));
   }
 }
 
-// ============================================================ 3. Danh sách nhân vật hoạt động cho từng bản đồ
+// ============================================================ 3. Cộng đồng cần thủ & du khách trên Hồ Thanh Bình
+// Tự động định vị theo cầu gỗ, bờ nước & waypoints thực tế của MapData (không hardcode tọa độ cũ!)
 
 export function buildMapFolk(scene: WorldScene, m: MapData): FolkActor[] {
-  const id = m.info.id;
-  const specs: FolkSpec[] = [];
-
-  if (id === 'town') {
-    specs.push(
-      {
-        name: 'Tiểu Thư Hoa Cúc',
-        tex: 'folk_lady',
-        role: 'shopper',
-        wings: 'wings_butterfly',
-        pet: 'pet_bunny',
-        waypoints: [[45, 16], [51, 16], [57, 16], [51, 25], [45, 25]],
-        lines: ['👗 Thị trấn hôm nay thật thanh bình!', '🛍️ Mua sắm dạo phố thích ghê~'],
-      },
-      {
-        name: 'Kiếm Sĩ Long',
-        tex: 'folk_knight',
-        role: 'stroll',
-        weapon: 'crystal_sword',
-        wings: 'wings_angel',
-        waypoints: [[29, 7], [37, 7], [35, 12], [32, 8], [22, 8]],
-        lines: ['🏆 Tuần này nhiều cần thủ câu được cá to lắm!', '⚔️ Dạo một vòng thị trấn hít thở không khí nào!'],
-      },
-    );
-  } else if (id === 'farm') {
-    specs.push({
-      name: 'Bác Hai Lúa',
-      tex: 'folk_farmer',
-      role: 'farmer',
-      waypoints: [[12, 18], [8, 24], [15, 23], [20, 23], [13, 21]],
-      lines: ['🌾 Đất đai màu mỡ, mùa màng tốt tươi!', '🌱 Chăm chỉ làm đồng chẳng lo thiếu vàng!'],
-    });
-  } else if (id === 'adventure') {
-    specs.push(
-      {
-        name: 'Tân Binh Kiên',
-        tex: 'folk_rookie',
-        role: 'trainee',
-        weapon: 'wood_sword',
-        waypoints: [[6, 9.2], [9, 9.2], [5, 15.5]],
-        wander: 0.2,
-        lines: ['⚔️ Hây! Chát! Luyện tập chăm chỉ mỗi ngày!', '🪵 Kiếm gỗ cũng có thể rèn nên tuyệt kỹ!'],
-      },
-      {
-        name: 'Lãng Khách Phong',
-        tex: 'folk_angler',
-        role: 'angler',
-        rod: 'rod_carbon',
-        waterAt: [40, 28],
-        waypoints: [[38.5, 28], [38.5, 24], [35, 23]],
-        wander: 0.2,
-        lines: ['🎣 Hồ Gương trong vắt thật tĩnh lặng!', '🐟 Câu cá thư giãn sau những chuyến đi săn quái.'],
-      },
-    );
-  } else if (id === 'lake') {
-    specs.push({
-      name: 'Cần Thủ Lão Luyện',
-      tex: 'folk_angler',
-      role: 'angler',
-      rod: 'rod_gold',
-      waterAt: [21, 24],
-      waypoints: [[21, 22], [26, 22], [26, 12], [21, 8]],
-      wander: 0.15,
-      lines: ['🎣 Dòng Sông Thơ và Đầm Sen hôm nay cá cắn câu rộn ràng lắm!', '🏆 Ai câu được Linh Hồn Sen Vàng Thần Thoại sẽ nhận danh hiệu Thần Thoại!'],
-    });
-  } else if (id === 'deepsea') {
-    specs.push({
-      name: 'Thuyền Trưởng Bạc',
-      tex: 'folk_paladin',
-      role: 'angler',
-      rod: 'rod_carbon',
-      waterAt: [21, 20],
-      waypoints: [[21, 15], [26, 15], [16, 15]],
-      wander: 0.15,
-      lines: ['🌊 Vịnh Biển San Hô toàn cá ngừ đại dương và cá kiếm!', '⚓ Nghe đồn dưới vực thẳm có Thủy Quái Leviathan Thần Thoại!'],
-    });
-  } else if (id === 'glacier') {
-    specs.push({
-      name: 'Cần Thủ Băng Tuyết',
-      tex: 'folk_dragonslayer',
-      role: 'angler',
-      rod: 'rod_ice',
-      waterAt: [21, 20],
-      waypoints: [[21, 15], [26, 15], [16, 15]],
-      wander: 0.15,
-      lines: ['❄️ Băng tuyết lạnh buốt nhưng câu cá tuyết cực kỳ đã tay!', '🐲 Băng Long Thần Ngư Thần Thoại chỉ xuất hiện ở vực băng này!'],
-    });
-  } else if (id === 'windhill') {
-    specs.push({
-      name: 'Bé Mây',
-      tex: 'folk_girl',
-      role: 'kiter',
-      kite: 'kite_rainbow',
-      pet: 'pet_dog',
-      speed: 44,
-      waypoints: [[12, 16], [7, 14], [10, 11], [15, 14], [11, 18]],
-      lines: ['🌈 Diều Cầu Vồng rực rỡ cả bầu trời!', '💨 Gió trên Đồi Gió thổi căng dây diều đã quá!'],
-    });
-  } else {
-    // 20 Vùng quái (zone1 .. zone20):
-    // Trại an toàn ZONE_CAMP: x 1..6, y 10..15 (lửa trại ở 4, 13); Chiến trường: x 8..30, y 3..22
-    const zi = m.info.zone;
-    const tier = zi <= 4 ? 0 : zi <= 9 ? 1 : zi <= 14 ? 2 : 3;
-    const weapons = [
-      ['iron_sword', 'spear', 'dagger'],
-      ['spear', 'battle_axe', 'crystal_sword'],
-      ['crystal_sword', 'frost_blade', 'void_sword'],
-      ['void_sword', 'dragon_blade', 'holy_sword'],
-    ][tier];
-    const looks = [
-      ['folk_rookie', 'folk_huntress', 'folk_knight'],
-      ['folk_knight', 'folk_huntress', 'folk_mage'],
-      ['folk_mage', 'folk_paladin', 'folk_knight'],
-      ['folk_dragonslayer', 'folk_paladin', 'folk_mage'],
-    ][tier];
-    const wingsList = [undefined, 'wings_angel', 'wings_thunder', 'wings_phoenix'] as const;
-    const hunterNames = [
-      ['Thợ Săn Phong', 'Kiếm Sĩ Nam', 'Cung Thủ Hà'],
-      ['Hiệp Sĩ Bạc', 'Pháp Sư Băng', 'Chiến Binh Lửa'],
-      ['Thánh Kỵ Sĩ', 'Kiếm Khách Ảnh', 'Đại Pháp Sư'],
-      ['Long Kỵ Sĩ', 'Chiến Thần Vũ', 'Kiếm Thánh'],
-    ][tier];
-
-    // 3 mạo hiểm giả tuần tra & săn quái khắp vùng
-    specs.push(
-      {
-        name: `Trinh Sát Vùng ${zi}`,
-        tex: looks[0],
-        role: 'hunter',
-        weapon: weapons[0],
-        speed: 46,
-        waypoints: [[5, 11], [9, 8], [13, 13], [8, 17], [5, 15]],
-        wander: 1.2,
-        lines: [
-          `⚔️ Đang mở đường ở Vùng ${zi}, cùng tiến lên nào!`,
-          '👑 Cẩn thận Boss canh giữ ở góc sâu của vùng này nhé!',
-          '🔮 Nhớ đi ngang Đá Dịch Chuyển ở cửa vào để mở khóa đường đi nhanh!',
-          '🍷 Nhớ canh máu rồi bấm Q ăn đồ hồi phục kịp thời!',
-        ],
-      },
-      {
-        name: hunterNames[(zi - 1) % 3],
-        tex: looks[1],
-        role: 'hunter',
-        weapon: weapons[1],
-        wings: wingsList[tier],
-        speed: 48,
-        waypoints: [[10, 8], [18, 7], [25, 11], [16, 13], [10, 13]],
-        wander: 1.5,
-        lines: [
-          '⚔️ Xem đường kiếm của ta đây!',
-          '💥 Cùng dọn sạch lũ quái vùng này nào!',
-          '🔥 Đòn cuối nhường bạn kết liễu nhận thưởng đó!',
-          '✨ Đi săn có đồng đội vui hơn hẳn!',
-        ],
-      },
-      {
-        name: hunterNames[(zi + 1) % 3],
-        tex: looks[2],
-        role: 'hunter',
-        weapon: weapons[2],
-        wings: tier >= 2 ? 'wings_dragon' : undefined,
-        speed: 48,
-        waypoints: [[12, 18], [22, 19], [28, 14], [20, 13], [14, 15]],
-        wander: 1.5,
-        lines: [
-          '⚡ Tiếp chiêu! Chém!',
-          '🛡️ Quái vùng này đông đấy, giữ vững đội hình!',
-          '🪙 Săn quái ban đêm rơi nhiều vàng hơn hẳn!',
-          '⚔️ Không con quái nào cản được bước chân mạo hiểm giả!',
-        ],
-      },
-    );
+  const { w: MAP_W, h: MAP_H } = m.info;
+  const usedSpots: [number, number][] = m.npcs.map((n) => [Math.round(n.x), Math.round(n.y)]);
+  for (const st of m.structures) {
+    usedSpots.push([Math.round(st.door[0]), Math.round(st.door[1])]);
   }
 
-  return specs.map((sp) => new FolkActor(scene, sp));
+  const inBounds = (tx: number, ty: number) => tx >= 2 && ty >= 2 && tx < MAP_W - 2 && ty < MAP_H - 2;
+  const isWalkTile = (tx: number, ty: number) =>
+    inBounds(tx, ty) && !m.solid[ty]?.[tx] && !isWaterTile(m.ground[ty][tx]);
+  const isDockTile = (tx: number, ty: number) => {
+    if (!inBounds(tx, ty)) return false;
+    const t = m.ground[ty][tx];
+    return t === TILE.DOCK || t === TILE.DOCK_EDGE;
+  };
+  const isWaterAt = (tx: number, ty: number) => inBounds(tx, ty) && isWaterTile(m.ground[ty][tx]);
+
+  const tooClose = (tx: number, ty: number, minDist = 2.6) =>
+    usedSpots.some(([ux, uy]) => Math.hypot(ux - tx, uy - ty) < minDist);
+
+  /** Tìm ô nước mở gần nhất (cách 2–3 ô) từ 1 vị trí đứng để thả phao câu tự nhiên */
+  const findCastWater = (tx: number, ty: number): [number, number] | null => {
+    const dirs: [number, number][] = [
+      [0, 1],
+      [1, 0],
+      [-1, 0],
+      [0, -1],
+      [1, 1],
+      [-1, 1],
+      [1, -1],
+      [-1, -1],
+    ];
+    let best: [number, number] | null = null;
+    let bestScore = -Infinity;
+    for (const [dx, dy] of dirs) {
+      const adjWater = isWaterAt(tx + dx, ty + dy);
+      if (!adjWater) continue;
+      for (const dist of [2, 3]) {
+        const wx = tx + dx * dist;
+        const wy = ty + dy * dist;
+        if (!isWaterAt(wx, wy)) continue;
+        // Ưu tiên nước hướng Nam/Đông/Tây (đẹp góc nhìn camera) & ô nước không bị đá ngầm
+        const openBonus = !m.boatSolid[wy]?.[wx] ? 4 : 0;
+        const dirBonus = dy > 0 ? 3.5 : dy === 0 ? 2.5 : 0.8;
+        const cardinalBonus = dx === 0 || dy === 0 ? 2 : 0;
+        const score = openBonus + dirBonus + cardinalBonus + (dist === 2 ? 1.2 : 0.6);
+        if (score > bestScore) {
+          bestScore = score;
+          best = [wx, wy];
+        }
+      }
+    }
+    return best;
+  };
+
+  /** Kiểm tra 2 ô cách nhau ngắn có nối liền bằng đường đi bộ không */
+  const walkableLink = (ax: number, ay: number, bx: number, by: number): boolean => {
+    const steps = Math.max(Math.abs(bx - ax), Math.abs(by - ay), 1);
+    for (let i = 1; i <= steps; i++) {
+      const tx = Math.round(ax + ((bx - ax) * i) / steps);
+      const ty = Math.round(ay + ((by - ay) * i) / steps);
+      if (!isWalkTile(tx, ty)) return false;
+    }
+    return true;
+  };
+
+  const wpForZone = (zoneId: number, excludeVillage = true): [number, number] => {
+    if (excludeVillage) {
+      const exactZoneWp = m.waypoints.find((w) => w.zoneId === zoneId && w.id === `wp_zone${zoneId}`);
+      if (exactZoneWp) return [Math.round(exactZoneWp.x), Math.round(exactZoneWp.y)];
+    }
+    const match = m.waypoints.find((w) => w.zoneId === zoneId && (!excludeVillage || w.id !== 'wp_village'));
+    if (match) return [Math.round(match.x), Math.round(match.y)];
+    const anyMatch = m.waypoints.find((w) => w.zoneId === zoneId);
+    if (anyMatch) return [Math.round(anyMatch.x), Math.round(anyMatch.y)];
+    return [Math.round(m.info.spawn[0]), Math.round(m.info.spawn[1])];
+  };
+
+  /** Tìm vị trí câu cá đẹp nhất (ưu tiên cầu gỗ ven mặt nước) quanh waypoint vùng câu */
+  const findAnglerPlacement = (
+    zoneId: number,
+    opts?: { preferWest?: boolean; preferEast?: boolean; maxRadius?: number; minDist?: number },
+  ): { waypoints: [number, number][]; waterAt: [number, number] } => {
+    const [cx, cy] = wpForZone(zoneId, true);
+    const maxR = opts?.maxRadius ?? 11;
+    const tryFind = (minDist: number) => {
+      let bestSpot: [number, number] | null = null;
+      let bestWater: [number, number] | null = null;
+      let bestScore = -Infinity;
+
+      for (let r = 0; r <= maxR; r++) {
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            if (r > 0 && Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+            const tx = cx + dx;
+            const ty = cy + dy;
+            if (!isWalkTile(tx, ty) || tooClose(tx, ty, minDist)) continue;
+            const water = findCastWater(tx, ty);
+            if (!water) continue;
+
+            const dockBonus = isDockTile(tx, ty) ? 14 : 0;
+            const distPenalty = Math.hypot(dx, dy) * 0.85;
+            const sideBonus = opts?.preferWest
+              ? dx < 0
+                ? 6
+                : -2
+              : opts?.preferEast
+                ? dx > 0
+                  ? 6
+                  : -2
+                : 0;
+            const score = dockBonus + sideBonus - distPenalty;
+            if (score > bestScore) {
+              bestScore = score;
+              bestSpot = [tx, ty];
+              bestWater = water;
+            }
+          }
+        }
+        if (bestSpot && bestScore >= 10 && r >= 4) break;
+      }
+      return { bestSpot, bestWater };
+    };
+
+    const reqDist = opts?.minDist ?? 2.6;
+    let { bestSpot, bestWater } = tryFind(reqDist);
+    if ((!bestSpot || !bestWater) && reqDist > 2.6) {
+      ({ bestSpot, bestWater } = tryFind(2.6));
+    }
+
+    if (!bestSpot || !bestWater) {
+      // Dự phòng an toàn tuyệt đối: đứng ngay tại waypoint & tìm nước lân cận
+      const fallback: [number, number] = isWalkTile(cx, cy) ? [cx, cy] : [Math.round(m.info.spawn[0]), Math.round(m.info.spawn[1])];
+      usedSpots.push(fallback);
+      return { waypoints: [fallback, fallback], waterAt: [fallback[0], Math.min(MAP_H - 3, fallback[1] + 2)] };
+    }
+
+    usedSpots.push(bestSpot);
+
+    // Tìm mốc đi dạo ngắn (1–2 ô trên cùng cầu gỗ / bờ hồ) để cần thủ thỉnh thoảng giãn gân cốt
+    let buddy: [number, number] = bestSpot;
+    const stepOffsets: [number, number][] = [
+      [0, -2],
+      [0, -1],
+      [2, 0],
+      [-2, 0],
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [1, -1],
+      [-1, -1],
+    ];
+    for (const [ox, oy] of stepOffsets) {
+      const bx = bestSpot[0] + ox;
+      const by = bestSpot[1] + oy;
+      if (isWalkTile(bx, by) && walkableLink(bestSpot[0], bestSpot[1], bx, by)) {
+        if (isDockTile(bx, by) || !isDockTile(bestSpot[0], bestSpot[1])) {
+          buddy = [bx, by];
+          break;
+        }
+        if (buddy === bestSpot) buddy = [bx, by];
+      }
+    }
+
+    return { waypoints: [bestSpot, buddy], waterAt: bestWater };
+  };
+
+  /** Tạo tuyến đi dạo liền mạch quanh một vùng câu cá (đảm bảo mọi điểm đều đi bộ được) */
+  const findStrollPlacement = (zoneId: number, minDist = 2.2): [number, number][] => {
+    const [cx, cy] = wpForZone(zoneId, true);
+    const findAnchor = (dist: number): [number, number] | null => {
+      for (let r = 0; r <= 8; r++) {
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            const tx = cx + dx;
+            const ty = cy + dy;
+            if (isWalkTile(tx, ty) && !tooClose(tx, ty, dist)) {
+              return [tx, ty];
+            }
+          }
+        }
+      }
+      return null;
+    };
+    let anchor = findAnchor(minDist) ?? (minDist > 2.2 ? findAnchor(2.2) : null);
+    if (!anchor) anchor = [Math.round(m.info.spawn[0]), Math.round(m.info.spawn[1])];
+    usedSpots.push(anchor);
+
+    const route: [number, number][] = [anchor];
+    const probes: [number, number][] = [
+      [-2, 0],
+      [2, 0],
+      [0, -3],
+      [0, 2],
+      [-2, -2],
+      [2, -2],
+    ];
+    for (const [dx, dy] of probes) {
+      const last = route[route.length - 1];
+      const nx = anchor[0] + dx;
+      const ny = anchor[1] + dy;
+      if (isWalkTile(nx, ny) && walkableLink(last[0], last[1], nx, ny) && route.every(([rx, ry]) => Math.hypot(rx - nx, ry - ny) >= 1.8)) {
+        route.push([nx, ny]);
+        if (route.length >= 4) break;
+      }
+    }
+    if (route.length === 1) route.push(anchor);
+    return route;
+  };
+
+  if ((m.info.id as string) === 'sunset_mirage') {
+    const z19West = findAnglerPlacement(19, { preferWest: true, maxRadius: 11 });
+    const z19East = findAnglerPlacement(19, { preferEast: true, maxRadius: 11, minDist: 4.0 });
+    const z19Stroll = findStrollPlacement(19, 3.2);
+    const z20West = findAnglerPlacement(20, { preferWest: true, maxRadius: 11 });
+    const z20East = findAnglerPlacement(20, { preferEast: true, maxRadius: 11, minDist: 4.0 });
+
+    const sunsetSpecs: FolkSpec[] = [
+      {
+        name: 'Chú Phong Biển Gương',
+        tex: 'folk_farmer',
+        chibi: 'm_aloha',
+        role: 'angler',
+        waypoints: z19West.waypoints,
+        wander: 0.22,
+        rod: 'rod_coral',
+        bobber: 'bobber_lantern',
+        waterAt: z19West.waterAt,
+        lines: [
+          '🌅 Mặt biển lúc hoàng hôn phản chiếu mây chiều như một tấm gương khổng lồ bằng vàng hồng vậy!',
+          '🪞 Cá ở Biển Gương Hoàng Hôn hay mang ánh kim Nhật Thực lấp lánh đẹp mê hồn cháu ơi!',
+          '🔥 Giữ chuỗi câu liên tục + giật chuẩn hoàn hảo là vàng rủng rỉnh đầy túi ngay!',
+        ],
+      },
+      {
+        name: 'Nàng Thơ Gương Trời',
+        tex: 'folk_lady',
+        chibi: 'f_lotus',
+        role: 'angler',
+        waypoints: z19East.waypoints,
+        wander: 0.22,
+        rod: 'rod_willow',
+        bobber: 'bobber_lotus',
+        pet: 'pet_cat',
+        waterAt: z19East.waterAt,
+        lines: [
+          '🌸 Đứng trên cầu gỗ giữa trụ nắng hoàng hôn thả Phao Hoa Sen đẹp như bước ra từ phim Ghibli~',
+          '🐱 Bé mèo nhà chị cứ nhìn bóng mây dưới nước rồi vồ hụt hoài đáng yêu xỉu!',
+          '📸 Câu được cá hiếm nhớ lưu ngay tấm ảnh Polaroid kỷ niệm Đảo Ảo Ảnh nha!',
+        ],
+      },
+      {
+        name: 'Cô Chi Săn Hoàng Hôn',
+        tex: 'folk_lady',
+        chibi: 'f_kimono',
+        role: 'stroll',
+        waypoints: z19Stroll,
+        wander: 0.28,
+        pet: 'pet_bunny',
+        lines: [
+          '🌅 Em canh đúng khung giờ vàng để sang Đảo Ảo Ảnh ngắm nắng lặn trên biển gương nè~',
+          '🐰 Bé thỏ mê chạy dọc cồn cát vàng hồng nhặt vỏ sò phát sáng lắm luôn!',
+          '✨ Nghe nói đi hết cầu gỗ chéo kia sẽ tới Cổng Mặt Trời Chìm cổ kính linh thiêng lắm đó!',
+        ],
+      },
+      {
+        name: 'Người Gác Cổng Mặt Trời',
+        tex: 'folk_angler',
+        chibi: 'm_captain',
+        role: 'angler',
+        waypoints: z20West.waypoints,
+        wander: 0.22,
+        rod: 'rod_crystal',
+        bobber: 'bobber_starfish',
+        waterAt: z20West.waterAt,
+        lines: [
+          '⛩️ Cổng Mặt Trời Chìm kia đã soi bóng giữa biển gương suốt nghìn năm, chỉ hiện rõ vào giờ ảo ảnh...',
+          '☀️ Dưới vòng khảm nhật thực ngập nước kia ẩn náu những sinh vật hoàng kim hiếm gặp nhất!',
+          '🎣 Chuẩn bị cần mạnh và thả đúng điểm sủi bọt để đánh thức Thần Ngư Hoàng Hôn nào!',
+        ],
+      },
+      {
+        name: 'Thiếu Nữ Nhật Thực',
+        tex: 'folk_girl',
+        chibi: 'f_sailor',
+        role: 'angler',
+        waypoints: z20East.waypoints,
+        wander: 0.24,
+        rod: 'rod_moon_shadow',
+        bobber: 'bobber_koi',
+        waterAt: z20East.waterAt,
+        lines: [
+          '✨ Khi tia nắng chiếu xiên qua đỉnh Cổng Mặt Trời, mặt nước bỗng rực lên sắc đào pha vàng đồng!',
+          '🐟 Em vừa kéo lên một chú cá đột biến Nhật Thực phát sáng rực rỡ luôn nè~',
+          '🌅 Tiếc là cổng thời gian chỉ mở theo khung giờ — phải tranh thủ từng phút quý giá thôi!',
+        ],
+      },
+    ];
+
+    return sunsetSpecs.map((spec) => new FolkActor(scene, spec));
+  }
+
+  if ((m.info.id as string) === 'starfall_abyss') {
+    const z21West = findAnglerPlacement(21, { preferWest: true, maxRadius: 12 });
+    const z21East = findAnglerPlacement(21, { preferEast: true, maxRadius: 12, minDist: 4.5 });
+    const z21Stroll = findStrollPlacement(21, 3.2);
+    const z22West = findAnglerPlacement(22, { preferWest: true, maxRadius: 11 });
+    const z22East = findAnglerPlacement(22, { preferEast: true, maxRadius: 11, minDist: 4.0 });
+
+    const starfallSpecs: FolkSpec[] = [
+      {
+        name: 'Nhà Thiên Văn Bến Sao',
+        tex: 'folk_angler',
+        chibi: 'm_angler',
+        role: 'angler',
+        waypoints: z21West.waypoints,
+        wander: 0.22,
+        rod: 'rod_crystal',
+        bobber: 'bobber_crystal',
+        waterAt: z21West.waterAt,
+        lines: [
+          '🌠 Đêm nay mưa sao băng rợp trời — nhìn dải tinh vân lam tím phản chiếu dưới làn nước kìa!',
+          '🌌 Đảo Thiên Hà Trôi là điểm hội tụ của đàn cá ngân hà chỉ xuất hiện khi cổng sao mở!',
+          '🔭 Ta đã ghi chép hàng chục năm, những con cá đột biến Tinh Vân ở đây quý hơn cả vàng ròng!',
+        ],
+      },
+      {
+        name: 'Tiên Nữ Ngân Hà',
+        tex: 'folk_mage',
+        chibi: 'f_cozy',
+        role: 'angler',
+        waypoints: z21East.waypoints,
+        wander: 0.24,
+        rod: 'rod_moon_shadow',
+        bobber: 'bobber_lotus',
+        pet: 'pet_penguin',
+        waterAt: z21East.waterAt,
+        lines: [
+          '✨ Mỗi khi một ngôi sao băng xẹt qua mặt đầm, phao câu lại khẽ rung lên như có phép màu~',
+          '🐧 Bé cánh cụt của em cứ ngước mắt đếm từng vệt sao rơi trên mặt nước tím biếc!',
+          '💎 Đi sang đôi Đảo Sao Rơi Tây–Đông cũng có góc câu ngắm Hố Đen Pha Lê siêu đẹp luôn!',
+        ],
+      },
+      {
+        name: 'Anh Minh Đếm Sao',
+        tex: 'folk_gent',
+        chibi: 'm_casual',
+        role: 'stroll',
+        waypoints: z21Stroll,
+        wander: 0.28,
+        pet: 'pet_cat',
+        lines: [
+          '🌌 Đứng trên Đĩa La Bàn Đá Mặt Trăng nghe sóng vỗ rì rào dưới bầu trời sao thật bình yên...',
+          '🐱 Bé mèo cứ đuổi theo mấy đốm bụi sao bay quanh cầu ánh sáng mãi không chán~',
+          '🎟️ Hết khung giờ mở vẫn có thể dùng Vé Xuyên Không 15 phút để quay lại bất cứ lúc nào nhé!',
+        ],
+      },
+      {
+        name: 'Thợ Săn Sao Băng',
+        tex: 'folk_angler',
+        chibi: 'm_captain',
+        role: 'angler',
+        waypoints: z22West.waypoints,
+        wander: 0.22,
+        rod: 'rod_crystal',
+        bobber: 'bobber_crystal',
+        waterAt: z22West.waterAt,
+        lines: [
+          '☄️ Trước mặt ta là Hố Đen Pha Lê Sao Băng — nơi mảnh thiên thạch cổ tạo nên vực nước sâu thẳm!',
+          '⚡ Phản xạ giật hoàn hảo trong tích tắc đầu tiên giúp tăng vọt cơ hội trúng đột biến Tinh Vân ×2.8!',
+          '👑 Chỉ những đại sư cần thủ bản lĩnh nhất mới đủ sức kéo Thần Ngư Vũ Trụ lên từ vực này!',
+        ],
+      },
+      {
+        name: 'Ái Nữ Tinh Vân',
+        tex: 'folk_lady',
+        chibi: 'f_lotus',
+        role: 'angler',
+        waypoints: z22East.waypoints,
+        wander: 0.24,
+        rod: 'rod_moon_shadow',
+        bobber: 'bobber_lantern',
+        pet: 'pet_bunny',
+        waterAt: z22East.waterAt,
+        lines: [
+          '🔮 Ánh sáng lam–hồng từ lõi tháp thiên thạch soi rõ cả những sinh vật vũ trụ ẩn sâu dưới vực...',
+          '🐰 Bé thỏ lấp lánh dưới mưa sao băng — nơi này đúng là giấc mơ của mọi nhà sưu tầm cá!',
+          '📸 Đừng quên lưu lại khoảnh khắc câu trúng cá sao băng vào Phòng Vinh Danh nhé!',
+        ],
+      },
+    ];
+
+    return starfallSpecs.map((spec) => new FolkActor(scene, spec));
+  }
+
+  if ((m.info.id as string) === 'aurora_fjord') {
+    const z15West = findAnglerPlacement(15, { preferWest: true, maxRadius: 14 });
+    const z15East = findAnglerPlacement(15, { preferEast: true, maxRadius: 14, minDist: 4.5 });
+    const z16Viking = findAnglerPlacement(16, { maxRadius: 11 });
+    const z17Onsen = findAnglerPlacement(17, { maxRadius: 11 });
+    const z17Stroll = findStrollPlacement(17, 3.6);
+    const z18Abyss = findAnglerPlacement(18, { maxRadius: 11 });
+
+    const auroraSpecs: FolkSpec[] = [
+      // Vùng 15 Tây — Bến Cảng Cực Quang Bắc Cực
+      {
+        name: 'Bác Hùng Bắc Cực',
+        tex: 'folk_angler',
+        chibi: 'm_angler',
+        role: 'angler',
+        waypoints: z15West.waypoints,
+        wander: 0.22,
+        rod: 'rod_crystal',
+        bobber: 'bobber_crystal',
+        waterAt: z15West.waterAt,
+        lines: [
+          '🌌 Vịnh Cực Quang Bắc Cực đêm xuống xanh ngọc tím biếc đẹp muốn xỉu luôn cháu ơi!',
+          '❄️ Cần Pha Lê đi kèm Phao Tinh Thể Băng câu cá tuyết cực bắc cực kỳ đầm tay!',
+          '🔥 Lạnh quá thì chạy vô Nhà Gỗ Cực Quang của Ông Năm hơ tay rồi ra kéo tiếp!',
+        ],
+      },
+      // Vùng 15 Đông — Bến Băng Tuyết & Chim Cánh Cụt
+      {
+        name: 'Bé Băng Cực Quang',
+        tex: 'folk_mage',
+        chibi: 'f_cozy',
+        role: 'angler',
+        waypoints: z15East.waypoints,
+        wander: 0.24,
+        rod: 'rod_silver',
+        bobber: 'bobber_duck',
+        pet: 'pet_penguin',
+        waterAt: z15East.waterAt,
+        lines: [
+          '🐧 Bé cánh cụt của em cứ nhảy cẫng lên mỗi khi Phao Vịt Vàng rung rinh đó~',
+          '❄️ Tuyết rơi lất phất trên bến băng mát lạnh mà chẳng lạnh chút nào vì có áo len ấm!',
+          '✨ Em vừa thấy bóng cá phát sáng màu ngọc lục bảo lướt qua ngay dưới chân cầu nè!',
+        ],
+      },
+      // Vùng 16 — Bến Chiến Thuyền Viking Cổ Đại
+      {
+        name: 'Chiến Binh Viking Nhí',
+        tex: 'folk_angler',
+        chibi: 'm_captain',
+        role: 'angler',
+        waypoints: z16Viking.waypoints,
+        wander: 0.24,
+        rod: 'rod_coral',
+        bobber: 'bobber_lantern',
+        waterAt: z16Viking.waterAt,
+        lines: [
+          '⚓ Con Chiến Thuyền Viking cổ kia mũi rồng phát sáng xanh lam ngầu bá cháy luôn!',
+          '🛡️ Chỉ những ngư thủ dũng cảm nhất mới dám săn thủy quái quanh vịnh Viking này!',
+          '🏮 Gắn Phao Đèn Lồng thả giữa làn sương băng vừa ấm mắt vừa dụ cá khủng cắn mồi!',
+        ],
+      },
+      // Vùng 17 — Bến Suối Nước Nóng Onsen Nghi Ngút Khói
+      {
+        name: 'Cô Tuyết Onsen',
+        tex: 'folk_lady',
+        chibi: 'f_kimono',
+        role: 'angler',
+        waypoints: z17Onsen.waypoints,
+        wander: 0.22,
+        rod: 'rod_willow',
+        bobber: 'bobber_lotus',
+        waterAt: z17Onsen.waterAt,
+        lines: [
+          '♨️ Hơi ấm từ Suối Nước Nóng Onsen hòa cùng tuyết trắng tạo cảm giác tiên cảnh lắm~',
+          '🪷 Cá quanh mạch nước ấm rất thích đớp mồi gần Phao Hoa Sen hồng dịu nhẹ này!',
+          '🍵 Vừa buông cần câu bên lầu Onsen vừa ngắm cực quang trôi — còn gì chill bằng!',
+        ],
+      },
+      // Vùng 17 — Du khách tản bộ ngắm Cực Quang quanh Suối Onsen
+      {
+        name: 'Anh Khoa Ngắm Cực Quang',
+        tex: 'folk_gent',
+        chibi: 'm_casual',
+        role: 'stroll',
+        waypoints: z17Stroll,
+        wander: 0.28,
+        pet: 'pet_cat',
+        lines: [
+          '🌌 Dải ánh sáng xanh ngọc, lam băng và tím oải hương trên vịnh này xứng đáng 10 điểm!',
+          '🐱 Bé mèo nhà anh mê đứng gần Suối Onsen ấm áp ngắm tuyết rơi lắm luôn~',
+          '❄️ Nhớ ghé Tiệm Thời Trang Băng Giá sắm đồ mùa đông cho hợp cảnh Bắc Cực nha!',
+        ],
+      },
+      // Vùng 18 — Bến Vực Sâu Sông Băng Vĩnh Cửu
+      {
+        name: 'Nữ Thám Hiểm Sông Băng',
+        tex: 'folk_girl',
+        chibi: 'f_sailor',
+        role: 'angler',
+        waypoints: z18Abyss.waypoints,
+        wander: 0.24,
+        rod: 'rod_moon_shadow',
+        bobber: 'bobber_crystal',
+        waterAt: z18Abyss.waterAt,
+        lines: [
+          '🧊 Dưới lòng Vực Sông Băng Vĩnh Cửu ẩn náu những sinh vật Bắc Cực cổ đại kỳ vĩ nhất!',
+          '💎 Ánh đèn lồng pha lê cực quang soi rọi xuống hẻm băng làm cá sâu phát sáng lung linh!',
+          '🐋 Chuẩn bị cần mạnh + máy câu xịn rồi thử sức kéo cá thần thoại sông băng nào!',
+        ],
+      },
+    ];
+
+    return auroraSpecs.map((spec) => new FolkActor(scene, spec));
+  }
+
+  if ((m.info.id as string) === 'lantern_town') {
+    const z11West = findAnglerPlacement(11, { preferWest: true, maxRadius: 8 });
+    const z11East = findAnglerPlacement(11, { preferEast: true, maxRadius: 8, minDist: 3.0 });
+    const z12Bamboo = findAnglerPlacement(12, { maxRadius: 11 });
+    const z13Pagoda = findAnglerPlacement(13, { maxRadius: 11 });
+    const z13Stroll = findStrollPlacement(13, 3.6);
+    const z14Grotto = findAnglerPlacement(14, { maxRadius: 11 });
+
+    const lanternSpecs: FolkSpec[] = [
+      // Vùng 11 Tây — Bến Kênh Hoa Đăng Phố Cổ
+      {
+        name: 'Bác Năm Hoa Đăng',
+        tex: 'folk_angler',
+        chibi: 'm_angler',
+        role: 'angler',
+        waypoints: z11West.waypoints,
+        wander: 0.22,
+        rod: 'rod_willow',
+        bobber: 'bobber_lantern',
+        waterAt: z11West.waterAt,
+        lines: [
+          '🏮 Đêm xuống trăm chiếc hoa đăng trôi trên sông Hoài đẹp rụng rời luôn cháu ơi!',
+          '🎣 Gắn Phao Đèn Lồng thả câu ngay bến phố cổ cá chép vàng mê lắm đó!',
+          '✨ Nghe đồn giữa dòng đèn lồng có đàn Cá Kim Long Hoa Đăng lấp lánh!',
+        ],
+      },
+      // Vùng 11 Đông — Phố Cổ Đèn Lồng & Tiệm Lụa
+      {
+        name: 'Cô Út Phố Hội',
+        tex: 'folk_lady',
+        chibi: 'f_kimono',
+        role: 'angler',
+        waypoints: z11East.waypoints,
+        wander: 0.24,
+        rod: 'rod_silver',
+        bobber: 'bobber_lotus',
+        waterAt: z11East.waterAt,
+        lines: [
+          '🌸 Cánh hoa giấy hồng bay lất phất bên Tiệm Lụa thơ mộng quá chừng luôn~',
+          '🏮 Em vừa ghé Tiệm Đèn Lồng sắm thêm mồi thơm để câu cá dọc kênh phố cổ nè!',
+          '🪷 Thả Phao Hoa Sen giữa ánh đèn lồng soi bóng nước chụp ảnh đẹp hết nấc!',
+        ],
+      },
+      // Vùng 12 — Đảo Rừng Trúc Xanh Mát
+      {
+        name: 'Lão Ngư Rừng Trúc',
+        tex: 'folk_gent',
+        chibi: 'm_casual',
+        role: 'angler',
+        waypoints: z12Bamboo.waypoints,
+        wander: 0.22,
+        rod: 'rod_bamboo',
+        bobber: 'bobber_gourd',
+        waterAt: z12Bamboo.waterAt,
+        lines: [
+          '🎋 Gió thổi rặng trúc xào xạc, buông cần tre mộc bên đảo xanh thật thanh nhàn!',
+          '🍵 Lòng tĩnh như mặt nước rừng trúc thì cá quý tự khắc tìm đến đớp mồi.',
+          '🐟 Nước quanh Đảo Rừng Trúc trong vắt, câu được toàn cá hương béo ngọt!',
+        ],
+      },
+      // Vùng 13 — Đảo Hoa Sen Cổ Trấn & Cổ Tự Chùa Son (cần thủ)
+      {
+        name: 'Tiểu Thư Hoa Sen',
+        tex: 'folk_lady',
+        chibi: 'f_lotus',
+        role: 'angler',
+        waypoints: z13Pagoda.waypoints,
+        wander: 0.22,
+        rod: 'rod_moon_shadow',
+        bobber: 'bobber_koi',
+        pet: 'pet_cat',
+        waterAt: z13Pagoda.waterAt,
+        lines: [
+          '🏯 Mái ngói son vàng Cổ Tự Chùa Son soi bóng xuống Đảo Hoa Sen huyền ảo như chốn tiên cảnh~',
+          '🐱 Bé mèo nhà chị cứ ngồi canh Phao Cá Koi chờ kéo cá lên thưởng nè!',
+          '🎏 Đêm trăng thanh quanh Đảo Hoa Sen Cổ Trấn hay xuất hiện Cá Koi Tancho & Phượng Hoàng Ngư đó!',
+        ],
+      },
+      // Vùng 13 — Du khách tản bộ ngắm đèn quanh Đảo Hoa Sen & Cầu Đỏ
+      {
+        name: 'Anh Tuấn Ngắm Đèn',
+        tex: 'folk_boy',
+        chibi: 'm_sailor',
+        role: 'stroll',
+        waypoints: z13Stroll,
+        wander: 0.28,
+        pet: 'pet_bunny',
+        lines: [
+          '🏮 Phố cổ lên đèn lụa đỏ vàng rực cả góc trời, đi dạo mãi không muốn về!',
+          '🐰 Bé thỏ mê tít mấy đốm đom đóm hoa đăng bay quanh Đảo Hoa Sen & Cầu Đỏ luôn~',
+          '👘 Nhớ ghé Tiệm Lụa Phố Hội chọn bộ trang phục lễ hội đi ngắm hoa đăng nha!',
+        ],
+      },
+      // Vùng 14 — Sông Ngân Hà Hoa Đăng (Vịnh Hoa Đăng Phía Đông)
+      {
+        name: 'Ẩn Sĩ Ngân Hà',
+        tex: 'folk_mage',
+        chibi: 'f_cozy',
+        role: 'angler',
+        waypoints: z14Grotto.waypoints,
+        wander: 0.24,
+        rod: 'rod_crystal',
+        bobber: 'bobber_crystal',
+        waterAt: z14Grotto.waterAt,
+        lines: [
+          '🌙 Ánh trăng bạc rọi xuống Sông Ngân Hà Hoa Đăng lung linh như dải ngân hà rơi xuống trần gian...',
+          '💎 Chỉ những cần thủ kiên nhẫn với cần xịn mới đủ duyên gặp Linh Quy & Nguyệt Quang Kỳ Lân!',
+          '✨ Ngắm trăm ngọn hoa đăng trôi về Bến Liễu Nguyệt Quang — bí mật cổ trấn nằm ngay dưới làn nước này.',
+        ],
+      },
+    ];
+
+    return lanternSpecs.map((spec) => new FolkActor(scene, spec));
+  }
+
+  if (m.info.id === 'coral_island') {
+    const z7West = findAnglerPlacement(7, { preferWest: true, maxRadius: 14 });
+    const z7East = findAnglerPlacement(7, { preferEast: true, maxRadius: 14 });
+    const z8Pirate = findAnglerPlacement(8, { maxRadius: 10 });
+    const z9Pearl = findAnglerPlacement(9, { maxRadius: 10 });
+    const z9Stroll = findStrollPlacement(9);
+    const z10Volc = findAnglerPlacement(10, { maxRadius: 11 });
+
+    const coralSpecs: FolkSpec[] = [
+      {
+        name: 'Chú Ba San Hô',
+        tex: 'folk_farmer',
+        chibi: 'm_aloha',
+        role: 'angler',
+        waypoints: z7West.waypoints,
+        wander: 0.22,
+        rod: 'rod_coral',
+        bobber: 'bobber_starfish',
+        waterAt: z7West.waterAt,
+        lines: [
+          '🏖️ Bãi Biển Hải Đường trong vắt nhìn thấy cả đàn Cá Hề San Hô bơi luôn!',
+          '🌴 Gió biển mát rượi, tối lên đèn Tiki đẹp mê ly cháu ơi!',
+          '👑 Nghe đồn Cá Đuối Hoàng Kim hay lượn qua đầm phá này lúc chiều tà đó!',
+        ],
+      },
+      {
+        name: 'Bé Na Biển Xanh',
+        tex: 'folk_girl',
+        chibi: 'f_sailor',
+        role: 'angler',
+        waypoints: z7East.waypoints,
+        wander: 0.24,
+        rod: 'rod_silver',
+        bobber: 'bobber_duck',
+        waterAt: z7East.waterAt,
+        lines: [
+          '🐠 Em vừa thấy Cá Bắp Nẻ Hoàng Gia bơi ngang qua cầu gỗ Tiki kìa!',
+          '⛵ Bấm [E] ngay Bến Phà cạnh Chú Sáu là về lại Vịnh Thanh Bình ngay nha!',
+          '🐚 Hôm nay em lặn san hô trúng tận 2 viên Ngọc Trai hồng luôn đó~',
+        ],
+      },
+      {
+        name: 'Thuyền Trưởng Hải Tặc',
+        tex: 'folk_angler',
+        chibi: 'm_captain',
+        role: 'angler',
+        waypoints: z8Pirate.waypoints,
+        wander: 0.24,
+        rod: 'rod_coral',
+        bobber: 'bobber_lantern',
+        waterAt: z8Pirate.waterAt,
+        lines: [
+          '⚓ Con tàu hải tặc đắm kia ẩn giấu biết bao rương vàng và cá dữ!',
+          '🐙 Ai đủ bản lĩnh khuất phục Hải Tặc Bạch Tuộc Đế Vương nào?!',
+          '🏴‍☠️ Chèo thuyền vòng quanh xác tàu cảm giác phiêu lưu cực đã!',
+        ],
+      },
+      {
+        name: 'Tiên Nữ Ngọc Trai',
+        tex: 'folk_lady',
+        chibi: 'f_lotus',
+        role: 'angler',
+        waypoints: z9Pearl.waypoints,
+        wander: 0.22,
+        rod: 'rod_moon_shadow',
+        bobber: 'bobber_lotus',
+        pet: 'pet_cat',
+        waterAt: z9Pearl.waterAt,
+        lines: [
+          '🐚 Ánh sáng từ Đền Ngọc Trai gọi đàn Sứa Ánh Trăng nổi đầy mặt vịnh!',
+          '✨ Đêm xuống đầm phá dạ quang tím ngọc đẹp như chốn bồng lai~',
+          '👑 Biết đâu hôm nay hữu duyên gặp Nữ Hoàng Ngọc Trai Biển Đông!',
+        ],
+      },
+      {
+        name: 'Cô Mây Dạo Đảo',
+        tex: 'folk_lady',
+        chibi: 'f_kimono',
+        role: 'stroll',
+        waypoints: z9Stroll,
+        wander: 0.28,
+        pet: 'pet_bunny',
+        lines: [
+          '🌺 Quần Đảo San Hô lên đèn buổi tối lung linh quá trời luôn!',
+          '🐰 Bé thỏ rất thích nhặt vỏ sò phát sáng quanh Đền Ngọc Trai~',
+          '👗 Ghé Biệt Thự Thời Trang Cô Linh phối đồ đi biển chuẩn bài nhé!',
+        ],
+      },
+      {
+        name: 'Thợ Lặn Núi Lửa',
+        tex: 'folk_mage',
+        chibi: 'm_angler',
+        role: 'angler',
+        waypoints: z10Volc.waypoints,
+        wander: 0.24,
+        rod: 'rod_crystal',
+        bobber: 'bobber_crystal',
+        waterAt: z10Volc.waterAt,
+        lines: [
+          '🌋 Dòng nước thủy nhiệt dưới Hố Sâu thu hút toàn Cá Kiếm & Cá Mái Chèo khổng lồ!',
+          '🔥 Chuẩn bị cần xịn + máy câu bền trước khi săn Cự Long Núi Lửa nhé!',
+          '🌊 Đây là vùng biển sâu thách thức nhất Quần Đảo San Hô đó!',
+        ],
+      },
+    ];
+
+    return coralSpecs.map((spec) => new FolkActor(scene, spec));
+  }
+
+  const z1West = findAnglerPlacement(1, { preferWest: true, maxRadius: 12 });
+  const z1East = findAnglerPlacement(1, { preferEast: true, maxRadius: 12 });
+  const z2Angler = findAnglerPlacement(2, { maxRadius: 10 });
+  const z2Stroll = findStrollPlacement(2);
+  const z3Angler = findAnglerPlacement(3, { maxRadius: 11 });
+  const z4Angler = findAnglerPlacement(4, { maxRadius: 10 });
+  const z5Angler = findAnglerPlacement(5, { maxRadius: 11 });
+  const z6Angler = findAnglerPlacement(6, { maxRadius: 11 });
+
+  const specs: FolkSpec[] = [
+    // Vùng 1 — Cầu Gỗ Tây Làng
+    {
+      name: 'Bác Hai Cần Thủ',
+      tex: 'folk_angler',
+      role: 'angler',
+      waypoints: z1West.waypoints,
+      wander: 0.22,
+      rod: 'rod_bamboo',
+      bobber: 'bobber_gourd',
+      waterAt: z1West.waterAt,
+      lines: [
+        '🎣 Câu cá bên bến làng sáng sớm thư thái thật sự!',
+        '🐟 Cá chép hoa ở Bờ Hồ Bình Minh béo lắm đó nha!',
+        '☕ Uống ngụm trà nóng ngắm phao trôi — hết ý!',
+      ],
+    },
+    // Vùng 1 — Cầu Gỗ Chính
+    {
+      name: 'Bé Tí Câu Cá',
+      tex: 'folk_boy',
+      role: 'angler',
+      waypoints: z1East.waypoints,
+      wander: 0.25,
+      rod: 'rod_reed',
+      bobber: 'bobber_duck',
+      waterAt: z1East.waterAt,
+      lines: [
+        '🦆 Phao vịt vàng của em nổi đẹp chưa nè!',
+        '🐟 Em sắp câu được con cá to hơn của Ông Năm luôn!',
+        '✨ Nhìn kìa, bóng cá đang bơi ngay dưới phao đó!',
+      ],
+    },
+    // Vùng 2 — Chòi Trà Đầm Sen (cần thủ)
+    {
+      name: 'Anh Minh Đầm Sen',
+      tex: 'folk_gent',
+      role: 'angler',
+      waypoints: z2Angler.waypoints,
+      wander: 0.22,
+      rod: 'rod_willow',
+      bobber: 'bobber_lotus',
+      waterAt: z2Angler.waterAt,
+      lines: [
+        '🌸 Hương sen thơm ngát, cá Koi ở đây đẹp mê hồn!',
+        '🎣 Dùng Phao Hoa Sen câu trong Đầm Sen cứ gọi là trúng đậm.',
+        '🍃 Gió thổi cánh hoa anh đào rơi xuống mặt hồ thơ mộng quá!',
+      ],
+    },
+    // Vùng 2 — Du khách tản bộ ngắm sen & cầu đá
+    {
+      name: 'Cô Lan Ngắm Sen',
+      tex: 'folk_lady',
+      role: 'stroll',
+      waypoints: z2Stroll,
+      wander: 0.3,
+      pet: 'pet_bunny',
+      lines: [
+        '🌸 Chòi Trà giữa Đầm Sen lên ảnh đẹp như tranh vẽ vậy!',
+        '🐰 Bé thỏ nhà chị mê ngắm mấy chú vịt con bơi dưới đầm lắm~',
+        '✨ Ghé Tiệm Thời Trang chọn bộ Nàng Thơ đi dạo cầu đá hợp lắm nha!',
+      ],
+    },
+    // Vùng 3 — Đảo Ngọc Vực Thẳm
+    {
+      name: 'Chị Hà Đảo Ngọc',
+      tex: 'folk_girl',
+      role: 'angler',
+      waypoints: z3Angler.waypoints,
+      wander: 0.25,
+      rod: 'rod_silver',
+      bobber: 'bobber_koi',
+      pet: 'pet_cat',
+      waterAt: z3Angler.waterAt,
+      lines: [
+        '🌊 Nước quanh Đảo Ngọc sâu thẳm, toàn cá khổng lồ thôi!',
+        '🦑 Nghe đồn Thủy Quái Leviathan ngủ yên ngay dưới vực này đó!',
+        '🐱 Mèo cưng đang chờ chị kéo cá lên cho ăn nè~',
+      ],
+    },
+    // Vùng 4 — Đầm Sương Đom Đóm
+    {
+      name: 'Bà Tư Đầm Sương',
+      tex: 'npc_villager',
+      chibi: 'f_kimono',
+      role: 'angler',
+      waypoints: z4Angler.waypoints,
+      wander: 0.25,
+      rod: 'rod_moon_shadow',
+      bobber: 'bobber_lantern',
+      waterAt: z4Angler.waterAt,
+      lines: [
+        '🌙 Đêm xuống đom đóm bay sáng rực cả hàng liễu rủ luôn con!',
+        '🔮 Cá dạ quang vùng này phát sáng huyền ảo như ngọc trời.',
+        '🏮 Nhớ gắn Phao Đèn Lồng câu đêm nhìn rõ cực kỳ!',
+      ],
+    },
+    // Vùng 5 — Vịnh Biển San Hô
+    {
+      name: 'Chú Tư San Hô',
+      tex: 'folk_farmer',
+      role: 'angler',
+      waypoints: z5Angler.waypoints,
+      wander: 0.25,
+      rod: 'rod_coral',
+      bobber: 'bobber_starfish',
+      waterAt: z5Angler.waterAt,
+      lines: [
+        '🏝️ Nắng gió Vịnh San Hô mát rượi, nước xanh ngọc nhìn thấu đáy!',
+        '🪸 Rạn san hô dưới cầu có cá hề, cá buồm và cả Kỳ Lân Ngư đó!',
+        '🗼 Đêm đến ngọn Hải Đăng San Hô xoay đèn đẹp nức lòng!',
+      ],
+    },
+    // Vùng 6 — Thác Băng Cực Phong
+    {
+      name: 'Nữ Ngư Thủ Tuyết',
+      tex: 'folk_mage',
+      role: 'angler',
+      waypoints: z6Angler.waypoints,
+      wander: 0.25,
+      rod: 'rod_crystal',
+      bobber: 'bobber_crystal',
+      pet: 'pet_penguin',
+      waterAt: z6Angler.waterAt,
+      lines: [
+        '❄️ Tiếng Thác Băng đổ nghe mát lạnh cả tâm hồn!',
+        '🐧 Cánh cụt nhỏ thích đứng trên cầu tuyết xem câu cá tuyết pha lê lắm.',
+        '🐲 Cần xịn + mồi tốt biết đâu gặp Băng Long Thần Ngư đó nha!',
+      ],
+    },
+  ];
+
+  return specs.map((spec) => new FolkActor(scene, spec));
 }

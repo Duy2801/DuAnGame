@@ -93,7 +93,7 @@ export function holdItem(g: GameState, id: string): string {
 
 // ---------------- Bỏ đồ (Vứt bỏ / Bán nhanh) & Rương Cất Đồ Cá Nhân (g.chest)
 
-export const STARTER_GEAR_IDS = new Set(['wood_sword', 'cloth', 'rod_bamboo']);
+export const STARTER_GEAR_IDS = new Set(['rod_bamboo', 'reel_wood', 'bobber_classic', 'bobber_gourd']);
 
 function ensureChest(g: GameState) {
   if (!g.chest) g.chest = { items: {}, gear: [] };
@@ -107,7 +107,7 @@ function detachGearFromPlayer(g: GameState, id: string) {
   const eq = EQUIP_BY_ID[id];
   if (eq) {
     g.player.owned = g.player.owned.filter((x) => x !== id);
-    if (eq.slot === 'armor' && g.player.equip.armor === id) g.player.equip.armor = 'cloth';
+    if (eq.slot === 'armor' && g.player.equip.armor === id) g.player.equip.armor = null;
     if (eq.slot === 'accessory' && g.player.equip.accessory === id) g.player.equip.accessory = null;
     if (eq.slot === 'weapon' && g.player.equip.weapon === id) g.player.equip.weapon = null;
   }

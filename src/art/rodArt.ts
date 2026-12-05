@@ -1,4 +1,5 @@
-// Pixel art cần câu & rương quà — dùng chung cho giao diện React (ảnh dataURL) và Phaser (texture)
+// Pixel & HD art cần câu, phao câu & rương quà — dùng chung cho giao diện React (ảnh dataURL) và Phaser (texture)
+import { BOBBERS, BOBBER_BY_ID, type BobberDef } from '../game/config/tackle';
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -295,8 +296,344 @@ function shade(hex: string, amt: number) {
   return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
 }
 
-/** Vẽ cần câu mỹ thuật độc bản trên lưới S×S */
+/** Vẽ cần câu mỹ thuật sắc nét 64×64 có vát sáng kim loại, máy câu spinning & khoen Fuji */
+function drawRodHiRes(c: Ctx, id: string, S: number, withLine = true) {
+  const st = ROD_STYLE[id] ?? ROD_STYLE.rod_bamboo;
+  const k = S / 64;
+  const shape = st.shape;
+  const c0 = st.shaft[0];
+  const c1 = st.shaft[1];
+  const accent = st.handleAccent ?? '#fde047';
+  const guard = st.guardColor ?? accent;
+  const tipCol = st.tipColor ?? c0;
+
+  c.save();
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+
+  // Soft ambient halo for rare/mythic rods
+  if (st.tip) {
+    const aura = c.createRadialGradient(38 * k, 26 * k, 2 * k, 38 * k, 26 * k, 28 * k);
+    aura.addColorStop(0, `${tipCol}55`);
+    aura.addColorStop(0.6, `${c0}1a`);
+    aura.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = aura;
+    c.beginPath();
+    c.arc(38 * k, 26 * k, 28 * k, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  const hx0 = 7 * k, hy0 = 57 * k;
+  const hx1 = 19 * k, hy1 = 45 * k;
+  let tipX = 56 * k, tipY = 8 * k;
+
+  // 1. Handle (cork / wrapped grip with dark outline + specular rim)
+  c.strokeStyle = '#120d08';
+  c.lineWidth = 8.4 * k;
+  c.beginPath();
+  c.moveTo(hx0, hy0);
+  c.lineTo(hx1, hy1);
+  c.stroke();
+
+  const hGrad = c.createLinearGradient(hx0, hy0, hx1, hy1);
+  hGrad.addColorStop(0, shade(st.handle, -28));
+  hGrad.addColorStop(0.5, st.handle);
+  hGrad.addColorStop(1, shade(st.handle, 26));
+  c.strokeStyle = hGrad;
+  c.lineWidth = 5.6 * k;
+  c.beginPath();
+  c.moveTo(hx0, hy0);
+  c.lineTo(hx1, hy1);
+  c.stroke();
+
+  // Grip wraps / cork bands
+  c.strokeStyle = accent;
+  c.lineWidth = 1.6 * k;
+  for (const t of [0.22, 0.5, 0.78]) {
+    const wx = hx0 + (hx1 - hx0) * t;
+    const wy = hy0 + (hy1 - hy0) * t;
+    c.beginPath();
+    c.moveTo(wx - 1.8 * k, wy - 1.8 * k);
+    c.lineTo(wx + 1.8 * k, wy + 1.8 * k);
+    c.stroke();
+  }
+
+  // Pommel butt cap
+  c.fillStyle = '#120d08';
+  c.beginPath();
+  c.arc(hx0 - 0.8 * k, hy0 + 0.8 * k, 4.2 * k, 0, Math.PI * 2);
+  c.fill();
+  c.fillStyle = guard;
+  c.beginPath();
+  c.arc(hx0 - 0.8 * k, hy0 + 0.8 * k, 2.8 * k, 0, Math.PI * 2);
+  c.fill();
+  c.fillStyle = '#ffffff';
+  c.beginPath();
+  c.arc(hx0 - 1.5 * k, hy0, 1.0 * k, 0, Math.PI * 2);
+  c.fill();
+
+  // 2. Mounted Spinning Reel (underneath reel seat at (23, 49))
+  const rx = 24 * k, ry = 50 * k;
+  const reelBody = st.reel ?? '#94a3b8';
+  // Reel foot stem
+  c.strokeStyle = '#1a1a24';
+  c.lineWidth = 3.2 * k;
+  c.beginPath();
+  c.moveTo(19 * k, 45 * k);
+  c.lineTo(rx, ry);
+  c.stroke();
+  c.strokeStyle = shade(reelBody, 25);
+  c.lineWidth = 1.6 * k;
+  c.beginPath();
+  c.moveTo(19 * k, 45 * k);
+  c.lineTo(rx, ry);
+  c.stroke();
+
+  // Spool & body housing
+  c.fillStyle = '#120d08';
+  c.beginPath();
+  c.arc(rx, ry, 6.2 * k, 0, Math.PI * 2);
+  c.fill();
+  const rGrad = c.createRadialGradient(rx - 1.6 * k, ry - 1.6 * k, 1 * k, rx, ry, 5.2 * k);
+  rGrad.addColorStop(0, '#ffffff');
+  rGrad.addColorStop(0.35, reelBody);
+  rGrad.addColorStop(1, shade(reelBody, -48));
+  c.fillStyle = rGrad;
+  c.beginPath();
+  c.arc(rx, ry, 5.0 * k, 0, Math.PI * 2);
+  c.fill();
+  // Inner spool core & crank handle
+  c.fillStyle = shade(reelBody, -60);
+  c.beginPath();
+  c.arc(rx, ry, 2.2 * k, 0, Math.PI * 2);
+  c.fill();
+  c.strokeStyle = accent;
+  c.lineWidth = 1.6 * k;
+  c.beginPath();
+  c.moveTo(rx, ry);
+  c.lineTo(rx + 4.8 * k, ry + 3.4 * k);
+  c.stroke();
+  c.fillStyle = '#ffffff';
+  c.beginPath();
+  c.arc(rx + 5.0 * k, ry + 3.5 * k, 1.5 * k, 0, Math.PI * 2);
+  c.fill();
+
+  // 3. Guard / Reel Seat Collar
+  c.strokeStyle = '#120d08';
+  c.lineWidth = 4.2 * k;
+  c.beginPath();
+  c.moveTo(hx1 - 3.5 * k, hy1 - 3.5 * k);
+  c.lineTo(hx1 + 3.5 * k, hy1 + 3.5 * k);
+  c.stroke();
+  c.strokeStyle = guard;
+  c.lineWidth = 2.4 * k;
+  c.beginPath();
+  c.moveTo(hx1 - 3.2 * k, hy1 - 3.2 * k);
+  c.lineTo(hx1 + 3.2 * k, hy1 + 3.2 * k);
+  c.stroke();
+
+  // 4. Shaft (with shape variation + metallic bevel highlight)
+  const sGrad = c.createLinearGradient(hx1, hy1, tipX, tipY);
+  sGrad.addColorStop(0, c1);
+  sGrad.addColorStop(0.55, c0);
+  sGrad.addColorStop(1, tipCol);
+
+  const traceShaft = () => {
+    c.beginPath();
+    if (shape === 'thunder_bolt') {
+      c.moveTo(hx1, hy1);
+      c.lineTo(30 * k, 38 * k);
+      c.lineTo(25 * k, 32 * k);
+      c.lineTo(41 * k, 23 * k);
+      c.lineTo(36 * k, 17 * k);
+      c.lineTo(56 * k, 7 * k);
+      tipX = 56 * k;
+      tipY = 7 * k;
+    } else if (shape === 'curved_willow' || shape === 'reed' || shape === 'flex_fiber' || shape === 'leviathan_fang') {
+      c.moveTo(hx1, hy1);
+      c.quadraticCurveTo(31 * k, 20 * k, 56 * k, 11 * k);
+      tipX = 56 * k;
+      tipY = 11 * k;
+    } else if (shape === 'kraken_tentacle' || shape === 'aurora_wave' || shape === 'rainbow_ribbon' || shape === 'emerald_vine') {
+      c.moveTo(hx1, hy1);
+      c.bezierCurveTo(30 * k, 28 * k, 42 * k, 36 * k, 55 * k, 9 * k);
+      tipX = 55 * k;
+      tipY = 9 * k;
+    } else {
+      c.moveTo(hx1, hy1);
+      c.quadraticCurveTo(36 * k, 26 * k, 56 * k, 8 * k);
+    }
+  };
+
+  // Dark crisp silhouette stroke
+  traceShaft();
+  c.strokeStyle = '#120d08';
+  c.lineWidth = 6.2 * k;
+  c.stroke();
+
+  // Primary metallic/wood shaft
+  traceShaft();
+  c.strokeStyle = sGrad;
+  c.lineWidth = 3.8 * k;
+  c.stroke();
+
+  // Specular highlight bevel along upper edge
+  c.save();
+  c.translate(-0.7 * k, -0.7 * k);
+  traceShaft();
+  c.strokeStyle = 'rgba(255,255,255,0.62)';
+  c.lineWidth = 1.2 * k;
+  c.stroke();
+  c.restore();
+
+  // Bamboo nodes / special shaft accents
+  if (st.nodes) {
+    c.strokeStyle = st.nodes;
+    c.lineWidth = 2.0 * k;
+    for (const t of [0.25, 0.5, 0.75]) {
+      const nx = hx1 + (tipX - hx1) * t;
+      const ny = hy1 + (tipY - hy1) * t;
+      c.beginPath();
+      c.moveTo(nx - 2.2 * k, ny - 2.0 * k);
+      c.lineTo(nx + 2.2 * k, ny + 2.0 * k);
+      c.stroke();
+    }
+  }
+
+  // 5. Glistening Fuji line guides along shaft
+  for (const [t, r] of [[0.3, 2.3], [0.58, 1.9], [0.82, 1.5]] as [number, number][]) {
+    const gx = hx1 + (tipX - hx1) * t + 2.1 * k;
+    const gy = hy1 + (tipY - hy1) * t + 1.9 * k;
+    c.strokeStyle = '#120d08';
+    c.lineWidth = 2.2 * k;
+    c.beginPath();
+    c.arc(gx, gy, r * k, 0, Math.PI * 2);
+    c.stroke();
+    c.strokeStyle = st.guide;
+    c.lineWidth = 1.2 * k;
+    c.beginPath();
+    c.arc(gx, gy, r * k, 0, Math.PI * 2);
+    c.stroke();
+  }
+
+  // 6. Tip ornament & luminous shine
+  if (st.tip === 'trident') {
+    c.strokeStyle = '#120d08';
+    c.lineWidth = 3.4 * k;
+    c.beginPath();
+    c.moveTo(tipX - 6 * k, tipY + 2 * k);
+    c.lineTo(tipX + 2 * k, tipY - 6 * k);
+    c.moveTo(tipX - 5 * k, tipY - 4 * k);
+    c.lineTo(tipX + 4 * k, tipY + 4 * k);
+    c.stroke();
+    c.strokeStyle = tipCol;
+    c.lineWidth = 1.9 * k;
+    c.beginPath();
+    c.moveTo(tipX - 5 * k, tipY - 5 * k);
+    c.lineTo(tipX + 2 * k, tipY - 7 * k);
+    c.moveTo(tipX - 1 * k, tipY - 1 * k);
+    c.lineTo(tipX + 6 * k, tipY - 6 * k);
+    c.moveTo(tipX + 1 * k, tipY + 4 * k);
+    c.lineTo(tipX + 7 * k, tipY - 1 * k);
+    c.stroke();
+  } else if (st.tip === 'dragon' || st.tip === 'phoenix' || st.tip === 'crown' || st.tip === 'sun') {
+    c.fillStyle = '#120d08';
+    c.beginPath();
+    c.arc(tipX, tipY, 5.4 * k, 0, Math.PI * 2);
+    c.fill();
+    const tGrad = c.createRadialGradient(tipX - 1.2 * k, tipY - 1.2 * k, 0.8 * k, tipX, tipY, 4.4 * k);
+    tGrad.addColorStop(0, '#ffffff');
+    tGrad.addColorStop(0.45, tipCol);
+    tGrad.addColorStop(1, accent);
+    c.fillStyle = tGrad;
+    c.beginPath();
+    c.arc(tipX, tipY, 4.2 * k, 0, Math.PI * 2);
+    c.fill();
+  } else if (st.tip === 'galaxy' || st.tip === 'singularity') {
+    c.save();
+    c.translate(tipX, tipY);
+    c.rotate(-0.45);
+    c.strokeStyle = tipCol;
+    c.lineWidth = 1.8 * k;
+    c.beginPath();
+    c.ellipse(0, 0, 7.5 * k, 2.8 * k, 0, 0, Math.PI * 2);
+    c.stroke();
+    c.fillStyle = st.tip === 'singularity' ? '#020617' : '#312e81';
+    c.beginPath();
+    c.arc(0, 0, 3.6 * k, 0, Math.PI * 2);
+    c.fill();
+    c.strokeStyle = '#ffffff';
+    c.lineWidth = 1.1 * k;
+    c.stroke();
+    c.restore();
+  } else if (st.tip) {
+    c.fillStyle = '#120d08';
+    c.beginPath();
+    c.moveTo(tipX, tipY - 5.2 * k);
+    c.lineTo(tipX + 4.4 * k, tipY);
+    c.lineTo(tipX, tipY + 5.2 * k);
+    c.lineTo(tipX - 4.4 * k, tipY);
+    c.closePath();
+    c.fill();
+    c.fillStyle = tipCol;
+    c.beginPath();
+    c.moveTo(tipX, tipY - 3.8 * k);
+    c.lineTo(tipX + 3.1 * k, tipY);
+    c.lineTo(tipX, tipY + 3.8 * k);
+    c.lineTo(tipX - 3.1 * k, tipY);
+    c.closePath();
+    c.fill();
+  }
+
+  // Crisp 4-point specular tip sparkle
+  c.fillStyle = '#ffffff';
+  const sx = tipX - 1 * k, sy = tipY - 1 * k;
+  c.beginPath();
+  c.moveTo(sx, sy - 4.2 * k);
+  c.lineTo(sx + 1.1 * k, sy - 1.1 * k);
+  c.lineTo(sx + 4.2 * k, sy);
+  c.lineTo(sx + 1.1 * k, sy + 1.1 * k);
+  c.lineTo(sx, sy + 4.2 * k);
+  c.lineTo(sx - 1.1 * k, sy + 1.1 * k);
+  c.lineTo(sx - 4.2 * k, sy);
+  c.lineTo(sx - 1.1 * k, sy - 1.1 * k);
+  c.closePath();
+  c.fill();
+
+  // 7. Delicate fishing line & metallic hook
+  if (withLine) {
+    c.strokeStyle = st.line;
+    c.globalAlpha = 0.88;
+    c.lineWidth = 1.25 * k;
+    c.beginPath();
+    c.moveTo(tipX + 1 * k, tipY + 3 * k);
+    c.quadraticCurveTo(tipX + 3 * k, 26 * k, tipX + 0.5 * k, 43 * k);
+    c.stroke();
+    c.globalAlpha = 1;
+    // J-hook
+    c.strokeStyle = '#120d08';
+    c.lineWidth = 3.2 * k;
+    c.beginPath();
+    c.moveTo(tipX + 0.5 * k, 43 * k);
+    c.bezierCurveTo(tipX + 0.5 * k, 50 * k, tipX - 6 * k, 50 * k, tipX - 5 * k, 45 * k);
+    c.stroke();
+    c.strokeStyle = st.tip ? '#fde047' : '#e2e8f0';
+    c.lineWidth = 1.7 * k;
+    c.beginPath();
+    c.moveTo(tipX + 0.5 * k, 43 * k);
+    c.bezierCurveTo(tipX + 0.5 * k, 50 * k, tipX - 6 * k, 50 * k, tipX - 5 * k, 45 * k);
+    c.stroke();
+  }
+
+  c.restore();
+}
+
+/** Vẽ cần câu mỹ thuật độc bản trên lưới S×S (tự động dùng bản HD 64×64 khi S >= 48) */
 export function drawRod(c: Ctx, id: string, S: number, withLine = true) {
+  if (S >= 48) {
+    drawRodHiRes(c, id, S, withLine);
+    return;
+  }
   const st = ROD_STYLE[id] ?? ROD_STYLE.rod_bamboo;
   const k = S / 32;
   const P = (v: number) => Math.round(v * k);
@@ -1064,25 +1401,243 @@ export function drawAccessoryIcon(c: Ctx, id: string, S = 32) {
 
 const cache = new Map<string, string>();
 
-function toURL(key: string, S: number, draw: (c: Ctx) => void) {
+function toURL(key: string, S: number, draw: (c: Ctx) => void, smooth = false) {
   const hit = cache.get(key);
   if (hit) return hit;
   const cv = document.createElement('canvas');
   cv.width = S;
   cv.height = S;
   const c = cv.getContext('2d')!;
-  c.imageSmoothingEnabled = false;
+  c.imageSmoothingEnabled = smooth;
   draw(c);
   const url = cv.toDataURL();
   cache.set(key, url);
   return url;
 }
 
+/** Alias tương thích cho các module gọi drawRodToCanvas */
+export const drawRodToCanvas = drawRod;
+
+/** Vẽ Phao Câu sắc nét lên Canvas (hỗ trợ cả 10 loại phao trong BOBBERS) */
+export function drawBobberToCanvas(c: Ctx, bobberId: string, size = 64) {
+  const b: BobberDef =
+    BOBBER_BY_ID[bobberId] ??
+    BOBBERS.find((x) => x.shape === bobberId) ??
+    BOBBERS[0];
+  const k = size / 64;
+  c.save();
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+
+  // Water ripple ellipse underneath
+  c.strokeStyle = 'rgba(125, 211, 252, 0.55)';
+  c.lineWidth = 1.8 * k;
+  c.beginPath();
+  c.ellipse(32 * k, 53 * k, 20 * k, 5.5 * k, 0, 0, Math.PI * 2);
+  c.stroke();
+  c.strokeStyle = 'rgba(224, 242, 254, 0.35)';
+  c.lineWidth = 1.2 * k;
+  c.beginPath();
+  c.ellipse(32 * k, 53 * k, 13 * k, 3.2 * k, 0, 0, Math.PI * 2);
+  c.stroke();
+
+  // Optional rarity glow
+  if (b.glow) {
+    const g = c.createRadialGradient(32 * k, 32 * k, 4 * k, 32 * k, 32 * k, 26 * k);
+    g.addColorStop(0, `${b.glow}66`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = g;
+    c.beginPath();
+    c.arc(32 * k, 32 * k, 26 * k, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  // Stem antenna top & keel bottom
+  c.strokeStyle = '#1e293b';
+  c.lineWidth = 3.2 * k;
+  c.beginPath();
+  c.moveTo(32 * k, 8 * k);
+  c.lineTo(32 * k, 53 * k);
+  c.stroke();
+  c.strokeStyle = b.accent;
+  c.lineWidth = 1.7 * k;
+  c.beginPath();
+  c.moveTo(32 * k, 9 * k);
+  c.lineTo(32 * k, 52 * k);
+  c.stroke();
+
+  const cx = 32 * k, cy = 33 * k;
+  if (b.shape === 'gourd') {
+    // Double-bulb bamboo gourd
+    c.fillStyle = b.primary;
+    c.strokeStyle = '#1c1917';
+    c.lineWidth = 2 * k;
+    c.beginPath();
+    c.arc(cx, 25 * k, 9 * k, 0, Math.PI * 2);
+    c.arc(cx, 39 * k, 13 * k, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.strokeStyle = b.accent;
+    c.lineWidth = 3 * k;
+    c.beginPath();
+    c.moveTo(24 * k, 31 * k);
+    c.lineTo(40 * k, 31 * k);
+    c.stroke();
+  } else if (b.shape === 'duck') {
+    // Cute rubber ducky
+    c.fillStyle = b.primary;
+    c.strokeStyle = '#78350f';
+    c.lineWidth = 2 * k;
+    c.beginPath();
+    c.ellipse(31 * k, 40 * k, 15 * k, 10 * k, 0, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.beginPath();
+    c.arc(36 * k, 27 * k, 9.5 * k, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.fillStyle = b.secondary;
+    c.beginPath();
+    c.ellipse(46 * k, 28 * k, 5.5 * k, 3 * k, 0, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#0f172a';
+    c.beginPath();
+    c.arc(39 * k, 25 * k, 2 * k, 0, Math.PI * 2);
+    c.fill();
+  } else if (b.shape === 'lotus') {
+    // Blooming pink lotus
+    c.fillStyle = '#16a34a';
+    c.beginPath();
+    c.ellipse(cx, 44 * k, 19 * k, 6 * k, 0, 0, Math.PI * 2);
+    c.fill();
+    for (const [dx, rot, col] of [[-11, -0.5, b.primary], [11, 0.5, b.primary], [-6, -0.25, b.secondary], [6, 0.25, b.secondary], [0, 0, b.primary]] as [number, number, string][]) {
+      c.save();
+      c.translate(cx + dx * k, 35 * k);
+      c.rotate(rot);
+      c.fillStyle = col;
+      c.strokeStyle = '#9d174d';
+      c.lineWidth = 1.3 * k;
+      c.beginPath();
+      c.ellipse(0, 0, 6.5 * k, 12 * k, 0, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.restore();
+    }
+    c.fillStyle = b.accent;
+    c.beginPath();
+    c.arc(cx, 35 * k, 4.5 * k, 0, Math.PI * 2);
+    c.fill();
+  } else if (b.shape === 'lantern') {
+    // Glowing paper lantern
+    const lg = c.createRadialGradient(cx, cy, 2 * k, cx, cy, 16 * k);
+    lg.addColorStop(0, '#fef9c3');
+    lg.addColorStop(0.6, b.primary);
+    lg.addColorStop(1, '#c2410c');
+    c.fillStyle = lg;
+    c.strokeStyle = '#7c2d12';
+    c.lineWidth = 2 * k;
+    c.beginPath();
+    c.ellipse(cx, cy, 14 * k, 15 * k, 0, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.fillStyle = b.accent;
+    c.fillRect(24 * k, 16 * k, 16 * k, 4 * k);
+    c.fillRect(24 * k, 46 * k, 16 * k, 4 * k);
+  } else if (b.shape === 'starfish') {
+    // 5-point coral starfish
+    c.fillStyle = b.primary;
+    c.strokeStyle = '#881337';
+    c.lineWidth = 2 * k;
+    c.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const ang = (i * Math.PI) / 5 - Math.PI / 2;
+      const rad = (i % 2 === 0 ? 18 : 8) * k;
+      const x = cx + Math.cos(ang) * rad;
+      const y = cy + Math.sin(ang) * rad;
+      if (i === 0) c.moveTo(x, y);
+      else c.lineTo(x, y);
+    }
+    c.closePath();
+    c.fill();
+    c.stroke();
+    c.fillStyle = b.accent;
+    c.beginPath();
+    c.arc(cx, cy, 4 * k, 0, Math.PI * 2);
+    c.fill();
+  } else if (b.shape === 'crystal') {
+    // Faceted ice diamond
+    const cg = c.createLinearGradient(18 * k, 14 * k, 46 * k, 50 * k);
+    cg.addColorStop(0, '#ffffff');
+    cg.addColorStop(0.45, b.primary);
+    cg.addColorStop(1, '#0284c7');
+    c.fillStyle = cg;
+    c.strokeStyle = '#ffffff';
+    c.lineWidth = 1.8 * k;
+    c.beginPath();
+    c.moveTo(cx, 12 * k);
+    c.lineTo(47 * k, cy);
+    c.lineTo(cx, 52 * k);
+    c.lineTo(17 * k, cy);
+    c.closePath();
+    c.fill();
+    c.stroke();
+  } else if (b.shape === 'galaxy') {
+    // Cosmic ringed planet orb
+    const pg = c.createRadialGradient(27 * k, 28 * k, 2 * k, cx, cy, 14 * k);
+    pg.addColorStop(0, b.secondary);
+    pg.addColorStop(0.55, b.primary);
+    pg.addColorStop(1, '#1e1b4b');
+    c.fillStyle = pg;
+    c.beginPath();
+    c.arc(cx, cy, 13 * k, 0, Math.PI * 2);
+    c.fill();
+    c.save();
+    c.translate(cx, cy);
+    c.rotate(-0.35);
+    c.strokeStyle = b.secondary;
+    c.lineWidth = 2.6 * k;
+    c.beginPath();
+    c.ellipse(0, 0, 22 * k, 6.5 * k, 0, 0, Math.PI * 2);
+    c.stroke();
+    c.restore();
+  } else {
+    // Classic / Koi / Dragon glossy orb
+    c.fillStyle = b.secondary;
+    c.strokeStyle = '#0f172a';
+    c.lineWidth = 2.2 * k;
+    c.beginPath();
+    c.arc(cx, cy, 15 * k, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.fillStyle = b.primary;
+    c.beginPath();
+    c.arc(cx, cy, 14.5 * k, Math.PI, 0);
+    c.closePath();
+    c.fill();
+    c.strokeStyle = b.accent;
+    c.lineWidth = 2.4 * k;
+    c.beginPath();
+    c.moveTo(17 * k, cy);
+    c.lineTo(47 * k, cy);
+    c.stroke();
+  }
+
+  // Universal glossy specular highlight
+  c.fillStyle = 'rgba(255,255,255,0.72)';
+  c.beginPath();
+  c.ellipse(26 * k, 25 * k, 3.6 * k, 6 * k, 0.45, 0, Math.PI * 2);
+  c.fill();
+  c.restore();
+}
+
+export const bobberIconURL = (bobberId: string) =>
+  toURL(`bobber:${bobberId}`, 64, (c) => drawBobberToCanvas(c, bobberId, 64), true);
+
 export const rodIconURL = (id: string, locked = false) =>
-  toURL(`rod:${id}:${locked}`, 40, (c) => {
-    drawRod(c, id, 40);
-    if (locked) silhouette(c, 40, 40);
-  });
+  toURL(`rod64:${id}:${locked}`, 64, (c) => {
+    drawRod(c, id, 64);
+    if (locked) silhouette(c, 64, 64);
+  }, true);
 
 export const weaponIconURL = (id: string, locked = false) =>
   toURL(`wep:${id}:${locked}`, 32, (c) => {

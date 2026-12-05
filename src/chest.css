@@ -214,15 +214,20 @@
 
 /* ---------------- popover chi tiết */
 .cpop-backdrop {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  background: rgba(8, 10, 16, 0.55);
-  border-radius: 14px;
+  background: rgba(8, 10, 16, 0.62);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px;
-  z-index: 5;
+  padding:
+    calc(12px + env(safe-area-inset-top))
+    calc(12px + env(safe-area-inset-right))
+    calc(12px + env(safe-area-inset-bottom))
+    calc(12px + env(safe-area-inset-left));
+  z-index: 95;
   animation: cpop-fade 0.12s ease-out;
 }
 @keyframes cpop-fade {
@@ -234,6 +239,11 @@
   --rc: #6d7a8a;
   position: relative;
   width: min(360px, 100%);
+  max-height: calc(100dvh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   background: var(--cv-card);
   border: 2px solid var(--rc);
   border-radius: 14px;
@@ -302,6 +312,7 @@
 }
 .cpop-qty {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   font-size: 13px;
@@ -336,23 +347,31 @@
     padding: 8px;
   }
   .chestv-grid {
-    gap: 5px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
   }
   .cslot {
-    border-radius: 9px;
+    border-radius: 10px;
   }
   .cslot-exp {
-    font-size: 8px;
+    font-size: 9px;
   }
   .cslot-qty {
-    font-size: 10px;
+    font-size: 10.5px;
   }
   .cslot-eq {
-    width: 16px;
-    height: 16px;
+    width: 17px;
+    height: 17px;
     font-size: 9px;
-    top: -4px;
-    right: -4px;
+    top: -3px;
+    right: -3px;
+  }
+  .cpop-qty input {
+    font-size: 16px;
+  }
+  .srv-rates {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
   }
 }
 

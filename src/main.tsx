@@ -9,6 +9,7 @@ import './realty.css';
 import './online.css';
 import './settings.css';
 import './chest.css';
+import './theme.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

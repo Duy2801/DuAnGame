@@ -1,55 +1,381 @@
-import { useEffect, useRef } from 'react';
-import { FRAME_H, FRAME_W, NPC_LOOKS, drawAvatar, outlineFrame, outlineT, type AvatarLook, type Dir } from '../art/avatar';
+import { useEffect, useRef, useState } from 'react';
+import {
+  FRAME_H,
+  FRAME_W,
+  NPC_LOOKS,
+  drawPetVector,
+  drawWingsVector,
+  type AvatarExpr,
+  type AvatarLook,
+  type AvatarPose,
+  type Dir,
+} from '../art/avatar';
+import { drawRiggedChibi, type RigAction } from '../art/chibiRig';
+import {
+  CHIBI_BASE_HEAD_CROP,
+  CHIBI_HEAD_CROP,
+  getChibiBackImage,
+  getChibiBaseImage,
+  getChibiImage,
+  isNpcLook,
+  isNpcSprite,
+  isPlayableChibiId,
+  preloadChibiSprites,
+  resolveChibiId,
+  type ChibiSpriteId,
+  type PlayableChibiId,
+} from '../art/chibiSprites';
+import { getPaperDollLayers, paperDollSignature } from '../art/paperDoll';
 
-/** vùng cắt khuôn mặt (đơn vị logic) cho ảnh đại diện */
-const HEAD: [number, number, number, number] = [4, 6, 16, 16];
+// Tải trước toàn bộ 12 mannequin gốc `base_*.png` + 15 sprite NPC/nhân vật ngay khi nạp module
+preloadChibiSprites();
+
+/** Kích thước chuẩn đầu vuông tương thích toàn bộ khung tròn HUD / Thẻ nhân vật */
+const HEAD_SIZE = 17;
+
+/** Look nền tối giản (chỉ dùng khi hiển thị `baseOnly` quay góc sau lưng để vẫn hiện tóc sau lưng khớp nhân vật) */
+const EMPTY_BASE_LOOK: AvatarLook = {
+  female: false,
+  skin: '#fde6d4',
+  eyes: '#8a481a',
+  hair: { style: 'short', color: '#5d3826' },
+  top: { style: 'tee', color: '#ffffff' },
+  bottom: { style: 'shorts', color: '#e6d4bc' },
+  shoes: { style: 'none', color: '#000000' },
+  equippedCosmetics: { top: null, bottom: null, shoes: null },
+};
+
+export interface AvatarViewProps {
+  look?: AvatarLook;
+  chibiId?: ChibiSpriteId;
+  tone?: number;
+  scale?: number;
+  dir?: Dir | 'left';
+  walk?: boolean;
+  /** Chạy nhanh (sprint) năng động với độ nghiêng đà & vệt gió */
+  sprint?: boolean;
+  spin?: boolean;
+  head?: boolean;
+  pose?: AvatarPose;
+  expr?: AvatarExpr;
+  /** Nếu truyền vào, vẽ cần câu gắn chặt trực tiếp tại khớp bàn tay (kèm dây, máy câu & phao) */
+  rodId?: string | null;
+  /** Bóng tiếp xúc chạm đất ngay dưới 2 đế giày (mặc định true ở chế độ toàn thân) */
+  showShadow?: boolean;
+  showWings?: boolean;
+  showPet?: boolean;
+  /** Hiển thị nhân vật gốc `base_<chibiId>.png` chưa mặc trang phục (hữu ích cho màn Tạo nhân vật) */
+  baseOnly?: boolean;
+  /** Bật chuyển động 2D đa khớp sống động (mặc định true với toàn thân, false với ảnh cắt đầu nhỏ) */
+  animate?: boolean;
+  className?: string;
+}
 
 /**
- * Vẽ nhân vật chibi ghép lớp lên canvas (dùng cho màn tạo nhân vật, phòng thử đồ, HUD).
- * Vẽ vector thẳng ở độ phân giải hiển thị nên luôn sắc nét.
- * walk: tự đi bộ; spin: xoay vòng 4 hướng; head: chỉ cắt phần đầu (ảnh đại diện).
+ * Hiển thị nhân vật 2D Chibi Anime minh họa studio với hệ thống Hybrid Studio Paper-Doll:
+ * - Nhân vật người chơi (`PlayableChibiId` + `look`): ghép 10 lớp trang phục trực tiếp lên `base_<id>.png`
+ *   (giữ nguyên danh tính khuôn mặt & mái tóc vĩnh viễn, gồm cả góc nhìn sau lưng thật khi `dir === 'up'`)
+ * - Chân dung HUD (`head={true}`): cắt chuẩn từ Paper-Doll đã ghép nên thấy đúng mũ, kính, khuyên tai & cổ áo!
+ * - NPC (`npc_fisher`, `npc_stylist`, `npc_boatman`, `NPC_LOOKS`): giữ nguyên sprite minh họa gốc sắc nét.
  */
 export function AvatarView({
-  look, scale = 4, dir = 'down', walk = false, spin = false, head = false, className,
-}: { look?: AvatarLook; scale?: number; dir?: Dir | 'left'; walk?: boolean; spin?: boolean; head?: boolean; className?: string }) {
+  look,
+  chibiId,
+  tone: _tone,
+  scale = 4,
+  dir = 'down',
+  walk = false,
+  sprint = false,
+  spin = false,
+  head = false,
+  pose = 'idle',
+  expr: _expr = 'normal',
+  rodId = null,
+  showShadow,
+  showWings = false,
+  showPet = false,
+  baseOnly = false,
+  animate,
+  className,
+}: AvatarViewProps) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const safeLook = look ?? NPC_LOOKS.npc_armorer;
-  const key = JSON.stringify(safeLook);
-  const [w, h] = head ? [HEAD[2], HEAD[3]] : [FRAME_W, FRAME_H];
-  const cw = Math.round(w * scale);
-  const ch = Math.round(h * scale);
+  const [imgReady, setImgReady] = useState(0);
+
+  const hasExplicitLook = Boolean(look);
+  const safeLook = look ?? NPC_LOOKS.npc_fisher;
+  const spriteId: ChibiSpriteId = chibiId ?? resolveChibiId(safeLook);
+
+  const npcMode = !baseOnly && (isNpcSprite(spriteId) || (hasExplicitLook && isNpcLook(safeLook)));
+  const playableId: PlayableChibiId | null = !npcMode && isPlayableChibiId(spriteId) ? spriteId : null;
+  const usePaperDoll = Boolean(playableId && hasExplicitLook && !baseOnly);
+  const useBaseOnly = Boolean(playableId && (!hasExplicitLook || baseOnly));
+
+  const effectiveLook: AvatarLook | null = usePaperDoll
+    ? safeLook
+    : useBaseOnly
+      ? EMPTY_BASE_LOOK
+      : null;
+
+  const lookSig = playableId && effectiveLook ? paperDollSignature(playableId, effectiveLook) : '';
+
+  const activeRodId = !head && rodId ? rodId : null;
+  const wingsId = showWings && !head && !baseOnly ? (safeLook.wings ?? null) : null;
+  const petId = showPet && !head && !baseOnly ? (safeLook.pet ?? null) : null;
+
+  const shouldAnimate = animate ?? (!head || walk || sprint || spin);
+  const cw = head
+    ? Math.round(HEAD_SIZE * scale)
+    : activeRodId
+      ? Math.round((FRAME_W + 24) * scale)
+      : Math.round(FRAME_W * scale);
+  const ch = head
+    ? Math.round(HEAD_SIZE * scale)
+    : activeRodId
+      ? Math.round((FRAME_H + 4) * scale)
+      : Math.round(FRAME_H * scale);
 
   useEffect(() => {
-    const out = ref.current!.getContext('2d')!;
-    const tmp = document.createElement('canvas');
-    tmp.width = Math.round(FRAME_W * scale);
-    tmp.height = Math.round(FRAME_H * scale);
-    const c = tmp.getContext('2d')!;
-    const order: (Dir | 'left')[] = ['down', 'side', 'up', 'left'];
-    let tick = 0;
-    const draw = () => {
-      const d = spin ? order[Math.floor(tick / 8) % 4] : dir;
-      const f = walk ? [1, 0, 2, 0][tick % 4] : 0;
-      c.clearRect(0, 0, tmp.width, tmp.height);
-      drawAvatar(c, 0, 0, safeLook, d === 'left' ? 'side' : d, f, scale);
-      outlineFrame(c, 0, 0, tmp.width, tmp.height, outlineT(scale));
-      const [sx, sy] = head ? [HEAD[0] * scale, HEAD[1] * scale] : [0, 0];
-      out.imageSmoothingEnabled = true;
-      out.clearRect(0, 0, cw, ch);
-      out.save();
-      if (d === 'left') {
-        out.translate(cw, 0);
-        out.scale(-1, 1);
-      }
-      out.drawImage(tmp, sx, sy, cw, ch, 0, 0, cw, ch);
-      out.restore();
-      tick++;
-    };
-    draw();
-    if (!walk && !spin) return;
-    const id = setInterval(draw, 140);
-    return () => clearInterval(id);
-  }, [key, scale, dir, walk, spin, head, cw, ch]);
+    const canvasEl = ref.current;
+    if (!canvasEl) return;
 
-  return <canvas ref={ref} width={cw} height={ch} className={`avatar-canvas ${className ?? ''}`} />;
+    const dpr = Math.min(2.5, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+    const rw = Math.max(1, Math.round(cw * dpr));
+    const rh = Math.max(1, Math.round(ch * dpr));
+    if (canvasEl.width !== rw) canvasEl.width = rw;
+    if (canvasEl.height !== rh) canvasEl.height = rh;
+
+    const out = canvasEl.getContext('2d');
+    if (!out) return;
+
+    let alive = true;
+    const onReady = () => {
+      if (alive) setImgReady((n) => n + 1);
+    };
+
+    let img: HTMLImageElement | null = null;
+    let isBackView = false;
+
+    if (playableId) {
+      // Luôn dùng mannequin gốc `base_<id>.png` — góc nhìn sau lưng do Paper-Doll dựng đồng bộ 100%!
+      img = getChibiBaseImage(playableId, onReady);
+      isBackView = !spin && dir === 'up';
+    } else {
+      const frontImg = getChibiImage(spriteId, onReady);
+      const backImg = !spin && dir === 'up' ? getChibiBackImage(spriteId, onReady) : null;
+      isBackView = Boolean(!spin && dir === 'up' && backImg);
+      img = isBackView && backImg ? backImg : frontImg;
+    }
+
+    // Giữ canvas trong suốt sạch sẽ trong vài mili-giây chờ tải PNG (không nháy hình cũ)
+    if (!img) {
+      out.clearRect(0, 0, rw, rh);
+      return () => {
+        alive = false;
+      };
+    }
+
+    const natW = img.naturalWidth || 384;
+    const natH = img.naturalHeight || 480;
+    const renderScale = scale * dpr;
+    const action: RigAction = sprint
+      ? 'sprint'
+      : walk || pose === 'walk'
+        ? 'walk'
+        : pose === 'cast'
+          ? 'cast'
+          : pose === 'reel'
+            ? 'reel'
+            : pose === 'catch'
+              ? 'catch'
+              : pose === 'hold'
+                ? 'hold'
+                : 'idle';
+
+    // Dựng sẵn Paper-Doll layers (đã cache O(1) LRU) cho headshot / toàn thân
+    const dollLayers =
+      playableId && effectiveLook && (usePaperDoll || (useBaseOnly && isBackView))
+        ? getPaperDollLayers(img, playableId, effectiveLook)
+        : null;
+
+    // Giữ kích thước nhân vật nhất quán theo khung chuẩn FRAME_W×FRAME_H dù canvas mở rộng cho cần câu
+    const baseW = FRAME_W * renderScale;
+    const baseH = FRAME_H * renderScale;
+    const fit = Math.min((baseW * 0.99) / natW, (baseH * 0.88) / natH);
+    const drawW = natW * fit;
+    const drawH = natH * fit;
+
+    const t0 = performance.now();
+    let lastDraw = t0;
+    let rafId = 0;
+
+    const drawFrame = (now: number) => {
+      const elapsed = shouldAnimate ? (now - t0) / 1000 : 0;
+      const facingLeft = spin ? Math.floor(elapsed / 1.6) % 2 === 1 : dir === 'left';
+
+      out.imageSmoothingEnabled = true;
+      out.imageSmoothingQuality = 'high';
+      out.clearRect(0, 0, rw, rh);
+
+      if (head) {
+        const src: HTMLImageElement | HTMLCanvasElement = dollLayers
+          ? isBackView
+            ? dollLayers.backFull
+            : dollLayers.frontFull
+          : img!;
+        const srcW = src instanceof HTMLCanvasElement ? src.width : src.naturalWidth || 384;
+        const srcH = src instanceof HTMLCanvasElement ? src.height : src.naturalHeight || 480;
+
+        let [fx, fy, fw, fh] = playableId
+          ? CHIBI_BASE_HEAD_CROP[playableId]
+          : (CHIBI_HEAD_CROP[spriteId] ?? [0.18, 0.06, 0.64, 0.52]);
+
+        // Mở nhẹ không gian phía trên khi nhân vật đang đội mũ để không cắt chóp mũ/vương miện
+        if (usePaperDoll && safeLook.hat) {
+          const lift = Math.min(fy, 0.032);
+          fy -= lift;
+          fh = Math.min(1 - fy, fh + lift);
+        }
+
+        const sx = fx * srcW;
+        const sy = fy * srcH;
+        const sw = fw * srcW;
+        const sh = fh * srcH;
+
+        // Cắt vuông chuẩn giữa khuôn mặt (cover fit giữ nguyên tỉ lệ, không méo hình)
+        const dstAspect = rw / rh;
+        const srcAspect = sw / sh;
+        let cropX = sx;
+        let cropY = sy;
+        let cropW = sw;
+        let cropH = sh;
+        if (srcAspect > dstAspect) {
+          cropW = sh * dstAspect;
+          cropX = sx + (sw - cropW) / 2;
+        } else {
+          cropH = sw / dstAspect;
+          cropY = sy + (sh - cropH) / 2;
+        }
+
+        const bob = shouldAnimate ? Math.sin(elapsed * 2.8) * rh * 0.012 : 0;
+
+        out.save();
+        if (facingLeft) {
+          out.translate(rw, 0);
+          out.scale(-1, 1);
+        }
+        out.filter = 'none';
+        out.drawImage(src, cropX, cropY, cropW, cropH, 0, bob, rw, rh);
+        out.restore();
+        return;
+      }
+
+      // ---- Chế độ toàn thân (4-Part Articulated Hybrid Studio Paper-Doll Rig) ----
+      const cx = activeRodId ? (facingLeft ? rw * 0.56 : rw * 0.44) : rw * 0.5;
+      const groundY = rh * 0.94;
+
+      // 1. Vẽ cánh vỗ mềm phía sau vai chibi
+      if (wingsId) {
+        const flap = shouldAnimate ? Math.sin(elapsed * 4.0) : 0.12;
+        out.save();
+        out.filter = 'none';
+        out.translate(cx, groundY - drawH * 0.44);
+        if (facingLeft) out.scale(-1, 1);
+        drawWingsVector(out, wingsId, 0, 0, 0.56 * renderScale, flap);
+        out.restore();
+      }
+
+      // 2. Vẽ nhân vật 2D Chibi đa khớp + trang phục Paper-Doll + bóng đất + cần câu gắn khớp tay!
+      const rigViewDir = isBackView ? 'back' : dir === 'left' || dir === 'side' ? 'side' : 'front';
+      drawRiggedChibi(out, img!, {
+        spriteId,
+        look: effectiveLook,
+        usePaperDoll: Boolean(dollLayers),
+        cx,
+        groundY,
+        drawW,
+        drawH,
+        facingLeft,
+        action,
+        timeSec: elapsed,
+        rodId: activeRodId,
+        toneFilter: 'none',
+        showShadow: showShadow ?? true,
+        showFx: true,
+        isBackView,
+        viewDir: rigViewDir,
+      });
+
+      // 3. Vẽ thú cưng nhún nhảy đáng yêu bên chân chibi
+      if (petId) {
+        out.save();
+        out.filter = 'none';
+        const petX = activeRodId
+          ? facingLeft
+            ? cx + drawW * 0.48
+            : cx - drawW * 0.48
+          : facingLeft
+            ? cx - drawW * 0.46
+            : cx + drawW * 0.46;
+        drawPetVector(
+          out,
+          petId,
+          petX,
+          groundY - drawH * 0.06,
+          0.42 * renderScale,
+          shouldAnimate ? elapsed * 4.4 : 0.4,
+        );
+        out.restore();
+      }
+    };
+
+    drawFrame(t0);
+    if (!shouldAnimate) {
+      return () => {
+        alive = false;
+      };
+    }
+
+    const loop = (now: number) => {
+      if (!alive) return;
+      if (now - lastDraw >= 22) {
+        lastDraw = now;
+        drawFrame(now);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      alive = false;
+      cancelAnimationFrame(rafId);
+    };
+  }, [
+    spriteId,
+    playableId,
+    usePaperDoll,
+    useBaseOnly,
+    lookSig,
+    activeRodId,
+    showShadow,
+    wingsId,
+    petId,
+    scale,
+    dir,
+    walk,
+    sprint,
+    spin,
+    head,
+    pose,
+    shouldAnimate,
+    cw,
+    ch,
+    imgReady,
+  ]);
+
+  return (
+    <canvas
+      ref={ref}
+      style={{ width: cw, height: ch, display: 'block' }}
+      className={`avatar-canvas ${className ?? ''}`}
+    />
+  );
 }

@@ -3,7 +3,7 @@ import {
   BOT_NAMES, CHESTS, DAILY_BY_ID, DAILY_COUNT, DAILY_POOL, LOGIN_REWARDS, QUEST_GOLD, WEEK_REWARDS,
 } from '../config/meta';
 import type { DailyQuestState, GameState, Reward } from '../types';
-import { DAY_MS, WEEK_MS, dayKey, fail, hashStr, mulberry32, shuffle, weekKey, weekStart } from '../utils';
+import { DAY_MS, WEEK_MS, dayKey, fail, hashStr, mulberry32, weekKey, weekStart } from '../utils';
 import { rollBounties } from './bounty';
 import { fishWeekRollover } from './fishrank';
 import { remote, remoteEntries, remoteFinalRank } from './remote';
@@ -16,10 +16,10 @@ import { purgeExpiredItems } from './shop';
 export function rollDaily(g: GameState, today: string) {
   const taken = new Set<string>();
   const quests: DailyQuestState[] = [];
-  for (const q of shuffle([...DAILY_POOL])) {
+  for (const q of DAILY_POOL) {
     if (quests.length >= DAILY_COUNT) break;
-    if (taken.has(q.event)) continue;
-    taken.add(q.event);
+    if (taken.has(q.id)) continue;
+    taken.add(q.id);
     quests.push({ id: q.id, progress: 0, claimed: false });
   }
   g.daily = { dayKey: today, quests, points: 0, chests: [] };

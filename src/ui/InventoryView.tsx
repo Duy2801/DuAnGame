@@ -312,7 +312,7 @@ export function InventoryView() {
     cos('pet', 'Thú cưng', '🐾'),
   ];
   const dollB = [{ label: 'Tay cầm', ph: '✋', id: held && kindOf(held) !== 'use' ? held : null }, cos('neck', 'Dây chuyền', '📿'), cos('ear', 'Bông tai', '💎'), cos('face', 'Kính', '👓')];
-  const DollSlot = ({ s }: { s: { label: string; ph: string; id: string | null } }) => {
+  const DollSlot = ({ s }: { s: { label: string; ph: string; id?: string | null } }) => {
     const e = s.id ? { id: s.id, cat: catOf(s.id) } : null;
     return (
       <button

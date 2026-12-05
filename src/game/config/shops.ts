@@ -1,6 +1,6 @@
 // Đồ ở Khu Mua Sắm (cánh, thú cưng, mũ), Tiệm Câu Cá và Tiệm Diều
 
-export type CosmeticKind = 'wings' | 'hat' | 'pet' | 'top' | 'bottom' | 'shoes' | 'neck' | 'ear' | 'face';
+export type CosmeticKind = 'wings' | 'hat' | 'pet' | 'top' | 'bottom' | 'shoes' | 'neck' | 'ear' | 'face' | 'back';
 
 export interface CosmeticDef {
   id: string;
@@ -19,6 +19,8 @@ export interface CosmeticDef {
    * Món unisex vẫn có thể có dáng khác nhau cho nam/nữ — khai báo { m, f } ở COSMETIC_LOOK (art/avatar.ts).
    */
   gender?: Gender;
+  /** true = độc quyền chế tác từ Lò Rèn Huyền Thoại (không mở bán đại trà) */
+  craftOnly?: boolean;
 }
 
 export type Gender = 'm' | 'f';
@@ -44,6 +46,10 @@ export const COSMETICS: CosmeticDef[] = [
   c({ id: 'wings_demon', kind: 'wings', rarity: 'SSR', name: 'Cánh ác quỷ', emoji: '😈', speed: 0.16, xpBonus: 0.03, desc: 'Đỏ thẫm ma mị · +3% XP' }),
   c({ id: 'wings_void', kind: 'wings', rarity: 'UR', name: 'Cánh hư không', emoji: '🌌', speed: 0.2, xpBonus: 0.06, desc: 'Nuốt cả ánh sao · +6% XP' }),
   c({ id: 'wings_rainbow', kind: 'wings', rarity: 'UR', name: 'Cánh thần cầu vồng', emoji: '🌈', speed: 0.2, goldBonus: 0.06, desc: 'Bảy sắc huyền thoại · +6% vàng' }),
+  c({ id: 'wings_sunburst', kind: 'wings', rarity: 'MYTHIC', name: 'Cánh Phượng Dương Bùng Nổ', emoji: '🔥', speed: 0.22, goldBonus: 0.1, xpBonus: 0.08, desc: 'Lông vũ mặt trời vàng san hô tỏa hào quang nhật thực · +10% vàng, +8% XP' }),
+  c({ id: 'wings_galaxy_ribbon', kind: 'wings', rarity: 'MYTHIC', name: 'Dải Lụa Cánh Ngân Hà', emoji: '🌌', speed: 0.22, goldBonus: 0.08, xpBonus: 0.1, desc: 'Dải lụa tinh vân tím lam lấp lánh ánh sao băng · +8% vàng, +10% XP' }),
+  c({ id: 'wings_leviathan_crest', kind: 'wings', rarity: 'MYTHIC', name: 'Cánh Vây Hải Vương Leviathan', emoji: '🌊', speed: 0.24, goldBonus: 0.12, xpBonus: 0.08, craftOnly: true, desc: 'Độc quyền Lò Rèn Huyền Thoại — đôi vây pha lê biển sâu phát quang · +24% tốc, +12% vàng, +8% XP' }),
+  c({ id: 'wings_phoenix_crown', kind: 'wings', rarity: 'MYTHIC', name: 'Thiên Dực Phượng Hoàng Lửa', emoji: '🔥', speed: 0.24, goldBonus: 0.1, xpBonus: 0.12, craftOnly: true, desc: 'Độc quyền Lò Rèn Huyền Thoại — đôi cánh rực lửa bất diệt · +24% tốc, +10% vàng, +12% XP' }),
 
   // ---------------- thú cưng: đi theo, tăng vàng/XP
   c({ id: 'pet_chick', kind: 'pet', rarity: 'N', name: 'Gà con', emoji: '🐥', goldBonus: 0.03, xpBonus: 0.02, desc: 'Lon ton dễ thương' }),
@@ -65,19 +71,42 @@ export const COSMETICS: CosmeticDef[] = [
   c({ id: 'pet_phoenix', kind: 'pet', rarity: 'SSR', name: 'Phượng hoàng con', emoji: '🐦‍🔥', goldBonus: 0.13, xpBonus: 0.08, desc: 'Lông vũ rực lửa' }),
   c({ id: 'pet_dragon_dark', kind: 'pet', rarity: 'UR', name: 'Hắc long', emoji: '🖤', goldBonus: 0.15, xpBonus: 0.18, desc: 'Rồng đen huyền thoại' }),
   c({ id: 'pet_kitsune', kind: 'pet', rarity: 'UR', name: 'Cửu vĩ hồ', emoji: '🦊', goldBonus: 0.18, xpBonus: 0.15, desc: 'Cáo chín đuôi linh thiêng' }),
+  c({ id: 'pet_solar_phoenix', kind: 'pet', rarity: 'MYTHIC', name: 'Tiểu Phượng Hoàng Nhật Thực', emoji: '🐦‍🔥', speed: 0.04, goldBonus: 0.22, xpBonus: 0.18, desc: 'Phượng hoàng con ánh vàng hồng của Đảo Ảo Ảnh · +22% vàng, +18% XP' }),
+  c({ id: 'pet_nebula_jelly', kind: 'pet', rarity: 'UR', name: 'Sứa Tinh Vân Dạ Quang', emoji: '🪼', speed: 0.03, goldBonus: 0.16, xpBonus: 0.2, desc: 'Sứa vũ trụ phát sáng kéo đuôi bụi sao lấp lánh · +16% vàng, +20% XP' }),
 
   // ---------------- mũ
-  c({ id: 'hat_straw', kind: 'hat', rarity: 'N', name: 'Mũ rơm', emoji: '👒', def: 1, desc: 'Nông dân chính hiệu' }),
-  c({ id: 'hat_nonla', kind: 'hat', rarity: 'N', name: 'Nón lá', emoji: '🎍', def: 1, desc: 'Đậm chất Việt' }),
-  c({ id: 'hat_beanie', kind: 'hat', rarity: 'R', name: 'Mũ len đỏ', emoji: '🧶', def: 2, desc: 'Ấm áp mùa đông' }),
-  c({ id: 'hat_cap', kind: 'hat', rarity: 'R', name: 'Mũ lưỡi trai', emoji: '🧢', def: 2, desc: 'Năng động' }),
+  c({ id: 'hat_bucket_angler', kind: 'hat', rarity: 'N', name: 'Mũ Bucket Cần Thủ', emoji: '🎣', desc: 'Mũ tai bèo kaki gắn mồi câu giả cực chuẩn ngư phủ' }),
+  c({ id: 'hat_sunhat_ribbon', kind: 'hat', rarity: 'N', name: 'Mũ Rơm Ruy-Băng', emoji: '👒', desc: 'Mũ rộng vành thắt nơ lụa dịu dàng che nắng ven hồ' }),
+  c({ id: 'hat_straw', kind: 'hat', rarity: 'N', name: 'Mũ rơm', emoji: '👒', def: 1, desc: 'Mũ rơm dã ngoại thoáng mát' }),
+  c({ id: 'hat_nonla', kind: 'hat', rarity: 'N', name: 'Nón lá', emoji: '🎍', def: 1, desc: 'Đậm chất sông nước Việt Nam' }),
+  c({ id: 'hat_beanie', kind: 'hat', rarity: 'R', name: 'Mũ len đỏ', emoji: '🧶', def: 2, desc: 'Ấm áp mùa đông bên hồ băng' }),
+  c({ id: 'hat_cap', kind: 'hat', rarity: 'R', name: 'Mũ lưỡi trai', emoji: '🧢', def: 2, desc: 'Thể thao năng động' }),
+  c({ id: 'hat_cat_ears', kind: 'hat', rarity: 'R', name: 'Mũ Tai Mèo Bông', emoji: '🐱', xpBonus: 0.02, desc: 'Tai mèo mềm mịn dễ thương · +2% XP' }),
+  c({ id: 'hat_captain', kind: 'hat', rarity: 'SR', name: 'Mũ Thuyền Trưởng', emoji: '⚓', goldBonus: 0.03, desc: 'Uy phong chèo thuyền ra khơi · +3% vàng' }),
   c({ id: 'hat_bow', gender: 'f', kind: 'hat', rarity: 'R', name: 'Nơ hồng', emoji: '🎀', def: 1, xpBonus: 0.01, desc: 'Xinh xắn · +1% XP' }),
   c({ id: 'hat_wizard', kind: 'hat', rarity: 'SR', name: 'Mũ phù thủy', emoji: '🧙', def: 3, xpBonus: 0.02, desc: 'Có ngôi sao lấp lánh · +2% XP' }),
   c({ id: 'hat_knight', kind: 'hat', rarity: 'SR', name: 'Mũ hiệp sĩ', emoji: '⛑️', def: 5, desc: 'Sắt nguyên khối' }),
   c({ id: 'hat_tophat', kind: 'hat', rarity: 'SSR', name: 'Mũ chóp ảo thuật', emoji: '🎩', def: 4, goldBonus: 0.04, desc: 'Lôi ra cả thỏ lẫn vàng · +4% vàng' }),
-  c({ id: 'hat_crown', kind: 'hat', rarity: 'UR', name: 'Vương miện', emoji: '👑', def: 8, goldBonus: 0.05, xpBonus: 0.05, desc: 'Dành cho vua · +5% vàng, +5% XP' }),
+  c({ id: 'hat_crown', kind: 'hat', rarity: 'UR', name: 'Vương miện Ngư Vương', emoji: '👑', def: 8, goldBonus: 0.05, xpBonus: 0.05, desc: 'Dành cho Ngư Vương · +5% vàng, +5% XP' }),
+  c({ id: 'hat_beret_paris', kind: 'hat', rarity: 'R', name: 'Mũ Beret Pháp Thanh Lịch', emoji: '🎨', def: 1, xpBonus: 0.02, desc: 'Mũ nồi len hồng dâu đậm chất nghệ sĩ Paris · +2% XP' }),
+  c({ id: 'hat_cowboy', kind: 'hat', rarity: 'R', name: 'Mũ Cao Bồi Thảo Nguyên', emoji: '🤠', def: 2, goldBonus: 0.02, desc: 'Mũ da lộn vành cong đai khóa vàng phong trần · +2% vàng' }),
+  c({ id: 'hat_bunny_ears', kind: 'hat', rarity: 'SR', name: 'Mũ Tai Thỏ Bông Mềm', emoji: '🐰', speed: 0.02, xpBonus: 0.03, desc: 'Mũ len trắng hồng có đôi tai thỏ bông siêu cưng · +3% XP' }),
+  c({ id: 'hat_lotus_band', kind: 'hat', rarity: 'SR', name: 'Băng Đô Hoa Sen Ngọc', emoji: '🪷', goldBonus: 0.03, xpBonus: 0.02, desc: 'Băng đô ngọc bích điểm đóa sen hồng thanh tao · +3% vàng' }),
+  c({ id: 'hat_pirate', kind: 'hat', rarity: 'SSR', name: 'Mũ Thuyền Trưởng Hải Tặc', emoji: '🏴‍☠️', def: 5, goldBonus: 0.06, desc: 'Mũ ba góc viền vàng lông đỏ uy dũng săn kho báu · +6% vàng' }),
+  c({ id: 'hat_coral_tiara', kind: 'hat', rarity: 'UR', name: 'Vương Miện San Hô Ngọc Trai', emoji: '🪸', def: 7, goldBonus: 0.06, xpBonus: 0.06, desc: 'Vương miện san hô nạm ngọc trai rực rỡ của biển cả · +6% vàng & XP' }),
+  c({ id: 'hat_aurora_halo', kind: 'hat', rarity: 'MYTHIC', name: 'Vòng Hào Quang Cực Quang', emoji: '✨', def: 10, goldBonus: 0.09, xpBonus: 0.09, desc: 'Vòng tinh thể cực quang lơ lửng tỏa sáng huyền thoại · +9% vàng & XP' }),
+  c({ id: 'hat_sunset_halo', kind: 'hat', rarity: 'UR', name: 'Vòng Hào Quang Hoàng Hôn', emoji: '🌅', def: 8, goldBonus: 0.07, xpBonus: 0.06, desc: 'Vầng thái dương vàng hồng lơ lửng nạm ngọc hổ phách · +7% vàng, +6% XP' }),
+  c({ id: 'hat_starfall_tiara', kind: 'hat', rarity: 'UR', name: 'Vương Miện Sao Băng', emoji: '🌠', def: 8, goldBonus: 0.06, xpBonus: 0.07, desc: 'Vương miện pha lê tinh tú đính mảnh sao băng lam tím · +6% vàng, +7% XP' }),
+  c({ id: 'hat_master_beret', kind: 'hat', rarity: 'SR', name: 'Mũ Beret Đại Sư Cần Thủ', emoji: '👑', def: 4, goldBonus: 0.04, xpBonus: 0.04, desc: 'Mũ nồi nhung xanh viền chỉ vàng gắn huy hiệu Đại Sư · +4% vàng & XP' }),
 
-  // ---------------- áo (mặc ngoài giáp — chỉ đổi hình, chỉ số giáp giữ nguyên)
+  // ---------------- áo câu cá & thời trang
+  c({ id: 'top_angler_vest', kind: 'top', rarity: 'N', name: 'Áo Ghile Cần Thủ', emoji: '🦺', desc: 'Áo khoác nhiều túi đựng mồi chuyên nghiệp kèm dây đeo thẻ câu' }),
+  c({ id: 'top_raincoat', kind: 'top', rarity: 'N', name: 'Áo Mưa Vàng Năng Động', emoji: '🧥', desc: 'Áo khoác chống thấm màu vàng rực rỡ cho ngày mưa câu cá' }),
+  c({ id: 'top_hawaii', kind: 'top', rarity: 'N', name: 'Sơ Mi Hawaii Nhiệt Đới', emoji: '🌺', desc: 'Áo sơ mi hoa biển tươi mát, chuẩn phong cách Vịnh San Hô' }),
+  c({ id: 'top_sundress_daisy', kind: 'top', rarity: 'N', name: 'Váy Yếm Hoa Cúc', emoji: '🌼', desc: 'Váy yếm cotton nhẹ nhàng điểm hoa cúc trắng ven đầm sen' }),
+  c({ id: 'top_cozy_knit', kind: 'top', rarity: 'R', name: 'Áo Len Cổ Lọ Mùa Đông', emoji: '🧶', xpBonus: 0.02, desc: 'Áo len đan ấm áp khi săn cá vùng thác băng' }),
+  c({ id: 'top_captain_coat', kind: 'top', rarity: 'SR', name: 'Áo Khoác Thuyền Trưởng', emoji: '⚓', goldBonus: 0.03, desc: 'Áo hải quân viền vàng đầy khí chất đại dương' }),
+  c({ id: 'top_kimono_summer', kind: 'top', rarity: 'SR', name: 'Yukata Lễ Hội Đêm Hè', emoji: '🎐', goldBonus: 0.02, xpBonus: 0.02, desc: 'Trang phục lễ hội mùa hè họa tiết sóng nước & hoa sen' }),
   c({ id: 'top_tee', kind: 'top', rarity: 'N', name: 'Áo thun trắng', emoji: '👕', desc: 'Đơn giản mà đẹp' }),
   c({ id: 'top_tee_green', kind: 'top', rarity: 'N', name: 'Áo thun xanh lá', emoji: '🟩', desc: 'Tươi mát' }),
   c({ id: 'top_apron', kind: 'top', rarity: 'N', name: 'Tạp dề nhà bếp', emoji: '🧑‍🍳', desc: 'Đầu bếp tại gia' }),
@@ -101,8 +130,23 @@ export const COSMETICS: CosmeticDef[] = [
   c({ id: 'top_blouse', gender: 'f', kind: 'top', rarity: 'N', name: 'Áo blouse hồng', emoji: '🎀', desc: 'Tay phồng, cổ sen' }),
   c({ id: 'top_princess', gender: 'f', kind: 'top', rarity: 'SSR', name: 'Đầm công chúa', emoji: '👸', goldBonus: 0.03, xpBonus: 0.05, desc: 'Váy dài chấm gót lấp lánh' }),
   c({ id: 'top_holy', kind: 'top', rarity: 'UR', name: 'Thánh y ánh sáng', emoji: '✨', def: 5, goldBonus: 0.04, xpBonus: 0.08, desc: 'Giáp lễ của thánh kỵ sĩ' }),
+  c({ id: 'top_plaid_shirt', kind: 'top', rarity: 'N', name: 'Áo Sơ Mi Kẻ Caro Năng Động', emoji: '👔', desc: 'Áo sơ mi flannel kẻ caro trẻ trung, phối đồ cực dễ' }),
+  c({ id: 'top_cardigan_cream', kind: 'top', rarity: 'R', name: 'Áo Khoác Len Cardigan Kem', emoji: '🧶', xpBonus: 0.02, desc: 'Áo len dệt màu kem dịu mắt, phong cách dịu dàng · +2% XP' }),
+  c({ id: 'top_bomber_street', kind: 'top', rarity: 'R', name: 'Áo Khoác Bomber Đường Phố', emoji: '🧥', def: 1, speed: 0.02, desc: 'Áo bomber hai tông cá tính chuẩn street-style · +2% tốc độ' }),
+  c({ id: 'top_rainbow_rain', kind: 'top', rarity: 'SR', name: 'Áo Choàng Mưa Cầu Vồng', emoji: '🌈', goldBonus: 0.02, xpBonus: 0.03, desc: 'Áo choàng mưa pastel 7 sắc lấp lánh sau cơn mưa · +2% vàng, +3% XP' }),
+  c({ id: 'top_hanbok_royal', gender: 'f', kind: 'top', rarity: 'SR', name: 'Áo Hanbok Cung Đình', emoji: '👘', goldBonus: 0.03, xpBonus: 0.02, desc: 'Hanbok lụa đào thêu chỉ vàng uyển chuyển quý phái · +3% vàng, +2% XP' }),
+  c({ id: 'top_sakura_kimono', kind: 'top', rarity: 'SSR', name: 'Kimono Hoa Anh Đào Hoàng Gia', emoji: '🌸', goldBonus: 0.05, xpBonus: 0.05, desc: 'Kimono lụa hoa anh đào thắt obi gấm đỏ sang trọng · +5% vàng & XP' }),
+  c({ id: 'top_admiral_coat', kind: 'top', rarity: 'SSR', name: 'Áo Khoác Đô Đốc Đại Dương', emoji: '⚓', def: 4, goldBonus: 0.06, desc: 'Lễ phục trắng viền vàng kèm áo choàng Đô Đốc oai phong · +6% vàng' }),
+  c({ id: 'top_galaxy_tuxedo', kind: 'top', rarity: 'UR', name: 'Lễ Phục Tinh Tú Ngân Hà', emoji: '🌌', def: 5, goldBonus: 0.07, xpBonus: 0.07, desc: 'Lễ phục nhung đêm dệt ánh sao lấp lánh vũ trụ · +7% vàng & XP' }),
+  c({ id: 'top_aurora_empress', kind: 'top', rarity: 'MYTHIC', name: 'Thiên Y Cực Quang Tối Thượng', emoji: '💫', def: 8, goldBonus: 0.1, xpBonus: 0.1, desc: 'Tuyệt tác thiên y dệt từ ánh sáng cực quang bất diệt · +10% vàng & XP' }),
+  c({ id: 'top_sunset_cloak', kind: 'top', rarity: 'UR', name: 'Áo Choàng Ảo Ảnh Hoàng Hôn', emoji: '🌇', def: 6, goldBonus: 0.08, xpBonus: 0.07, desc: 'Áo choàng lụa hoàng hôn chuyển sắc cam đào viền vàng ròng · +8% vàng, +7% XP' }),
+  c({ id: 'top_nebula_coat', kind: 'top', rarity: 'MYTHIC', name: 'Lễ Phục Tinh Vân Vô Cực', emoji: '🌌', def: 8, goldBonus: 0.09, xpBonus: 0.11, desc: 'Áo khoác dạ hội ngân hà lấp lánh bầu trời sao băng · +9% vàng, +11% XP' }),
+  c({ id: 'top_master_jacket', kind: 'top', rarity: 'SSR', name: 'Áo Khoác Đại Sư Biển Cả', emoji: '🧥', def: 5, speed: 0.03, goldBonus: 0.06, xpBonus: 0.05, desc: 'Áo khoác hải quân hoàng gia thêu huân chương Đại Sư · +6% vàng, +5% XP' }),
 
   // ---------------- quần / váy
+  c({ id: 'bottom_waders', kind: 'bottom', rarity: 'N', name: 'Quần Yếm Lội Nước', emoji: '👖', desc: 'Quần chống thấm chuyên dụng đứng mép nước câu cá cả ngày' }),
+  c({ id: 'bottom_beach_shorts', kind: 'bottom', rarity: 'N', name: 'Quần Short Biển Xanh', emoji: '🩳', desc: 'Thoải mái, thoáng mát khi đi câu Vịnh San Hô' }),
+  c({ id: 'bottom_denim_skirt', kind: 'bottom', rarity: 'N', name: 'Chân Váy Jean Xòe', emoji: '👗', desc: 'Chân váy năng động phối hợp với mọi kiểu áo' }),
   c({ id: 'bottom_shorts', kind: 'bottom', rarity: 'N', name: 'Quần short', emoji: '🩳', desc: 'Mát mẻ ngày hè' }),
   c({ id: 'bottom_jeans', kind: 'bottom', rarity: 'N', name: 'Quần jean', emoji: '👖', desc: 'Bụi bặm, năng động' }),
   c({ id: 'bottom_khaki', kind: 'bottom', rarity: 'N', name: 'Quần kaki', emoji: '🟫', desc: 'Gọn gàng' }),
@@ -112,8 +156,18 @@ export const COSMETICS: CosmeticDef[] = [
   c({ id: 'bottom_white', kind: 'bottom', rarity: 'SR', name: 'Quần lụa trắng', emoji: '🤍', goldBonus: 0.01, desc: 'Đi cùng áo dài' }),
   c({ id: 'bottom_cargo', gender: 'm', kind: 'bottom', rarity: 'R', name: 'Quần túi hộp', emoji: '🪖', def: 1, desc: 'Bụi bặm phong trần · +1 phòng thủ' }),
   c({ id: 'bottom_gown', gender: 'f', kind: 'bottom', rarity: 'SSR', name: 'Váy dạ hội tím', emoji: '💜', goldBonus: 0.03, desc: 'Lấp lánh ánh sao' }),
+  c({ id: 'bottom_sport_shorts', kind: 'bottom', rarity: 'N', name: 'Quần Short Thể Thao Năng Động', emoji: '🩳', speed: 0.01, desc: 'Quần short viền sọc thoáng nhẹ chạy dọc bờ hồ · +1% tốc độ' }),
+  c({ id: 'bottom_ripped_jeans', kind: 'bottom', rarity: 'R', name: 'Quần Jean Rách Cá Tính', emoji: '👖', speed: 0.02, desc: 'Quần denim rách gối cực ngầu đậm chất đường phố · +2% tốc độ' }),
+  c({ id: 'bottom_plaid_skirt', gender: 'f', kind: 'bottom', rarity: 'SR', name: 'Chân Váy Caro Học Viện', emoji: '🎀', goldBonus: 0.02, xpBonus: 0.02, desc: 'Váy xếp ly kẻ caro đỏ vàng phong cách học viện · +2% vàng & XP' }),
+  c({ id: 'bottom_mermaid_skirt', gender: 'f', kind: 'bottom', rarity: 'SSR', name: 'Chân Váy Tiên Cá Ngọc Trai', emoji: '🧜‍♀️', goldBonus: 0.04, xpBonus: 0.03, desc: 'Váy đuôi cá ánh ngọc bích điểm chuỗi ngọc trai biển · +4% vàng, +3% XP' }),
+  c({ id: 'bottom_imperial_silk', kind: 'bottom', rarity: 'UR', name: 'Quần Lụa Thêu Rồng Đế Vương', emoji: '🐉', def: 4, goldBonus: 0.06, xpBonus: 0.05, desc: 'Quần lụa gấm đỏ thêu mây rồng vàng chuẩn hoàng tộc · +6% vàng, +5% XP' }),
+  c({ id: 'bottom_nebula_skirt', gender: 'f', kind: 'bottom', rarity: 'MYTHIC', name: 'Váy Tinh Vân Ngân Hà', emoji: '🌌', speed: 0.04, goldBonus: 0.08, xpBonus: 0.08, desc: 'Váy tầng tinh vân lấp lánh cả dải ngân hà · +8% vàng & XP' }),
+  c({ id: 'bottom_sunset_silk', kind: 'bottom', rarity: 'SSR', name: 'Quần Lụa Ánh Dương', emoji: '🧡', speed: 0.03, goldBonus: 0.05, xpBonus: 0.04, desc: 'Lụa đào hoàng hôn thắt đai vàng óng nhẹ bước trên biển gương · +5% vàng, +4% XP' }),
+  c({ id: 'bottom_starfall_silk', kind: 'bottom', rarity: 'UR', name: 'Quần Lụa Tinh Vân Sao Băng', emoji: '💫', speed: 0.04, goldBonus: 0.06, xpBonus: 0.07, desc: 'Lụa chàm đêm dệt chỉ bạc tinh tú dành cho cả nam & nữ · +6% vàng, +7% XP' }),
 
   // ---------------- giày
+  c({ id: 'shoes_rain_boots', kind: 'shoes', rarity: 'N', name: 'Ủng Cao Su Câu Cá', emoji: '🥾', speed: 0.02, desc: 'Ủng chống trơn trượt ven bến gỗ & bờ đá ẩm ướt' }),
+  c({ id: 'shoes_sandals', kind: 'shoes', rarity: 'N', name: 'Sandal Bãi Biển', emoji: '🩴', speed: 0.02, desc: 'Nhẹ chân dạo bước trên bờ cát mịn' }),
   c({ id: 'shoes_sneaker', kind: 'shoes', rarity: 'N', name: 'Giày thể thao', emoji: '👟', speed: 0.02, desc: 'Chạy êm chân' }),
   c({ id: 'shoes_boots', kind: 'shoes', rarity: 'R', name: 'Bốt da nâu', emoji: '🥾', def: 1, speed: 0.01, desc: 'Leo núi thoải mái' }),
   c({ id: 'shoes_red', gender: 'f', kind: 'shoes', rarity: 'R', name: 'Giày đỏ', emoji: '👠', speed: 0.03, desc: 'Nổi bật giữa đám đông' }),
@@ -121,8 +175,18 @@ export const COSMETICS: CosmeticDef[] = [
   c({ id: 'shoes_black', kind: 'shoes', rarity: 'SR', name: 'Bốt chiến binh', emoji: '🖤', def: 2, speed: 0.03, desc: 'Đế thép chắc chắn' }),
   c({ id: 'shoes_gold', kind: 'shoes', rarity: 'SSR', name: 'Giày vàng', emoji: '✨', speed: 0.05, goldBonus: 0.02, desc: 'Bước tới đâu vàng tới đó' }),
   c({ id: 'shoes_glass', gender: 'f', kind: 'shoes', rarity: 'UR', name: 'Giày thủy tinh', emoji: '🩵', speed: 0.07, xpBonus: 0.04, desc: 'Của nàng công chúa' }),
+  c({ id: 'shoes_shark_slides', kind: 'shoes', rarity: 'N', name: 'Dép Lê Cá Mập Siêu Cưng', emoji: '🦈', speed: 0.02, desc: 'Dép đi biển hình chú cá mập há miệng cực êm chân · +2% tốc độ' }),
+  c({ id: 'shoes_canvas_cream', kind: 'shoes', rarity: 'N', name: 'Giày Vải Canvas Kem', emoji: '👟', speed: 0.02, desc: 'Giày vải màu kem tối giản, hợp mọi phong cách dạo phố · +2% tốc độ' }),
+  c({ id: 'shoes_neon_sneaker', kind: 'shoes', rarity: 'R', name: 'Giày Sneaker Neon Đường Phố', emoji: '⚡', speed: 0.04, xpBonus: 0.01, desc: 'Sneaker đen đế phát sáng neon siêu nổi bật · +4% tốc độ' }),
+  c({ id: 'shoes_pearl_heels', gender: 'f', kind: 'shoes', rarity: 'SR', name: 'Giày Ngọc Trai Quý Cô', emoji: '👠', speed: 0.04, goldBonus: 0.02, desc: 'Giày cao gót lụa hồng quai ngọc trai sang chảnh · +4% tốc độ, +2% vàng' }),
+  c({ id: 'shoes_arctic_boots', kind: 'shoes', rarity: 'SR', name: 'Bốt Tuyết Lông Cừu Bắc Cực', emoji: '🥾', def: 3, speed: 0.04, desc: 'Bốt lót lông cừu trắng ấm áp vượt băng giá · +3 phòng thủ, +4% tốc độ' }),
+  c({ id: 'shoes_hermes_wings', kind: 'shoes', rarity: 'SSR', name: 'Giày Cánh Thần Hermes', emoji: '🪽', speed: 0.08, xpBonus: 0.04, desc: 'Đôi hài vàng mọc cánh trắng lướt đi như gió · +8% tốc độ, +4% XP' }),
+  c({ id: 'shoes_aurora_royal', kind: 'shoes', rarity: 'MYTHIC', name: 'Hài Tinh Tú Cực Quang', emoji: '🌟', speed: 0.11, goldBonus: 0.06, xpBonus: 0.06, desc: 'Hài pha lê ánh cực quang bước chân lưu lại ánh sao · +11% tốc độ, +6% vàng & XP' }),
+  c({ id: 'shoes_sunset_sandals', kind: 'shoes', rarity: 'SSR', name: 'Sandal Gương Vàng', emoji: '🩴', speed: 0.07, goldBonus: 0.04, xpBonus: 0.03, desc: 'Sandal quai lụa vàng hồng lướt êm trên bãi cát hoàng hôn · +7% tốc độ, +4% vàng' }),
+  c({ id: 'shoes_starlight_boots', kind: 'shoes', rarity: 'SSR', name: 'Bốt Ánh Sao Ngân Hà', emoji: '🥾', def: 3, speed: 0.08, goldBonus: 0.03, xpBonus: 0.04, desc: 'Bốt da chàm viền pha lê lam tỏa ánh sao mỗi bước chân · +8% tốc độ, +4% XP' }),
 
-  // ---------------- trang sức
+  // ---------------- trang sức & kính
+  c({ id: 'face_angler_shades', kind: 'face', rarity: 'N', name: 'Kính Phân Cực Cần Thủ', emoji: '🕶️', desc: 'Chống chói mặt nước, nhìn rõ bóng cá bơi dưới đáy hồ' }),
   c({ id: 'face_round', kind: 'face', rarity: 'N', name: 'Kính tròn', emoji: '👓', desc: 'Thư sinh' }),
   c({ id: 'ear_gold', kind: 'ear', rarity: 'R', name: 'Bông tai vàng', emoji: '🟡', goldBonus: 0.01, desc: '+1% vàng' }),
   c({ id: 'neck_gold', kind: 'neck', rarity: 'R', name: 'Dây chuyền vàng', emoji: '📿', goldBonus: 0.02, desc: '+2% vàng' }),
@@ -140,6 +204,26 @@ export const COSMETICS: CosmeticDef[] = [
   c({ id: 'face_gold', kind: 'face', rarity: 'SSR', name: 'Kính gọng vàng', emoji: '🧐', goldBonus: 0.03, xpBonus: 0.02, desc: 'Phong thái quý tộc' }),
   c({ id: 'ear_star', kind: 'ear', rarity: 'SSR', name: 'Bông tai sao băng', emoji: '🌠', xpBonus: 0.04, desc: 'Lấp lánh như sao trời' }),
   c({ id: 'ear_diamond', kind: 'ear', rarity: 'UR', name: 'Bông tai kim cương', emoji: '💠', goldBonus: 0.04, xpBonus: 0.04, desc: 'Cặp đôi với dây chuyền kim cương' }),
+  c({ id: 'face_cat_eye', kind: 'face', rarity: 'R', name: 'Kính Mắt Mèo Thời Thượng', emoji: '🕶️', goldBonus: 0.02, desc: 'Kính gọng mắt mèo quyến rũ đậm chất fashionista · +2% vàng' }),
+  c({ id: 'face_venice_mask', kind: 'face', rarity: 'SSR', name: 'Mặt Nạ Dạ Hội Venice', emoji: '🎭', goldBonus: 0.04, xpBonus: 0.04, desc: 'Mặt nạ dạ vũ chạm vàng nạm ruby đầy bí ẩn · +4% vàng & XP' }),
+  c({ id: 'neck_pearl_strand', kind: 'neck', rarity: 'SR', name: 'Chuỗi Ngọc Trai Biển Đông', emoji: '📿', goldBonus: 0.03, xpBonus: 0.02, desc: 'Chuỗi ngọc trai biển sâu sáng bóng quý phái · +3% vàng, +2% XP' }),
+  c({ id: 'neck_ocean_heart', kind: 'neck', rarity: 'MYTHIC', name: 'Trái Tim Đại Dương Huyền Thoại', emoji: '💙', goldBonus: 0.09, xpBonus: 0.09, desc: 'Viên lam ngọc hình trái tim huyền thoại viền kim cương · +9% vàng & XP' }),
+  c({ id: 'ear_coral_drop', kind: 'ear', rarity: 'SR', name: 'Khuyên San Hô Hoàng Hôn', emoji: '🪸', goldBonus: 0.02, xpBonus: 0.02, desc: 'Khuyên tai nhánh san hô cam hồng điểm ngọc trai · +2% vàng & XP' }),
+  c({ id: 'neck_sun_crystal', kind: 'neck', rarity: 'SSR', name: 'Dây Chuyền Tinh Thể Mặt Trời', emoji: '☀️', goldBonus: 0.06, xpBonus: 0.04, desc: 'Viên pha lê hổ phách nhốt tia nắng nhật thực ấm áp · +6% vàng, +4% XP' }),
+  c({ id: 'ear_astral_drop', kind: 'ear', rarity: 'SSR', name: 'Khuyên Tai Giọt Tinh Tú', emoji: '✨', goldBonus: 0.04, xpBonus: 0.05, desc: 'Giọt pha lê ánh trăng lơ lửng đung đưa theo gió đêm · +4% vàng, +5% XP' }),
+  c({ id: 'face_aurora_shades', kind: 'face', rarity: 'SR', name: 'Kính Râm Cực Quang', emoji: '🕶️', goldBonus: 0.03, xpBonus: 0.03, desc: 'Tròng phân cực chuyển sắc cực quang chuẩn Đại Sư Cần Thủ · +3% vàng & XP' }),
+
+  // ---------------- ba-lô / giỏ cá đeo lưng
+  c({ id: 'back_creel', kind: 'back', rarity: 'N', name: 'Giỏ Đựng Cá Đan Mây', emoji: '🧺', desc: 'Giỏ mây truyền thống đeo hông giữ cá tươi rói' }),
+  c({ id: 'back_tackle_pack', kind: 'back', rarity: 'N', name: 'Ba-lô Đồ Câu Chuyên Dụng', emoji: '🎒', speed: 0.02, desc: 'Ba-lô gọn nhẹ đựng đủ hộp mồi và phụ kiện câu' }),
+  c({ id: 'back_rod_tube', kind: 'back', rarity: 'R', name: 'Ống Đựng Cần Thể Thao', emoji: '筒', speed: 0.03, desc: 'Ống đeo chéo chống sốc dành cho dân câu chuyên nghiệp' }),
+  c({ id: 'back_lifebuoy', kind: 'back', rarity: 'R', name: 'Phao Cứu Sinh Đỏ Trắng', emoji: '🛟', goldBonus: 0.02, desc: 'Phụ kiện biển cả siêu nổi bật khi đi tàu ra khơi' }),
+  c({ id: 'back_shark_pack', kind: 'back', rarity: 'SR', name: 'Ba-lô Cá Mập Nhồi Bông', emoji: '🦈', goldBonus: 0.03, xpBonus: 0.03, desc: 'Chú cá mập xanh ôm lưng cực dễ thương · +3% vàng & XP' }),
+  c({ id: 'back_cat_plush', kind: 'back', rarity: 'SR', name: 'Ba-lô Mèo Con Ôm Lưng', emoji: '🐱', goldBonus: 0.03, xpBonus: 0.03, desc: 'Chú mèo cam bông mềm bám chặt sau lưng cực đáng yêu · +3% vàng & XP' }),
+  c({ id: 'back_panda_pack', kind: 'back', rarity: 'SR', name: 'Ba-lô Gấu Trúc Bông', emoji: '🐼', speed: 0.03, xpBonus: 0.04, desc: 'Gấu trúc bông ôm cành trúc xanh đi câu cùng bạn · +3% tốc độ, +4% XP' }),
+  c({ id: 'back_treasure_chest', kind: 'back', rarity: 'SSR', name: 'Rương Kho Báu Đeo Lưng', emoji: '💰', def: 3, goldBonus: 0.07, desc: 'Rương vàng đầy ắp châu báu hải tặc tỏa sáng rực rỡ · +7% vàng' }),
+  c({ id: 'back_aurora_orb', kind: 'back', rarity: 'MYTHIC', name: 'Tinh Cầu Cực Quang Hộ Thể', emoji: '🔮', speed: 0.06, goldBonus: 0.09, xpBonus: 0.09, desc: 'Tinh cầu vũ trụ xoay vòng cực quang bảo hộ huyền thoại · +6% tốc độ, +9% vàng & XP' }),
+  c({ id: 'back_trophy_quiver', kind: 'back', rarity: 'SSR', name: 'Ống Cần Vinh Danh Vàng', emoji: '🏆', def: 3, speed: 0.04, goldBonus: 0.06, xpBonus: 0.05, desc: 'Ống đeo lưng mạ vàng gắn cúp quán quân của Đại Sư Cần Thủ · +6% vàng, +5% XP' }),
 ];
 
 export const COSMETIC_BY_ID = Object.fromEntries(COSMETICS.map((c) => [c.id, c]));

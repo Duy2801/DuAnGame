@@ -59,6 +59,24 @@ begin
   return false;
 end $$;
 
+-- true = thao tác ghi nội bộ hợp pháp từ RPC SECURITY DEFINER trên server (vd: redeem_giftcode, fish_finish)
+create or replace function public.nt_is_server_write()
+returns boolean language sql stable set search_path = ''
+as $$ select coalesce(current_setting('nt.server_write', true), '') = '1' $$;
+
+-- loại bỏ ký tự điều khiển / BiDi override chống giả mạo hiển thị tên
+create or replace function public.nt_clean_text(p_text text, p_max int)
+returns text language sql immutable set search_path = ''
+as $$
+  select left(
+    trim(regexp_replace(
+      regexp_replace(coalesce(p_text, ''), E'[\\x00-\\x1F\\x7F\\u202A-\\u202E\\u2066-\\u2069\\u200B-\\u200F\\uFEFF]', '', 'g'),
+      '\s+', ' ', 'g'
+    )),
+    greatest(0, coalesce(p_max, 24))
+  )
+$$;
+
 -- ================================================================ auth.users: kiểm tra tài khoản mới
 
 create or replace function public.nt_auth_user_check()
@@ -127,21 +145,39 @@ as $$
 declare
   real_name text;
 begin
+  new.name := public.nt_clean_text(new.name, 24);
+  if public.nt_is_client() and not public.nt_is_server_write() then
+    if lower(new.name) ~ '(^|[\s\[\(])(admin|administrator|gm|gamemaster|system|moderator|support)([\s\]\)]|$)' then
+      raise exception 'Tên hiển thị chứa từ khóa hệ thống bị cấm' using errcode = 'check_violation';
+    end if;
+  end if;
+
   if tg_op = 'UPDATE' then
     -- username không bao giờ đổi
     new.username := old.username;
     new.user_id := old.user_id;
-    -- nhảy cấp quá nhanh = sửa save. Lần đẩy đầu tiên (name còn trống) được mang cấp từ save offline cũ, nhưng tối đa cấp 50.
-    if public.nt_is_client() and (
-         (old.name <> '' and new.level > old.level + 20)
-      or (old.name = '' and new.level > 50)) then
-      raise exception 'Cấp tăng bất thường (% → %)', old.level, new.level using errcode = 'check_violation';
+    if public.nt_is_client() and not public.nt_is_server_write() then
+      if new.level < old.level then
+        raise exception 'Cấp độ không thể giảm (% → %)', old.level, new.level using errcode = 'check_violation';
+      end if;
+      -- chặn spam tăng cấp liên tục (< 2s)
+      if new.level > old.level and old.updated_at > now() - interval '2 seconds' then
+        raise exception 'Cập nhật cấp độ quá nhanh' using errcode = 'P0429';
+      end if;
+      -- nhảy cấp quá nhanh = sửa save. Lần đẩy đầu tiên (name còn trống) tối đa cấp 50; sau đó tối đa +5 cấp/lần.
+      if (old.name <> '' and new.level > old.level + 5)
+         or (old.name = '' and new.level > 50) then
+        raise exception 'Cấp tăng bất thường (% → %)', old.level, new.level using errcode = 'check_violation';
+      end if;
     end if;
   else
     select coalesce(u.raw_user_meta_data ->> 'username', split_part(u.email, '@', 1))
       into real_name from auth.users u where u.id = new.user_id;
     if real_name is not null then
       new.username := real_name;
+    end if;
+    if public.nt_is_client() and not public.nt_is_server_write() and new.level > 50 then
+      raise exception 'Cấp độ khởi tạo không hợp lệ (% > 50)', new.level using errcode = 'check_violation';
     end if;
   end if;
   new.updated_at := now();
@@ -160,15 +196,20 @@ as $$
 declare
   new_gold numeric;
   new_gems numeric;
+  new_shells numeric;
+  new_res int;
   new_level int;
   old_gold numeric;
   old_gems numeric;
+  old_shells numeric;
   old_level int;
   sec_diff numeric;
   max_gold_gain numeric;
   max_gems_gain numeric;
+  max_shells_gain numeric;
   inv_k text;
   inv_v jsonb;
+  inv_cnt int := 0;
 begin
   if tg_op = 'UPDATE' then
     new.user_id := old.user_id;
@@ -178,17 +219,37 @@ begin
     raise exception 'data phải là object JSON' using errcode = 'check_violation';
   end if;
 
-  -- Chỉ kiểm tra chặt chẽ khi gọi từ client (người chơi qua REST API/Supabase Client)
-  if public.nt_is_client() then
-    -- Chống spam / bot gửi save quá nhanh (dưới 400ms)
-    if tg_op = 'UPDATE' and old.updated_at > now() - interval '400 milliseconds' then
+  -- Chỉ kiểm tra chặt chẽ khi gọi từ client (bỏ qua khi RPC tin cậy như redeem_giftcode tự cập nhật)
+  if public.nt_is_client() and not public.nt_is_server_write() then
+    -- Chống spam / bot gửi save quá nhanh (dưới 1.5s)
+    if tg_op = 'UPDATE' and old.updated_at > now() - interval '1500 milliseconds' then
       raise exception 'Lưu tiến trình quá nhanh, vui lòng đợi giây lát' using errcode = 'P0429';
     end if;
 
-    -- Kiểm tra cấu trúc cơ bản
+    -- Xác thực kiểu số chặt chẽ (chặn tiêm chuỗi 'NaN' / 'Infinity' / object)
+    if (new.data ? 'gold') and jsonb_typeof(new.data -> 'gold') <> 'number' then
+      raise exception 'Trường gold phải là số hợp lệ' using errcode = 'check_violation';
+    end if;
+    if (new.data ? 'gems') and jsonb_typeof(new.data -> 'gems') <> 'number' then
+      raise exception 'Trường gems phải là số hợp lệ' using errcode = 'check_violation';
+    end if;
+    if (new.data ? 'shells') and jsonb_typeof(new.data -> 'shells') <> 'number' then
+      raise exception 'Trường shells phải là số hợp lệ' using errcode = 'check_violation';
+    end if;
+    if (new.data ? 'rodBoxResonance') and jsonb_typeof(new.data -> 'rodBoxResonance') <> 'number' then
+      raise exception 'Trường rodBoxResonance phải là số hợp lệ' using errcode = 'check_violation';
+    end if;
+    if jsonb_typeof(new.data -> 'player') = 'object'
+       and ((new.data -> 'player') ? 'level')
+       and jsonb_typeof(new.data -> 'player' -> 'level') <> 'number' then
+      raise exception 'Trường player.level phải là số hợp lệ' using errcode = 'check_violation';
+    end if;
+
     new_gold := coalesce((new.data ->> 'gold')::numeric, 0);
     new_gems := coalesce((new.data ->> 'gems')::numeric, 0);
-    new_level := coalesce((new.data -> 'player' ->> 'level')::int, 1);
+    new_shells := coalesce((new.data ->> 'shells')::numeric, 0);
+    new_res := coalesce(floor((new.data ->> 'rodBoxResonance')::numeric)::int, 0);
+    new_level := coalesce(floor((new.data -> 'player' ->> 'level')::numeric)::int, 1);
 
     if new_gold < 0 or new_gold > 1000000000000 then
       raise exception 'Số dư vàng không hợp lệ (%): vượt ngưỡng cho phép', new_gold using errcode = 'check_violation';
@@ -196,15 +257,40 @@ begin
     if new_gems < 0 or new_gems > 10000000 then
       raise exception 'Số dư kim cương không hợp lệ (%): vượt ngưỡng cho phép', new_gems using errcode = 'check_violation';
     end if;
+    if new_shells < 0 or new_shells > 10000000 then
+      raise exception 'Số dư Sò Biển không hợp lệ (%): vượt ngưỡng cho phép', new_shells using errcode = 'check_violation';
+    end if;
+    if new_res < 0 or new_res > 100 then
+      raise exception 'Điểm Cộng Hưởng không hợp lệ (%): chỉ từ 0 đến 100', new_res using errcode = 'check_violation';
+    end if;
     if new_level < 1 or new_level > 100 then
       raise exception 'Cấp độ không hợp lệ (%): chỉ từ 1 đến 100', new_level using errcode = 'check_violation';
     end if;
 
+    -- Chặn tài khoản mới bơm max tiền/cấp ngay ở lần lưu đầu tiên (INSERT)
+    if tg_op = 'INSERT' then
+      if new_gold > 2000000
+         and not exists (select 1 from public.wallets w where w.user_id = new.user_id and w.gold >= new_gold) then
+        raise exception 'Số dư vàng khởi tạo vượt ngưỡng cho phép (% > 2.000.000)', new_gold using errcode = 'check_violation';
+      end if;
+      if new_gems > 5000
+         and not exists (select 1 from public.wallets w where w.user_id = new.user_id and w.gems >= new_gems) then
+        raise exception 'Số dư kim cương khởi tạo vượt ngưỡng cho phép (% > 5.000)', new_gems using errcode = 'check_violation';
+      end if;
+      if new_shells > 10000 then
+        raise exception 'Số dư Sò Biển khởi tạo vượt ngưỡng cho phép (% > 10.000)', new_shells using errcode = 'check_violation';
+      end if;
+      if new_level > 50 then
+        raise exception 'Cấp độ khởi tạo vượt ngưỡng cho phép (% > 50)', new_level using errcode = 'check_violation';
+      end if;
+    end if;
+
     -- Kiểm tra đột biến khi cập nhật
     if tg_op = 'UPDATE' then
-      old_gold := coalesce((old.data ->> 'gold')::numeric, 0);
-      old_gems := coalesce((old.data ->> 'gems')::numeric, 0);
-      old_level := coalesce((old.data -> 'player' ->> 'level')::int, 1);
+      old_gold := case when jsonb_typeof(old.data -> 'gold') = 'number' then (old.data ->> 'gold')::numeric else 0 end;
+      old_gems := case when jsonb_typeof(old.data -> 'gems') = 'number' then (old.data ->> 'gems')::numeric else 0 end;
+      old_shells := case when jsonb_typeof(old.data -> 'shells') = 'number' then (old.data ->> 'shells')::numeric else 0 end;
+      old_level := case when jsonb_typeof(old.data -> 'player' -> 'level') = 'number' then floor((old.data -> 'player' ->> 'level')::numeric)::int else 1 end;
 
       -- Cấp độ không được giảm
       if new_level < old_level then
@@ -217,24 +303,44 @@ begin
       end if;
 
       -- Chống tiêm vàng ảo (tăng quá nhanh)
-      sec_diff := greatest(1, extract(epoch from (now() - old.updated_at)));
-      max_gold_gain := 10000000 + (sec_diff * 50000);
+      sec_diff := greatest(1, least(3600, extract(epoch from (now() - old.updated_at))));
+      max_gold_gain := 1500000 + (sec_diff * 35000);
       if new_gold > old_gold and (new_gold - old_gold) > max_gold_gain then
         raise exception 'Phát hiện can thiệp số dư vàng bất thường (+% vàng trong %s)', (new_gold - old_gold), round(sec_diff)
           using errcode = 'check_violation';
       end if;
 
-      -- Chống tiêm kim cương ảo (kim cương chỉ nhận từ nhiệm vụ/quà, tối đa 500 viên/lần)
-      max_gems_gain := 500 + round(sec_diff * 1.5);
-      if new_gems > old_gems and (new_gems - old_gems) > max_gems_gain then
+      -- Chống tiêm kim cương ảo (cho phép khớp với ví server sau khi nhận Giftcode)
+      max_gems_gain := 250 + round(sec_diff * 1.0);
+      if new_gems > old_gems and (new_gems - old_gems) > max_gems_gain
+         and not exists (select 1 from public.wallets w where w.user_id = new.user_id and w.gems >= new_gems) then
         raise exception 'Phát hiện can thiệp kim cương bất thường (+% kc)', (new_gems - old_gems)
+          using errcode = 'check_violation';
+      end if;
+
+      -- Chống tiêm Sò Biển ảo
+      max_shells_gain := 2500 + round(sec_diff * 15);
+      if new_shells > old_shells and (new_shells - old_shells) > max_shells_gain then
+        raise exception 'Phát hiện can thiệp Sò Biển bất thường (+% sò)', (new_shells - old_shells)
           using errcode = 'check_violation';
       end if;
     end if;
 
-    -- Kiểm tra kho đồ không chứa số lượng âm hoặc quá 99.999
+    -- Chặn phình mảng memories / fishBag để phá rare_score hoặc gây DoS JSON
+    if jsonb_typeof(new.data -> 'memories') = 'array' and jsonb_array_length(new.data -> 'memories') > 200 then
+      raise exception 'Danh sách khoảnh khắc vượt giới hạn tối đa (200)' using errcode = 'check_violation';
+    end if;
+    if jsonb_typeof(new.data -> 'fishing' -> 'fishBag') = 'array' and jsonb_array_length(new.data -> 'fishing' -> 'fishBag') > 500 then
+      raise exception 'Kho cá vượt giới hạn tối đa (500 con)' using errcode = 'check_violation';
+    end if;
+
+    -- Kiểm tra kho đồ không chứa số lượng âm, quá 99.999 hoặc quá 300 mã
     if jsonb_typeof(new.data -> 'inventory') = 'object' then
       for inv_k, inv_v in select * from jsonb_each(new.data -> 'inventory') loop
+        inv_cnt := inv_cnt + 1;
+        if inv_cnt > 300 then
+          raise exception 'Số loại vật phẩm trong kho vượt giới hạn (300)' using errcode = 'check_violation';
+        end if;
         if inv_k !~ '^[a-z0-9_]{1,40}$' then
           raise exception 'Mã vật phẩm trong kho không hợp lệ: %', inv_k using errcode = 'check_violation';
         end if;
@@ -277,7 +383,12 @@ begin
     raise exception 'week_key phải là thứ Hai: %', new.week_key using errcode = 'check_violation';
   end if;
 
-  if public.nt_is_client() then
+  new.name := public.nt_clean_text(new.name, 24);
+
+  if public.nt_is_client() and not public.nt_is_server_write() then
+    if tg_op = 'UPDATE' and old.updated_at > now() - interval '1500 milliseconds' then
+      raise exception 'Cập nhật bảng điểm quá nhanh, vui lòng đợi giây lát' using errcode = 'P0429';
+    end if;
     -- tuần tương lai = gian lận / đồng hồ sai
     if wk > current_date + 1 then
       raise exception 'week_key ở tương lai: %', new.week_key using errcode = 'check_violation';
@@ -295,12 +406,16 @@ begin
     if k !~ '^[a-z0-9_]{1,24}$' then
       raise exception 'Tên bảng điểm không hợp lệ: %', k using errcode = 'check_violation';
     end if;
+    if public.nt_is_client() and not public.nt_is_server_write()
+       and k not in ('gold', 'farm', 'hunt', 'kite', 'fish', 'fish_big') then
+      raise exception 'Bảng điểm "%" không nằm trong danh mục cho phép', k using errcode = 'check_violation';
+    end if;
     if jsonb_typeof(v) <> 'number' or (v #>> '{}')::numeric < 0 or (v #>> '{}')::numeric >= 1e12 then
       raise exception 'Điểm "%" không hợp lệ: %', k, v using errcode = 'check_violation';
     end if;
 
     -- Trần giới hạn điểm hợp lý hàng tuần chống hack bảng xếp hạng
-    if public.nt_is_client() then
+    if public.nt_is_client() and not public.nt_is_server_write() then
       if k = 'farm' and (v #>> '{}')::numeric > 100000 then
         raise exception 'Điểm Nông Dân tuần vượt ngưỡng hợp lệ (% > 100.000)', v using errcode = 'check_violation';
       elsif k = 'hunt' and (v #>> '{}')::numeric > 100000 then
@@ -309,10 +424,19 @@ begin
         raise exception 'Điểm Câu Cá tuần vượt ngưỡng hợp lệ (% > 50.000)', v using errcode = 'check_violation';
       elsif k = 'kite' and (v #>> '{}')::numeric > 20000 then
         raise exception 'Điểm Thả Diều tuần vượt ngưỡng hợp lệ (% > 20.000)', v using errcode = 'check_violation';
-      elsif k = 'fish_big' and (v #>> '{}')::numeric > 10000 then
-        raise exception 'Điểm Kích Thước Cá tuần vượt ngưỡng hợp lệ (% > 10.000)', v using errcode = 'check_violation';
+      elsif k = 'fish_big' and (v #>> '{}')::numeric > 2000 then
+        raise exception 'Điểm Kích Thước Cá tuần vượt ngưỡng hợp lệ (% > 2.000cm)', v using errcode = 'check_violation';
       elsif k = 'gold' and (v #>> '{}')::numeric > 1000000000 then
         raise exception 'Điểm Đại Gia tuần vượt ngưỡng hợp lệ (% > 1.000.000.000)', v using errcode = 'check_violation';
+      end if;
+
+      -- Chống nhảy điểm đột biến trong 1 lần đẩy
+      if tg_op = 'UPDATE' then
+        if k = 'fish' and (v #>> '{}')::numeric > coalesce(case when jsonb_typeof(old.scores -> 'fish') = 'number' then (old.scores ->> 'fish')::numeric else 0 end, 0) + 8000 then
+          raise exception 'Điểm Câu Cá tăng đột biến trong 1 lần đồng bộ' using errcode = 'check_violation';
+        elsif k = 'gold' and (v #>> '{}')::numeric > coalesce(case when jsonb_typeof(old.scores -> 'gold') = 'number' then (old.scores ->> 'gold')::numeric else 0 end, 0) + 5000000 then
+          raise exception 'Điểm Đại Gia tăng đột biến trong 1 lần đồng bộ' using errcode = 'check_violation';
+        end if;
       end if;
     end if;
   end loop;
@@ -345,6 +469,8 @@ create trigger nt_weekly_guard before insert or update on public.weekly_scores
 
 -- hàm trigger/hàm phụ không cho client gọi qua /rpc (trigger vẫn chạy bình thường)
 revoke all on function public.nt_is_client() from public, anon, authenticated;
+revoke all on function public.nt_is_server_write() from public, anon, authenticated;
+revoke all on function public.nt_clean_text(text, int) from public, anon, authenticated;
 revoke all on function public.nt_auth_user_check() from public, anon, authenticated;
 revoke all on function public.nt_auth_user_lock() from public, anon, authenticated;
 revoke all on function public.nt_auth_user_created() from public, anon, authenticated;

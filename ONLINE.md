@@ -1,7 +1,11 @@
-# Bản online: đăng nhập + đua top cùng bạn bè
+# Bản online: gặp gỡ trực tiếp, câu cá cùng nhau & đua top bạn bè
 
-Mỗi người chơi thế giới riêng của mình (không thấy nhau trên bản đồ). Phần online gồm:
+Người chơi trực tuyến có thể **gặp mặt và nhìn thấy nhau trực tiếp ngay trong thế giới game** trên cả 6 bản đồ (qua Supabase Realtime Presence & Broadcast — không cần mở thêm server riêng). Phần online gồm:
 
+- **Gặp gỡ & nhìn thấy nhau trực tiếp**: thấy rõ nhân vật Paper-Doll đủ 10 ô trang phục, cánh, thú cưng, danh hiệu, thuyền đang chèo, cần câu + phao nổi khi bạn bè đang thả câu hoặc giằng co kéo cá.
+- **Rủ nhau đi câu cá (xuyên 6 bản đồ)**: gửi lời mời **🎣 Rủ Đi Câu** cho 1 bạn cụ thể (trong danh sách `U` hoặc thẻ hồ sơ) hay **📣 Rủ Mọi Người** trong chat/roster — bạn bè đang ở bất kỳ thế giới nào cũng nhận được thẻ lời mời nổi và bấm **⛵ Đi Ngay** để dịch chuyển thẳng tới cạnh bạn!
+- **Chat phòng & tương tác sống động**: bấm `Enter` để nhắn tin tự do (hiện bong bóng thoại ngay trên đầu nhân vật), bấm `U` xem danh sách Cần Thủ Online trên toàn 6 thế giới & dịch chuyển tới cạnh bạn bè 1 chạm, bấm trực tiếp vào nhân vật khác để xem hồ sơ / vẫy tay / thả tim ❤️.
+- **Hoạt động chung**: chia sẻ Lửa Trại (+15% hiếm), chia sẻ Xô Thính dụ cá hiếm, nghe tiếng đàn Kalimba của bạn bè gần quanh, và nhận buff **Câu Cùng Bạn Bè (+10% cắn nhanh · +8% hiếm)** khi đứng câu gần nhau!
 - **Tài khoản**: đăng nhập bằng tên + mật khẩu. Tiến trình lưu trên máy chủ, đổi máy chỉ cần đăng nhập lại.
 - **Bảng xếp hạng thật**: Đại Gia, Nông Dân, Thợ Săn, Câu Cá, Thả Diều (theo tuần) và Cao Thủ (cấp độ). Bot được thay bằng người chơi thật.
   Danh hiệu Top 1–5 và 💎 thưởng cuối tuần tính theo hạng thật.

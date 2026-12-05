@@ -381,15 +381,20 @@ function mirrorChest(slots: InventorySlot[]) {
   const gearIds = new Set([...Object.keys(ROD_BY_ID), ...Object.keys(KITE_BY_ID), ...(cat?.rods.map((r) => r.id) ?? []), ...(cat?.kites.map((k) => k.id) ?? [])]);
 
   useGame.getState().apply((g) => {
-    g.fishingGear.rods = rods;
-    g.fishingGear.rod = eqRod ?? (rods.includes(g.fishingGear.rod) ? g.fishingGear.rod : 'rod_bamboo');
-    g.kites.owned = kites;
-    g.kites.equipped = eqKite ?? (g.kites.equipped && kites.includes(g.kites.equipped) ? g.kites.equipped : kites[0] ?? null);
+    // Giữ lại các cần vĩnh viễn đã mua/đổi sò trong state cục bộ để tránh mirrorChest ghi đè mất cần & xóa thanh nhanh
+    const mergedRods = [...new Set([...(g.fishingGear.rods ?? []), ...rods])];
+    g.fishingGear.rods = mergedRods;
+    g.fishingGear.rod =
+      mergedRods.includes(g.fishingGear.rod)
+        ? g.fishingGear.rod
+        : eqRod ?? 'rod_bamboo';
+    g.kites.owned = [...new Set([...(g.kites.owned ?? []), ...kites])];
+    g.kites.equipped = eqKite ?? (g.kites.equipped && g.kites.owned.includes(g.kites.equipped) ? g.kites.equipped : g.kites.owned[0] ?? null);
 
     // hạn sử dụng: món có nhiều ô thì lấy hạn xa nhất, có 1 ô vĩnh viễn thì coi như vĩnh viễn
     const exp: Record<string, number> = { ...(g.itemExpiry ?? {}) };
     for (const id of Object.keys(exp)) if (gearIds.has(id)) delete exp[id];
-    const perm = new Set<string>();
+    const perm = new Set<string>(mergedRods);
     for (const s of [...rodSlots, ...kiteSlots]) {
       if (!s.expires_at) {
         perm.add(s.item_id);
@@ -400,12 +405,12 @@ function mirrorChest(slots: InventorySlot[]) {
     }
     g.itemExpiry = exp;
 
-    // cần đã mất (hết hạn / vứt bỏ) thì rời khỏi thanh nhanh
+    // chỉ gỡ khỏi thanh nhanh những cần thực sự không còn trong mergedRods
     const before = g.hotbar.slots.join('|');
-    g.hotbar.slots = g.hotbar.slots.map((id) => (id && ROD_BY_ID[id] && !rods.includes(id) ? null : id));
+    g.hotbar.slots = g.hotbar.slots.map((id) => (id && ROD_BY_ID[id] && !mergedRods.includes(id) ? null : id));
     if (g.hotbar.slots.join('|') !== before) {
       applyHeld(g);
-      if (!rods.includes(g.fishingGear.rod)) g.fishingGear.rod = eqRod ?? 'rod_bamboo';
+      if (!mergedRods.includes(g.fishingGear.rod)) g.fishingGear.rod = eqRod ?? 'rod_bamboo';
     }
   });
 }
