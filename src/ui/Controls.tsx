@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useState } from 'react';
 import { bus, controls } from '../world/bus';
 
 const isCoarsePointer = () =>
@@ -91,11 +91,15 @@ export function Controls() {
   const touch = useTouchMode();
 
   useEffect(() => {
+    controls.joyX = 0;
+    controls.joyY = 0;
     const offPrompt = bus.on('prompt', setPrompt);
     const offZone = bus.on('fishzone', setFishZone);
     return () => {
       offPrompt();
       offZone();
+      controls.joyX = 0;
+      controls.joyY = 0;
     };
   }, []);
 
@@ -104,21 +108,21 @@ export function Controls() {
   };
 
   const action = resolveAction(prompt, fishZone);
-  const showActionBtn = Boolean(action || touch);
   const isDuplicateFishPrompt = Boolean(fishZone && prompt && prompt.includes('Quăng cần'));
   const showInteractPill = Boolean(prompt && !isDuplicateFishPrompt);
+  const isBoatDisembarkPrompt = Boolean(prompt && prompt.includes('Lên bờ'));
+  // Trên desktop không hiển thị trùng nút Tương Tác góc phải khi thanh tương tác giữa màn hình đã hiển thị
+  const showActionBtn = Boolean(touch || (action && (action.variant !== 'interact' || !showInteractPill)));
 
   return (
     <>
       <style>{CONTROLS_CSS}</style>
 
-      {touch && <Joystick />}
-
       {/* Floating contextual interact pill centered right above the compact Hotbar (hidden when fish-quick-pad already handles fishing) */}
       {showInteractPill && (
         <button
           type="button"
-          className="hud-interact-pill"
+          className={`hud-interact-pill ${isBoatDisembarkPrompt ? 'is-boat-prompt' : ''}`}
           onPointerDown={triggerInteract}
           title="Nhấn E / Space hoặc chạm để thực hiện"
         >
@@ -143,60 +147,6 @@ export function Controls() {
         </div>
       )}
     </>
-  );
-}
-
-function Joystick() {
-  const base = useRef<HTMLDivElement>(null);
-  const active = useRef<number | null>(null);
-  const [knob, setKnob] = useState({ x: 0, y: 0 });
-
-  const move = (e: PointerEvent) => {
-    const el = base.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const maxR = Math.max(24, Math.min(42, r.width * 0.35));
-    let dx = e.clientX - (r.left + r.width / 2);
-    let dy = e.clientY - (r.top + r.height / 2);
-    const d = Math.hypot(dx, dy);
-    if (d > maxR) {
-      dx = (dx / d) * maxR;
-      dy = (dy / d) * maxR;
-    }
-    setKnob({ x: dx, y: dy });
-    controls.joyX = dx / maxR;
-    controls.joyY = dy / maxR;
-  };
-
-  const end = () => {
-    active.current = null;
-    setKnob({ x: 0, y: 0 });
-    controls.joyX = controls.joyY = 0;
-  };
-
-  useEffect(() => {
-    return () => {
-      controls.joyX = 0;
-      controls.joyY = 0;
-    };
-  }, []);
-
-  return (
-    <div
-      ref={base}
-      className="joy"
-      onPointerDown={(e) => {
-        e.stopPropagation();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        active.current = e.pointerId;
-        move(e);
-      }}
-      onPointerMove={(e) => active.current === e.pointerId && move(e)}
-      onPointerUp={end}
-      onPointerCancel={end}
-    >
-      <div className="joy-knob" style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }} />
-    </div>
   );
 }
 
@@ -301,37 +251,42 @@ const CONTROLS_CSS = `
 }
 @media (max-width: 680px) {
   .hud-interact-pill {
-    left: auto;
-    right: calc(12px + env(safe-area-inset-right));
-    transform: none;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
     bottom: calc(122px + env(safe-area-inset-bottom));
-    max-width: calc(100vw - 128px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right));
     font-size: 11.8px;
     padding: 6px 12px 6px 8px;
   }
+  .hud-interact-pill.is-boat-prompt {
+    bottom: calc(164px + env(safe-area-inset-bottom));
+  }
   .hud-interact-pill:hover {
-    transform: translateY(-1px);
+    transform: translateX(-50%) translateY(-1px);
   }
   .fish-quick-btn .fq-key {
     display: none;
   }
   body.chat-open .hud-interact-pill,
-  body.chat-open .fish-quick-pad,
-  body.chat-open .joy {
+  body.chat-open .fish-quick-pad {
     opacity: 0 !important;
     pointer-events: none !important;
   }
 }
 @media (pointer: coarse) {
   .hud-interact-pill {
-    left: auto;
-    right: calc(12px + env(safe-area-inset-right));
-    transform: none;
-    bottom: calc(124px + env(safe-area-inset-bottom));
-    max-width: calc(100vw - 128px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    bottom: calc(122px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  }
+  .hud-interact-pill.is-boat-prompt {
+    bottom: calc(164px + env(safe-area-inset-bottom));
   }
   .hud-interact-pill:hover {
-    transform: translateY(-1px);
+    transform: translateX(-50%) translateY(-1px);
   }
 }
 @media (max-height: 500px) {
@@ -339,13 +294,23 @@ const CONTROLS_CSS = `
     left: 50%;
     right: auto;
     transform: translateX(-50%);
-    bottom: calc(62px + env(safe-area-inset-bottom));
-    max-width: calc(100vw - 240px);
+    bottom: calc(66px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - 380px - env(safe-area-inset-left) - env(safe-area-inset-right));
     font-size: 11.5px;
     padding: 5px 11px 5px 8px;
   }
+  .hud-interact-pill.is-boat-prompt {
+    bottom: calc(106px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - 240px);
+  }
   .hud-interact-pill:hover {
     transform: translateX(-50%) translateY(-1px);
+  }
+}
+@media (max-height: 500px) and (max-width: 740px) {
+  .hud-interact-pill {
+    bottom: calc(106px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - 120px - env(safe-area-inset-left) - env(safe-area-inset-right));
   }
 }
 `;

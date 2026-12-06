@@ -21,16 +21,33 @@ export function setMuted(v: boolean) {
   }
 }
 
-/** Trình duyệt chỉ cho phát âm thanh sau thao tác đầu tiên của người chơi */
+/** Trình duyệt chỉ cho phát âm thanh sau thao tác đầu tiên của người chơi (hỗ trợ cả trạng thái 'interrupted' trên iOS Safari) */
 export function unlockAudio() {
   if (!ctx) {
     try {
-      ctx = new AudioContext();
+      const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtor) return;
+      ctx = new AudioCtor();
     } catch {
       return;
     }
   }
-  if (ctx.state === 'suspended') void ctx.resume();
+  const st = ctx.state as string;
+  if (st === 'suspended' || st === 'interrupted') {
+    void ctx.resume().catch(() => {});
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (!ctx) return;
+    if (document.hidden) {
+      if (ctx.state === 'running') void ctx.suspend().catch(() => {});
+    } else {
+      const st = ctx.state as string;
+      if (st === 'suspended' || st === 'interrupted') void ctx.resume().catch(() => {});
+    }
+  });
 }
 
 function getNoiseBuffer(): AudioBuffer | null {
@@ -46,17 +63,23 @@ function getNoiseBuffer(): AudioBuffer | null {
 
 function tone(freq: number, dur: number, type: OscillatorType, vol: number, slideTo?: number, delay = 0) {
   if (muted || !ctx || ctx.state !== 'running') return;
-  const t = ctx.currentTime + delay;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = type;
-  osc.frequency.setValueAtTime(Math.max(20, freq), t);
-  if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t + dur);
-  gain.gain.setValueAtTime(vol, t);
-  gain.gain.exponentialRampToValueAtTime(0.0008, t + dur);
-  osc.connect(gain).connect(ctx.destination);
-  osc.start(t);
-  osc.stop(t + dur + 0.01);
+  try {
+    const safeDur = Math.max(0.005, dur);
+    const safeVol = Math.max(0.001, vol);
+    const t = ctx.currentTime + Math.max(0, delay);
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(20, freq), t);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t + safeDur);
+    gain.gain.setValueAtTime(safeVol, t);
+    gain.gain.exponentialRampToValueAtTime(0.0008, t + safeDur);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + safeDur + 0.01);
+  } catch {
+    // tránh RangeError làm sập handler trên WebView cũ
+  }
 }
 
 function noise(
@@ -69,23 +92,29 @@ function noise(
   delay = 0,
 ) {
   if (muted || !ctx || ctx.state !== 'running') return;
-  const buf = getNoiseBuffer();
-  if (!buf) return;
-  const t = ctx.currentTime + delay;
-  const src = ctx.createBufferSource();
-  src.buffer = buf;
-  const filter = ctx.createBiquadFilter();
-  filter.type = filterType;
-  filter.Q.setValueAtTime(q, t);
-  filter.frequency.setValueAtTime(Math.max(40, freqStart), t);
-  if (freqEnd) filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), t + dur);
-  const gain = ctx.createGain();
-  gain.gain.setValueAtTime(0.001, t);
-  gain.gain.linearRampToValueAtTime(vol, t + Math.min(0.02, dur * 0.25));
-  gain.gain.exponentialRampToValueAtTime(0.0008, t + dur);
-  src.connect(filter).connect(gain).connect(ctx.destination);
-  src.start(t);
-  src.stop(t + dur + 0.015);
+  try {
+    const buf = getNoiseBuffer();
+    if (!buf) return;
+    const safeDur = Math.max(0.005, dur);
+    const safeVol = Math.max(0.001, vol);
+    const t = ctx.currentTime + Math.max(0, delay);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.Q.setValueAtTime(q, t);
+    filter.frequency.setValueAtTime(Math.max(40, freqStart), t);
+    if (freqEnd) filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), t + safeDur);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(safeVol, t + Math.min(0.02, safeDur * 0.25));
+    gain.gain.exponentialRampToValueAtTime(0.0008, t + safeDur);
+    src.connect(filter).connect(gain).connect(ctx.destination);
+    src.start(t);
+    src.stop(t + safeDur + 0.015);
+  } catch {
+    // bỏ qua lỗi WebAudio cục bộ
+  }
 }
 
 export const sfx = {
@@ -288,6 +317,7 @@ export const isMusicOn = () => musicEnabled;
 
 function playCozyAmbientBeat() {
   if (!musicEnabled || muted || !ctx || ctx.state !== 'running') return;
+  if (typeof document !== 'undefined' && document.hidden) return;
   // Giai điệu ngũ cung êm dịu kiểu hồ nước (C5, D5, E5, G5, A5, C6 + hợp âm bass ấm)
   const melody = [523.25, 659.25, 783.99, 659.25, 587.33, 440.0, 523.25, 880.0, 783.99, 659.25, 587.33, 523.25];
   const bass = [130.81, 146.83, 164.81, 174.61];

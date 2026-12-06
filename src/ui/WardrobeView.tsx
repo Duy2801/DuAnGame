@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { drawCosmeticIcon, lookOf, type HairStyle } from '../art/avatar';
 import { CHIBI_MODEL_BY_ID } from '../art/chibiSprites';
 import { heroLook } from '../art/heroLook';
@@ -12,7 +12,17 @@ import {
   type Gender,
   type RodRarity,
 } from '../game/config/shops';
-import { LUXURY_OUTFIT_PRESETS, STARTER_OUTFIT_PRESETS, cosmeticDirectPrice } from '../game/config/tackle';
+import {
+  BOX_OUTFIT_PRESETS,
+  FASHION_BOXES,
+  FASHION_DUP_REFUND,
+  FASHION_PITY_MAX,
+  LUXURY_OUTFIT_PRESETS,
+  STARTER_OUTFIT_PRESETS,
+  cosmeticDirectPrice,
+  findBestFashionBoxForItem,
+  getCosmeticAcquisition,
+} from '../game/config/tackle';
 import { resolveProfileChibiId } from '../game/logic/player';
 import {
   applyOutfitPreset,
@@ -20,11 +30,15 @@ import {
   buyCosmeticDirect,
   cosmeticBonus,
   equipCosmeticSlot,
+  getFashionBoxPity,
+  getFashionBoxPool,
+  openFashionBoxMany,
   quoteCosmeticsBatch,
   saveOutfitPreset,
   toggleCosmetic,
+  type FashionBoxPullResult,
 } from '../game/logic/shop';
-import { fmt } from '../game/utils';
+import { fmt, pct } from '../game/utils';
 import { syncActiveCharacterToDb } from '../services/characterApi';
 import { pushAllDebounced } from '../services/online';
 import { useGame } from '../store';
@@ -35,6 +49,7 @@ import { HeroDoll, type DollView } from './HeroDoll';
 
 export type WardrobeTab =
   | 'presets'
+  | 'boxes'
   | 'hat'
   | 'top'
   | 'bottom'
@@ -45,7 +60,7 @@ export type WardrobeTab =
   | 'pet';
 
 type BackdropId = 'dawn' | 'sunset' | 'night';
-type FilterMode = 'all' | 'owned' | 'shop';
+type FilterMode = 'all' | 'gold' | 'gems' | 'box' | 'owned';
 type RarityFilter = 'ALL' | RodRarity;
 type SortMode = 'default' | 'rarity' | 'price_asc' | 'price_desc';
 type TrySlotsMap = Partial<Record<CosmeticKind, string | null>>;
@@ -76,6 +91,7 @@ const fullRarityRank = (r: RodRarity): number => {
 
 const TABS: { id: WardrobeTab; icon: string; label: string; kinds?: CosmeticKind[] }[] = [
   { id: 'presets', icon: '✨', label: 'Bộ Phối' },
+  { id: 'boxes', icon: '🎁', label: 'Mở Hộp' },
   { id: 'hat', icon: '🎩', label: 'Mũ', kinds: ['hat'] },
   { id: 'top', icon: '👕', label: 'Áo', kinds: ['top'] },
   { id: 'bottom', icon: '👖', label: 'Quần/Váy', kinds: ['bottom'] },
@@ -258,7 +274,7 @@ const CURATED_THEME_SETS: CuratedThemeSet[] = [
 ];
 
 /** Canvas hiển thị hình vẽ vector thủ công cho từng món trang phục */
-export function CosmeticThumb({
+export const CosmeticThumb = memo(function CosmeticThumb({
   kind,
   id,
   size = 64,
@@ -288,14 +304,29 @@ export function CosmeticThumb({
       className="wd-thumb-canvas"
     />
   );
-}
+});
 
 function bonusTagsOf(c: CosmeticDef): string[] {
   const out: string[] = [];
   if (c.speed) out.push(`+${Math.round(c.speed * 100)}% chạy`);
   if (c.goldBonus) out.push(`+${Math.round(c.goldBonus * 1000) / 10}% vàng`);
-  if (c.xpBonus) out.push(`+${Math.round(c.xpBonus * 100)}% XP`);
   return out;
+}
+
+function formatDualPrice(gold: number, gems: number): string {
+  const parts: string[] = [];
+  if (gold > 0) parts.push(`🪙 ${fmt(gold)}`);
+  if (gems > 0) parts.push(`💎 ${fmt(gems)}`);
+  return parts.length > 0 ? parts.join(' · ') : 'Miễn phí';
+}
+
+function formatDualShortfall(gold: number, gems: number, curGold: number, curGems: number): string {
+  const parts: string[] = [];
+  const sg = Math.max(0, gold - curGold);
+  const sd = Math.max(0, gems - curGems);
+  if (sg > 0) parts.push(`🪙 ${fmt(sg)}`);
+  if (sd > 0) parts.push(`💎 ${fmt(sd)}`);
+  return parts.length > 0 ? `Thiếu ${parts.join(' & ')}` : '';
 }
 
 function sanitizeSlotsForGender(
@@ -333,6 +364,13 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
   const [sparkleKey, setSparkleKey] = useState<number>(0);
   const [slotDrafts, setSlotDrafts] = useState<(string | null)[]>([null, null, null, null]);
   const [editingSlotIdx, setEditingSlotIdx] = useState<number | null>(null);
+  const [selectedBoxId, setSelectedBoxId] = useState<string>(FASHION_BOXES[1]?.id ?? FASHION_BOXES[0].id);
+  const [lastBoxPull, setLastBoxPull] = useState<{
+    nonce: number;
+    boxName: string;
+    results: FashionBoxPullResult[];
+  } | null>(null);
+  const [showRegularPool, setShowRegularPool] = useState<boolean>(false);
 
   const selectTab = (nextTab: WardrobeTab) => {
     setTab(nextTab);
@@ -460,9 +498,9 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
     [g, previewCos],
   );
 
-  // Đếm tổng / Cửa hàng / Tủ đồ của tab hiện tại (trước lọc ownership & rarity)
+  // Đếm tổng / Mua Vàng / Kim Cương / Hộp Quà / Tủ đồ của tab hiện tại
   const tabKindCounts = useMemo(() => {
-    if (tab === 'presets') return { all: 0, shop: 0, owned: 0 };
+    if (tab === 'presets' || tab === 'boxes') return { all: 0, gold: 0, gems: 0, box: 0, owned: 0 };
     const kinds: CosmeticKind[] =
       tab === 'jewelry'
         ? jewSub === 'all'
@@ -470,19 +508,26 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
           : [jewSub]
         : [tab as CosmeticKind];
     let all = 0;
+    let gold = 0;
+    let gems = 0;
+    let box = 0;
     let owned = 0;
     for (const c of COSMETICS) {
       if (!kinds.includes(c.kind)) continue;
       if (!fitsGender(c.id, gender)) continue;
       all++;
+      const acq = getCosmeticAcquisition(c);
       if (ownedSet.has(c.id)) owned++;
+      if (acq === 'gold' || acq === 'free') gold++;
+      else if (acq === 'gems') gems++;
+      else if (acq === 'box') box++;
     }
-    return { all, owned, shop: all - owned };
+    return { all, gold, gems, box, owned };
   }, [tab, jewSub, gender, ownedSet]);
 
   // Danh sách vật phẩm của tab hiện tại (trước bộ lọc rarity để đếm số lượng theo phẩm cấp)
   const tabBaseItems = useMemo(() => {
-    if (tab === 'presets') return [];
+    if (tab === 'presets' || tab === 'boxes') return [];
     const kinds: CosmeticKind[] =
       tab === 'jewelry'
         ? jewSub === 'all'
@@ -494,8 +539,11 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
     return COSMETICS.filter((c) => {
       if (!kinds.includes(c.kind)) return false;
       if (!fitsGender(c.id, gender)) return false;
+      const acq = getCosmeticAcquisition(c);
       if (filter === 'owned' && !ownedSet.has(c.id)) return false;
-      if (filter === 'shop' && ownedSet.has(c.id)) return false;
+      if (filter === 'gold' && acq !== 'gold' && acq !== 'free') return false;
+      if (filter === 'gems' && acq !== 'gems') return false;
+      if (filter === 'box' && acq !== 'box') return false;
       if (q) {
         const hay = normalizeSearch(`${c.name} ${c.desc} ${RARITY_NAME[c.rarity]} ${c.rarity}`);
         if (!hay.includes(q)) return false;
@@ -517,7 +565,10 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
         : tabBaseItems.filter((c) => c.rarity === rarityFilter);
 
     const priceVal = (c: CosmeticDef): number => {
+      if (c.boxOnly) return 9_999_999;
+      if (c.craftOnly) return 9_999_998;
       const p = cosmeticDirectPrice(c);
+      if (p.gems && p.gems > 0) return 5_000_000 + p.gems * 10_000;
       return p.gold ?? 0;
     };
 
@@ -551,13 +602,56 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
   }, [tabBaseItems, rarityFilter, sortMode, g.cosmetics, trySlots, ownedSet]);
 
   const canUnequipCurrentTab = useMemo(() => {
-    if (tab === 'presets') return false;
+    if (tab === 'presets' || tab === 'boxes') return false;
     if (tab === 'jewelry') {
       const subTargets: CosmeticKind[] = jewSub === 'all' ? ['face', 'neck', 'ear'] : [jewSub];
       return subTargets.some((k) => Boolean(g.cosmetics[k]));
     }
     return Boolean(g.cosmetics[tab as CosmeticKind]);
   }, [tab, jewSub, g.cosmetics]);
+
+  const activeBoxPool = useMemo(() => getFashionBoxPool(selectedBoxId, gender), [selectedBoxId, gender]);
+  const anyFashionPityReady = useMemo(
+    () => FASHION_BOXES.some((b) => getFashionBoxPity(g, b.id) >= FASHION_PITY_MAX),
+    [g],
+  );
+
+  const jumpToBoxForItem = (item: CosmeticDef) => {
+    sfx.click();
+    const rec = findBestFashionBoxForItem(item);
+    setSelectedBoxId(rec.id);
+    setShowRegularPool(false);
+    selectTab('boxes');
+  };
+
+  const handleOpenFashionBox = (boxId: string, count: number) => {
+    const boxDef = FASHION_BOXES.find((b) => b.id === boxId);
+    if (!boxDef) return;
+    const results = apply((st) => openFashionBoxMany(st, boxId, count));
+    if (!results) return;
+
+    const newCount = results.filter((r) => !r.dup).length;
+    const exclHit = results.some((r) => r.isExclusive && !r.dup);
+    const highHit = results.some((r) => r.item.rarity === 'MYTHIC' || r.item.rarity === 'UR' || r.fromPity);
+    if (exclHit || highHit) sfx.levelUp();
+    else sfx.buy();
+
+    setLastBoxPull({ nonce: Date.now(), boxName: boxDef.name, results });
+    setSparkleKey((n) => n + 1);
+    useGame.getState().saveNow();
+    syncPersist();
+
+    if (exclHit) {
+      const topEx = results.find((r) => r.isExclusive && !r.dup)!;
+      toast(`🎁 NỔ ĐỘC QUYỀN HỘP: ${topEx.item.emoji} ${topEx.item.name} [${topEx.item.rarity}] Vĩnh Viễn!`, 'ok');
+    } else if (newCount > 0) {
+      toast(`✨ Đã mở ×${count} ${boxDef.shortName} — nhận ${newCount} trang phục Vĩnh Viễn mới!`, 'ok');
+    } else {
+      const totG = results.reduce((s, r) => s + r.refundGold, 0);
+      const totD = results.reduce((s, r) => s + r.refundGems, 0);
+      toast(`✨ Mở ×${count} ${boxDef.shortName} — hoàn trùng ${formatDualPrice(totG, totD)}!`, 'ok');
+    }
+  };
 
   const syncPersist = () => {
     pushAllDebounced();
@@ -735,7 +829,7 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
         for (const k of subTargets) delete next[k];
         return next;
       });
-    } else if (tab !== 'presets') {
+    } else if (tab !== 'presets' && tab !== 'boxes') {
       const k = tab as CosmeticKind;
       runAct((st) => equipCosmeticSlot(st, k, null));
       setTrySlots((prev) => {
@@ -786,8 +880,13 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
     });
 
   const toBuyCount = batchQuote?.toBuy.length ?? 0;
+  const lockedBoxItems = batchQuote?.lockedBox ?? [];
+  const lockedForgeItems = batchQuote?.lockedForge ?? [];
+  const hasLockedExclusive = lockedBoxItems.length > 0 || lockedForgeItems.length > 0;
   const canAffordBatch = batchQuote ? batchQuote.canAfford : true;
-  const batchGoldShortfall = batchQuote ? Math.max(0, batchQuote.totalGold - g.gold) : 0;
+  const batchShortfallText = batchQuote
+    ? formatDualShortfall(batchQuote.totalGold, batchQuote.totalGems, g.gold, g.gems)
+    : '';
 
   const curPoseObj = STAGE_POSES.find((p) => p.id === animMode) ?? STAGE_POSES[0];
   const curBgObj = STAGE_BACKDROPS.find((b) => b.id === backdrop) ?? STAGE_BACKDROPS[0];
@@ -811,16 +910,14 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
         {/* Top Wallet, Identity & Collection Strip */}
         <div className="wd-top-bar">
           <div className="wd-wallet-pills">
-            <span className="wd-pill gold">🪙 {fmt(g.gold)}</span>
+            <span className="wd-pill gold" title="Vàng hiện có">🪙 {fmt(g.gold)}</span>
+            <span className="wd-pill gem" title="Kim cương hiện có">💎 {fmt(g.gems)}</span>
             <span className="wd-pill count" title="Số trang phục đã sở hữu">
               👗 {ownedCompatible}/{totalCompatible}
             </span>
           </div>
-          <span
-            className="wd-id-chip"
-            title="Nhân vật cố định gắn với tài khoản — thay đồ không đổi khuôn mặt"
-          >
-            🔒 {charModel?.name ?? 'Cần Thủ'}
+          <span className="wd-id-chip">
+            {charModel?.name ?? 'Cần Thủ'}
           </span>
         </div>
 
@@ -925,7 +1022,7 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
         </div>
 
         {/* Active / Preview Bonus Strip (ONLY when bonus > 0) */}
-        {(previewBonus.speed > 0 || previewBonus.gold > 0 || previewBonus.xp > 0) && (
+        {(previewBonus.speed > 0 || previewBonus.gold > 0) && (
           <div className="wd-bonus-strip" title={hasTry ? 'Chỉ số dự kiến với bộ đang thử' : 'Tổng chỉ số trang phục đang mặc'}>
             {previewBonus.speed > 0 && (
               <span className={hasTry && previewBonus.speed !== activeBonus.speed ? 'delta' : ''}>
@@ -935,11 +1032,6 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
             {previewBonus.gold > 0 && (
               <span className={hasTry && previewBonus.gold !== activeBonus.gold ? 'delta' : ''}>
                 🪙 +{Math.round(previewBonus.gold * 1000) / 10}%
-              </span>
-            )}
-            {previewBonus.xp > 0 && (
-              <span className={hasTry && previewBonus.xp !== activeBonus.xp ? 'delta' : ''}>
-                ✨ +{Math.round(previewBonus.xp * 100)}%
               </span>
             )}
           </div>
@@ -1028,7 +1120,7 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
 
       {/* ==================== RIGHT FLAGSHIP BOUTIQUE COLUMN ==================== */}
       <section className="wd-catalog-col">
-        {/* 9 Category Pills on 1 Clean Scrollable Row */}
+        {/* 10 Category Pills on 1 Clean Scrollable Row */}
         <nav className="wd-tabs" role="tablist" aria-label="Danh mục tủ đồ">
           {TABS.map((t) => {
             const tabHasTry =
@@ -1040,7 +1132,7 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
                 role="tab"
                 aria-selected={tab === t.id}
                 data-tab={t.id}
-                className={`wd-tab ${tab === t.id ? 'on' : ''} ${tabHasTry ? 'has-try' : ''}`}
+                className={`wd-tab ${t.id === 'boxes' ? 'is-box-tab' : ''} ${tab === t.id ? 'on' : ''} ${tabHasTry ? 'has-try' : ''}`}
                 onClick={() => {
                   sfx.click();
                   selectTab(t.id);
@@ -1048,48 +1140,48 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
               >
                 <span>{t.icon}</span>
                 <span>{t.label}</span>
+                {t.id === 'boxes' && anyFashionPityReady && <em className="wd-tab-pity">100%</em>}
                 {tabHasTry && <i className="wd-tab-dot" aria-hidden="true" />}
               </button>
             );
           })}
         </nav>
 
-        {/* ---------- TAB: BỘ PHỐI (3 New Event Luxury Sets + Curated Collections + 6 Free Sets + 4 Saved Slots) ---------- */}
+        {/* ---------- TAB: BỘ PHỐI (Box-Exclusive Sets + Luxury Sets + Curated Sets + Free Sets + 4 Saved Slots) ---------- */}
         {tab === 'presets' && (
           <div className="wd-scroll-body">
-            {/* 0. 3 Brand-New Event & Luxury Signature Collections */}
+            {/* -1. 2 Bộ Tuyệt Tác Độc Quyền Mở Hộp Thời Trang */}
             <div className="wd-sec-head">
-              <h4>🌟 Bộ Độc Quyền</h4>
+              <h4>🎁 Bộ Độc Quyền Mở Hộp (Không Bán Thẳng)</h4>
             </div>
 
-            <div className="wd-new-luxury-grid">
-              {LUXURY_OUTFIT_PRESETS.map((preset) => {
+            <div className="wd-new-luxury-grid cols-2">
+              {BOX_OUTFIT_PRESETS.map((preset) => {
                 const resolvedSlots = sanitizeSlotsForGender(preset.slots, gender);
                 const setItemIds = Object.values(resolvedSlots).filter(
                   (v): v is string => typeof v === 'string' && !!v,
                 );
-                const quote = quoteCosmeticsBatch(g, setItemIds);
-                const missingCount = quote.toBuy.length;
-                const shortGold = Math.max(0, quote.totalGold - g.gold);
-                const accent = preset.accent || '#fbbf24';
-                const isMatching = setItemIds.every((id) => {
-                  const d = COSMETIC_BY_ID[id];
-                  return d ? g.cosmetics[d.kind] === id : true;
-                });
+                const ownedPieces = setItemIds.filter((id) => ownedSet.has(id)).length;
+                const allOwned = ownedPieces >= setItemIds.length && setItemIds.length > 0;
+                const accent = preset.accent || '#fb7185';
+                const isMatching =
+                  allOwned &&
+                  setItemIds.every((id) => {
+                    const d = COSMETIC_BY_ID[id];
+                    return d ? g.cosmetics[d.kind] === id : true;
+                  });
 
                 return (
                   <div
                     key={preset.id}
-                    className={`wd-new-lux-card ${isMatching ? 'active' : ''}`}
+                    className={`wd-new-lux-card is-box-set ${isMatching ? 'active' : ''}`}
                     style={{ ['--rc' as string]: accent }}
                     title={`${preset.name} — ${preset.desc}`}
                   >
                     <div className="wd-new-lux-top">
                       <span className="wd-new-lux-badge">{preset.badge}</span>
-                      <span className={`wd-set-price ${!isMatching && missingCount > 0 && !quote.canAfford ? 'short' : ''}`}>
-                        {missingCount === 0
-                          ? '✓ Đủ bộ'
-                          : `🪙 ${fmt(quote.totalGold)}`}
+                      <span className={`wd-set-price ${allOwned ? '' : 'is-box'}`}>
+                        {allOwned ? '✓ Đủ bộ' : `🎁 ${ownedPieces}/${setItemIds.length} món`}
                       </span>
                     </div>
 
@@ -1106,8 +1198,98 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
                       </div>
                       <div className="wd-preset-meta">
                         <b>{preset.name}</b>
-                        {!isMatching && missingCount > 0 && !quote.canAfford && shortGold > 0 && (
-                          <span className="wd-shortfall-inline">Thiếu 🪙 {fmt(shortGold)}</span>
+                        <span className="wd-box-set-hint">Chỉ nhận khi mở Hộp Thời Trang</span>
+                      </div>
+                    </div>
+
+                    <div className="wd-preset-actions wd-new-lux-actions">
+                      <button
+                        type="button"
+                        className="wd-btn try"
+                        onClick={() => tryWholeSet(resolvedSlots)}
+                      >
+                        Thử bộ
+                      </button>
+                      {allOwned ? (
+                        <button
+                          type="button"
+                          className={`wd-btn ${isMatching ? 'worn' : 'primary'}`}
+                          onClick={() => handleBuyAndWearSet(resolvedSlots, preset.name)}
+                        >
+                          {isMatching ? '✓ Đang mặc' : 'Mặc trọn bộ'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="wd-btn box-cta"
+                          onClick={() => {
+                            sfx.click();
+                            setSelectedBoxId(preset.recommendedBoxId || 'fbox_mythic_outfit');
+                            selectTab('boxes');
+                          }}
+                        >
+                          🎁 Săn Trong Hộp
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* 0. 3 Brand-New Event & Luxury Signature Collections */}
+            <div className="wd-sec-head" style={{ marginTop: 14 }}>
+              <h4>🌟 Bộ Hàng Hiệu (🪙 Vàng & 💎 Kim Cương)</h4>
+            </div>
+
+            <div className="wd-new-luxury-grid">
+              {LUXURY_OUTFIT_PRESETS.map((preset) => {
+                const resolvedSlots = sanitizeSlotsForGender(preset.slots, gender);
+                const setItemIds = Object.values(resolvedSlots).filter(
+                  (v): v is string => typeof v === 'string' && !!v,
+                );
+                const quote = quoteCosmeticsBatch(g, setItemIds);
+                const missingCount = quote.toBuy.length;
+                const shortTxt = formatDualShortfall(quote.totalGold, quote.totalGems, g.gold, g.gems);
+                const accent = preset.accent || '#fbbf24';
+                const isMatching = setItemIds.every((id) => {
+                  const d = COSMETIC_BY_ID[id];
+                  return d ? g.cosmetics[d.kind] === id : true;
+                });
+
+                return (
+                  <div
+                    key={preset.id}
+                    className={`wd-new-lux-card ${isMatching ? 'active' : ''}`}
+                    style={{ ['--rc' as string]: accent }}
+                    title={`${preset.name} — ${preset.desc}`}
+                  >
+                    <div className="wd-new-lux-top">
+                      <span className="wd-new-lux-badge">{preset.badge}</span>
+                      <span
+                        className={`wd-set-price ${quote.totalGems > 0 && quote.totalGold === 0 ? 'is-gem' : ''} ${!isMatching && missingCount > 0 && !quote.canAfford ? 'short' : ''}`}
+                      >
+                        {missingCount === 0
+                          ? '✓ Đủ bộ'
+                          : formatDualPrice(quote.totalGold, quote.totalGems)}
+                      </span>
+                    </div>
+
+                    <div className="wd-new-lux-body">
+                      <div className="wd-preset-avatar lux-lg">
+                        <AvatarView
+                          chibiId={permanentChibiId}
+                          look={makePreviewLook(resolvedSlots)}
+                          scale={2.45}
+                          showWings
+                          showPet
+                          animate={false}
+                        />
+                      </div>
+                      <div className="wd-preset-meta">
+                        <b>{preset.name}</b>
+                        {!isMatching && missingCount > 0 && !quote.canAfford && shortTxt && (
+                          <span className="wd-shortfall-inline">{shortTxt}</span>
                         )}
                       </div>
                     </div>
@@ -1122,13 +1304,9 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
                       </button>
                       <button
                         type="button"
-                        className={`wd-btn ${isMatching ? 'worn' : missingCount === 0 ? 'primary' : 'buy'}`}
+                        className={`wd-btn ${isMatching ? 'worn' : missingCount === 0 ? 'primary' : quote.totalGems > 0 ? 'gem-buy' : 'buy'}`}
                         disabled={!isMatching && missingCount > 0 && !quote.canAfford}
-                        title={
-                          !isMatching && missingCount > 0 && !quote.canAfford && shortGold > 0
-                            ? `Thiếu 🪙 ${fmt(shortGold)}`
-                            : undefined
-                        }
+                        title={!isMatching && missingCount > 0 && !quote.canAfford && shortTxt ? shortTxt : undefined}
                         onClick={() => handleBuyAndWearSet(resolvedSlots, preset.name)}
                       >
                         {isMatching ? '✓ Đang mặc' : missingCount === 0 ? 'Mặc' : `Mua (${missingCount})`}
@@ -1152,7 +1330,7 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
                 );
                 const quote = quoteCosmeticsBatch(g, setItemIds);
                 const missingCount = quote.toBuy.length;
-                const shortGold = Math.max(0, quote.totalGold - g.gold);
+                const shortTxt = formatDualShortfall(quote.totalGold, quote.totalGems, g.gold, g.gems);
                 const rCol = WARDROBE_RARITY_COLOR[theme.rarity];
                 const isMatching = setItemIds.every((id) => {
                   const d = COSMETIC_BY_ID[id];
@@ -1181,15 +1359,17 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
                         <span className="wd-preset-badge" style={{ borderColor: rCol, color: rCol }}>
                           {theme.rarity}
                         </span>
-                        <span className={`wd-set-price ${!isMatching && missingCount > 0 && !quote.canAfford ? 'short' : ''}`}>
+                        <span
+                          className={`wd-set-price ${quote.totalGems > 0 && quote.totalGold === 0 ? 'is-gem' : ''} ${!isMatching && missingCount > 0 && !quote.canAfford ? 'short' : ''}`}
+                        >
                           {missingCount === 0
                             ? '✓ Đủ'
-                            : `🪙 ${fmt(quote.totalGold)}`}
+                            : formatDualPrice(quote.totalGold, quote.totalGems)}
                         </span>
                       </div>
                       <b>{theme.name}</b>
-                      {!isMatching && missingCount > 0 && !quote.canAfford && shortGold > 0 && (
-                        <span className="wd-shortfall-inline">Thiếu 🪙 {fmt(shortGold)}</span>
+                      {!isMatching && missingCount > 0 && !quote.canAfford && shortTxt && (
+                        <span className="wd-shortfall-inline">{shortTxt}</span>
                       )}
                       <div className="wd-preset-actions">
                         <button
@@ -1201,13 +1381,9 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
                         </button>
                         <button
                           type="button"
-                          className={`wd-btn ${isMatching ? 'worn' : missingCount === 0 ? 'primary' : 'buy'}`}
+                          className={`wd-btn ${isMatching ? 'worn' : missingCount === 0 ? 'primary' : quote.totalGems > 0 ? 'gem-buy' : 'buy'}`}
                           disabled={!isMatching && missingCount > 0 && !quote.canAfford}
-                          title={
-                            !isMatching && missingCount > 0 && !quote.canAfford && shortGold > 0
-                              ? `Thiếu 🪙 ${fmt(shortGold)}`
-                              : undefined
-                          }
+                          title={!isMatching && missingCount > 0 && !quote.canAfford && shortTxt ? shortTxt : undefined}
                           onClick={() => handleBuyAndWearSet(resolvedSlots, theme.name)}
                         >
                           {isMatching ? '✓ Mặc' : missingCount === 0 ? 'Mặc' : `Mua (${missingCount})`}
@@ -1417,24 +1593,319 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
           </div>
         )}
 
-        {/* ---------- ITEM CATEGORY TABS (Ownership + Rarity Filters + 3-Col Grid) ---------- */}
-        {tab !== 'presets' && (
+        {/* ---------- TAB: 🎁 MỞ HỘP THỜI TRANG (4 HỘP PHÂN LOẠI RÕ RÀNG · 100% VĨNH VIỄN · KHÍ VẬN 0→100) ---------- */}
+        {tab === 'boxes' && (() => {
+          const box = activeBoxPool.box;
+          const isGemBox = Boolean(box.priceGems && box.priceGems > 0);
+          const unit = isGemBox ? box.priceGems! : box.priceGold ?? 0;
+          const curSym = isGemBox ? '💎' : '🪙';
+          const balance = isGemBox ? g.gems : g.gold;
+          const can1 = balance >= unit;
+          const can5 = balance >= unit * 5;
+          const pity = getFashionBoxPity(g, box.id);
+          const pityReady = pity >= FASHION_PITY_MAX;
+          const ownedExclCount = activeBoxPool.exclusive.filter((it) => ownedSet.has(it.id)).length;
+          const sortedExcl = [...activeBoxPool.exclusive].sort(
+            (a, b) => fullRarityRank(b.rarity) - fullRarityRank(a.rarity),
+          );
+          const sortedReg = [...activeBoxPool.regular].sort(
+            (a, b) => fullRarityRank(b.rarity) - fullRarityRank(a.rarity),
+          );
+          const oddsList = (Object.entries(box.odds) as [RodRarity, number][]).filter(([, p]) => p > 0);
+
+          return (
+            <div className="wd-scroll-body wd-fbox-body">
+              {/* 4 Thẻ Chọn Hộp Thời Trang Phân Loại */}
+              <div className="wd-fbox-grid" role="tablist" aria-label="Chọn loại Hộp Thời Trang">
+                {FASHION_BOXES.map((b) => {
+                  const active = b.id === box.id;
+                  const bGem = Boolean(b.priceGems && b.priceGems > 0);
+                  const bPrice = bGem ? b.priceGems! : b.priceGold ?? 0;
+                  const bPity = getFashionBoxPity(g, b.id);
+                  const bReady = bPity >= FASHION_PITY_MAX;
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      className={`wd-fbox-tab ${active ? 'on' : ''} ${bGem ? 'is-vip' : ''}`}
+                      style={{ ['--fc' as string]: b.accent }}
+                      onClick={() => {
+                        sfx.click();
+                        setSelectedBoxId(b.id);
+                        setShowRegularPool(false);
+                      }}
+                    >
+                      <div className="wd-fbt-top">
+                        <span className="wd-fbt-ico">{b.emoji}</span>
+                        <span className={`wd-fbt-price ${bGem ? 'gem' : 'gold'}`}>
+                          {bGem ? '💎' : '🪙'} {fmt(bPrice)}
+                        </span>
+                      </div>
+                      <b className="wd-fbt-name">{b.shortName}</b>
+                      <div className="wd-fbt-pity">
+                        <div className="wd-fbt-track">
+                          <i style={{ width: `${Math.min(100, (bPity / FASHION_PITY_MAX) * 100)}%` }} />
+                        </div>
+                        <small className={bReady ? 'ready' : ''}>
+                          {bReady ? '🌟100%' : `🌟${bPity}/100`}
+                        </small>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Sân khấu Hộp Thời Trang Đang Chọn */}
+              <div className="wd-fbox-hero" style={{ ['--fc' as string]: box.accent }}>
+                <div className="wd-fbh-top">
+                  <span className="wd-fbh-only">{box.onlyTag}</span>
+                  <span className="wd-fbh-perm">♾️ 100% Vĩnh Viễn</span>
+                </div>
+                <div className="wd-fbh-head">
+                  <div className="wd-fbh-emblem">{box.emoji}</div>
+                  <div className="wd-fbh-copy">
+                    <div className="wd-fbh-title-row">
+                      <h4>{box.name}</h4>
+                      <span className="wd-fbh-badge">{box.badge}</span>
+                    </div>
+                    <p>{box.desc}</p>
+                    <div className="wd-fbh-odds">
+                      {oddsList.map(([r, p]) => (
+                        <span
+                          key={r}
+                          className="wd-fbh-odd-chip"
+                          style={{ color: WARDROBE_RARITY_COLOR[r], borderColor: `${WARDROBE_RARITY_COLOR[r]}66` }}
+                        >
+                          {r} <b>{pct(p)}</b>
+                        </span>
+                      ))}
+                      <span className="wd-fbh-odd-chip excl">
+                        🎁 Độc quyền: <b>{ownedExclCount}/{activeBoxPool.exclusive.length}</b>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Thanh Khí Vận Độc Quyền (0→100) */}
+                <div className={`wd-fbh-pity ${pityReady ? 'ready' : ''}`}>
+                  <div className="wd-fbh-pity-row">
+                    <span>
+                      🌟 Khí Vận Độc Quyền ({box.shortName}):{' '}
+                      <b>
+                        {pity}/{FASHION_PITY_MAX}
+                      </b>
+                    </span>
+                    <small>+{box.pityGain} điểm / lượt</small>
+                  </div>
+                  <div className="wd-fbh-pity-bar" role="progressbar" aria-valuenow={pity} aria-valuemin={0} aria-valuemax={FASHION_PITY_MAX}>
+                    <div style={{ width: `${Math.min(100, (pity / FASHION_PITY_MAX) * 100)}%` }} />
+                    <span>
+                      {pityReady
+                        ? '✨ ĐẦY 100% — LƯỢT TỚI CHẮC CHẮN NỔ 1 MÓN ĐỘC QUYỀN HỘP CHƯA SỞ HỮU!'
+                        : `Đầy 100 chắc chắn nổ Độc Quyền Hộp chưa sở hữu (còn ${FASHION_PITY_MAX - pity} điểm)`}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Nút Mở ×1 & ×5 */}
+                <div className="wd-fbh-actions">
+                  <button
+                    type="button"
+                    className={`wd-fbh-btn ${!can1 ? 'short' : isGemBox ? 'gem' : 'gold'}`}
+                    disabled={!can1}
+                    onClick={() => handleOpenFashionBox(box.id, 1)}
+                  >
+                    <span>🎁 Mở ×1 Hộp</span>
+                    <b>{can1 ? `${curSym} ${fmt(unit)}` : `Thiếu ${curSym} ${fmt(unit - balance)}`}</b>
+                  </button>
+                  <button
+                    type="button"
+                    className={`wd-fbh-btn multi ${!can5 ? 'short' : isGemBox ? 'mythic' : 'gold-hi'}`}
+                    disabled={!can5}
+                    onClick={() => handleOpenFashionBox(box.id, 5)}
+                  >
+                    <span>✨ Mở ×5 Hộp (+{Math.min(FASHION_PITY_MAX, box.pityGain * 5)} 🌟)</span>
+                    <b>{can5 ? `${curSym} ${fmt(unit * 5)}` : `Cần ${curSym} ${fmt(unit * 5)}`}</b>
+                  </button>
+                </div>
+              </div>
+
+              {/* Khay kết quả mở hộp gần nhất — bấm Mặc Ngay hoặc Thử trực tiếp */}
+              {lastBoxPull && lastBoxPull.results.length > 0 && (
+                <div key={lastBoxPull.nonce} className="wd-fbox-res">
+                  <div className="wd-fbr-head">
+                    <b>🎉 Kết quả mở {lastBoxPull.boxName} ({lastBoxPull.results.length} lượt)</b>
+                    <button type="button" className="wd-fbr-x" onClick={() => setLastBoxPull(null)}>
+                      Đóng
+                    </button>
+                  </div>
+                  <div className="wd-fbr-grid">
+                    {lastBoxPull.results.map((r, idx) => {
+                      const col = WARDROBE_RARITY_COLOR[r.item.rarity];
+                      const isWorn = g.cosmetics[r.item.kind] === r.item.id;
+                      return (
+                        <div
+                          key={`${r.item.id}_${idx}`}
+                          className={`wd-fbr-card ${r.isExclusive ? 'is-excl' : ''} ${r.dup ? 'is-dup' : ''}`}
+                          style={{ ['--rc' as string]: col }}
+                        >
+                          <div className="wd-fbr-top">
+                            <span style={{ color: col }}>{r.item.rarity}</span>
+                            {r.fromPity ? (
+                              <em className="pity">🌟 Khí Vận</em>
+                            ) : r.isExclusive ? (
+                              <em className="excl">🎁 Độc Quyền</em>
+                            ) : r.dup ? (
+                              <em className="dup">Trùng</em>
+                            ) : (
+                              <em className="new">MỚI!</em>
+                            )}
+                          </div>
+                          <div className="wd-fbr-art" onClick={() => toggleTryItem(r.item)}>
+                            <CosmeticThumb kind={r.item.kind} id={r.item.id} size={52} />
+                          </div>
+                          <b title={r.item.name}>{r.item.name}</b>
+                          {r.dup ? (
+                            <span className="wd-fbr-refund">
+                              +{formatDualPrice(r.refundGold, r.refundGems)}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className={`wd-btn ${isWorn ? 'worn' : 'equip'} wd-fbr-btn`}
+                              onClick={() => handleEquipOrBuySingle(r.item)}
+                            >
+                              {isWorn ? '✓ Đang mặc' : 'Mặc ngay'}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Nhóm 1: Các Món Độc Quyền Hộp (KHÔNG BÁN THẲNG — Bấm Thử ngay lên nhân vật!) */}
+              <div className="wd-fbox-pool-sec">
+                <div className="wd-sec-head">
+                  <h4>
+                    🌟 Độc Quyền Hộp Này — Không Bán Thẳng ({ownedExclCount}/{sortedExcl.length})
+                  </h4>
+                  <span className="wd-fbox-tip">Bấm vào từng món để mặc thử ngay bên trái!</span>
+                </div>
+                <div className="wd-fbox-pool-grid">
+                  {sortedExcl.map((it) => {
+                    const col = WARDROBE_RARITY_COLOR[it.rarity];
+                    const owned = ownedSet.has(it.id);
+                    const trying = trySlots[it.kind] === it.id;
+                    const bonuses = bonusTagsOf(it);
+                    return (
+                      <button
+                        key={it.id}
+                        type="button"
+                        className={`wd-fp-card is-excl ${owned ? 'owned' : ''} ${trying ? 'trying' : ''}`}
+                        style={{ ['--rc' as string]: col }}
+                        title={`${it.name} [${it.rarity}] — ${it.desc}`}
+                        onClick={() => toggleTryItem(it)}
+                      >
+                        <div className="wd-fp-top">
+                          <span style={{ color: col }}>{it.rarity}</span>
+                          {owned ? <em className="ok">✓ Có</em> : trying ? <em className="tr">✦ Thử</em> : <em className="ex">🎁 Hộp</em>}
+                        </div>
+                        <CosmeticThumb kind={it.kind} id={it.id} size={50} />
+                        <b>{it.name}</b>
+                        {bonuses[0] && <small>{bonuses[0]}</small>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Nhóm 2: Các Món Thời Trang Khác Trong Hộp (Thu gọn / Mở rộng) + Bảng Hoàn Trùng */}
+              <div className="wd-fbox-pool-sec">
+                <div className="wd-sec-head">
+                  <h4>👗 Các Món Khác Có Thể Quay Ra ({sortedReg.length} mẫu)</h4>
+                  <button
+                    type="button"
+                    className="wd-btn ghost wd-pool-toggle"
+                    onClick={() => {
+                      sfx.click();
+                      setShowRegularPool((v) => !v);
+                    }}
+                  >
+                    {showRegularPool ? 'Thu gọn ▲' : `Xem toàn bộ (${sortedReg.length}) ▼`}
+                  </button>
+                </div>
+                {showRegularPool && (
+                  <div className="wd-fbox-pool-grid">
+                    {sortedReg.map((it) => {
+                      const col = WARDROBE_RARITY_COLOR[it.rarity];
+                      const owned = ownedSet.has(it.id);
+                      const trying = trySlots[it.kind] === it.id;
+                      return (
+                        <button
+                          key={it.id}
+                          type="button"
+                          className={`wd-fp-card ${owned ? 'owned' : ''} ${trying ? 'trying' : ''}`}
+                          style={{ ['--rc' as string]: col }}
+                          title={`${it.name} [${it.rarity}] — Bấm để mặc thử`}
+                          onClick={() => toggleTryItem(it)}
+                        >
+                          <div className="wd-fp-top">
+                            <span style={{ color: col }}>{it.rarity}</span>
+                            {owned ? <em className="ok">✓ Có</em> : trying ? <em className="tr">✦ Thử</em> : null}
+                          </div>
+                          <CosmeticThumb kind={it.kind} id={it.id} size={46} />
+                          <b>{it.name}</b>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="wd-fbox-dup-strip">
+                  <span>♾️ Trùng món đã sở hữu hoàn thưởng ({isGemBox ? '🪙 Vàng + 💎 Kim Cương' : '🪙 Vàng'}):</span>
+                  <div className="wd-fbox-dup-list">
+                    {oddsList.map(([r]) => {
+                      const ref = FASHION_DUP_REFUND[r];
+                      return (
+                        <span key={r} style={{ color: WARDROBE_RARITY_COLOR[r] }}>
+                          {r}: +{fmt(ref.gold)}🪙
+                          {isGemBox && ref.vipGems > 0 ? ` +${ref.vipGems}💎` : ''}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* ---------- ITEM CATEGORY TABS (Ownership/Currency + Rarity Filters + Grid) ---------- */}
+        {tab !== 'presets' && tab !== 'boxes' && (
           <div className="wd-items-pane">
-            {/* Row 1: Prominent Ownership Switch + Search + Sort + Unequip */}
+            {/* Row 1: Source Filter Switch (Tất cả · Vàng · Kim Cương · Hộp Quà · Tủ đồ) + Search + Sort + Unequip */}
             <div className="wd-filter-bar">
               <div className="wd-filter-pills">
-                <div className="wd-own-seg" role="group" aria-label="Lọc Cửa hàng hoặc Tủ đồ">
+                <div className="wd-own-seg" role="group" aria-label="Lọc theo nguồn sở hữu">
                   {(
                     [
                       ['all', `Tất cả (${tabKindCounts.all})`],
-                      ['shop', `Cửa hàng (${tabKindCounts.shop})`],
-                      ['owned', `Tủ đồ (${tabKindCounts.owned})`],
+                      ['gold', `🪙 Vàng (${tabKindCounts.gold})`],
+                      ['gems', `💎 Kim Cương (${tabKindCounts.gems})`],
+                      ['box', `🎁 Chỉ Hộp (${tabKindCounts.box})`],
+                      ['owned', `✓ Tủ đồ (${tabKindCounts.owned})`],
                     ] as const
                   ).map(([f, lbl]) => (
                     <button
                       key={f}
                       type="button"
-                      className={`wd-own-btn ${filter === f ? 'on' : ''} ${f === 'shop' ? 'is-shop' : f === 'owned' ? 'is-owned' : ''}`}
+                      className={`wd-own-btn ${filter === f ? 'on' : ''} ${
+                        f === 'gems' ? 'is-gem' : f === 'box' ? 'is-box' : f === 'owned' ? 'is-owned' : f === 'gold' ? 'is-shop' : ''
+                      }`}
                       onClick={() => {
                         sfx.click();
                         setFilter(f);
@@ -1583,10 +2054,15 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
                     const owned = ownedSet.has(item.id);
                     const worn = g.cosmetics[item.kind] === item.id;
                     const isTrying = trySlots[item.kind] === item.id;
+                    const acq = getCosmeticAcquisition(item);
                     const price = cosmeticDirectPrice(item);
+                    const gemCost = price.gems ?? 0;
                     const goldCost = price.gold ?? 0;
-                    const canAfford = g.gold >= goldCost;
-                    const goldShortfall = Math.max(0, goldCost - g.gold);
+                    const isGemItem = acq === 'gems' && gemCost > 0;
+                    const isBoxOnly = acq === 'box';
+                    const isForgeOnly = acq === 'forge';
+                    const canAfford = isGemItem ? g.gems >= gemCost : g.gold >= goldCost;
+                    const shortfall = isGemItem ? Math.max(0, gemCost - g.gems) : Math.max(0, goldCost - g.gold);
                     const rCol = WARDROBE_RARITY_COLOR[item.rarity];
                     const bonuses = bonusTagsOf(item);
                     const primaryBonus = bonuses[0] ?? null;
@@ -1595,7 +2071,7 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
                     return (
                       <article
                         key={item.id}
-                        className={`wd-item-card ${worn ? 'worn' : ''} ${isTrying ? 'trying' : ''}`}
+                        className={`wd-item-card ${worn ? 'worn' : ''} ${isTrying ? 'trying' : ''} ${!owned && isBoxOnly ? 'is-box-excl' : ''} ${!owned && isGemItem ? 'is-gem-item' : ''}`}
                         style={{ ['--rc' as string]: rCol }}
                         title={cardTip}
                       >
@@ -1610,6 +2086,14 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
                             <span className="wd-state-tag using">✓ Mặc</span>
                           ) : owned ? (
                             <span className="wd-state-tag owned">✓ Có</span>
+                          ) : isBoxOnly ? (
+                            <span className="wd-state-tag box-only">🎁 Chỉ Mở Hộp</span>
+                          ) : isForgeOnly ? (
+                            <span className="wd-state-tag forge-only">⚒️ Lò Rèn</span>
+                          ) : isGemItem ? (
+                            <span className={`wd-state-tag ${canAfford ? 'price-gem' : 'price-short'}`}>
+                              💎 {fmt(gemCost)}
+                            </span>
                           ) : (
                             <span className={`wd-state-tag ${canAfford ? 'price' : 'price-short'}`}>
                               {goldCost > 0 ? `🪙 ${fmt(goldCost)}` : 'Miễn phí'}
@@ -1652,25 +2136,58 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
                               >
                                 {isTrying ? 'Bỏ thử' : 'Thử'}
                               </button>
-                              <button
-                                type="button"
-                                className={`wd-btn ${owned ? 'equip' : canAfford ? 'buy' : 'shortfall'}`}
-                                disabled={!owned && !canAfford}
-                                title={
-                                  !owned && !canAfford && goldShortfall > 0
-                                    ? `Giá 🪙 ${fmt(goldCost)} — thiếu 🪙 ${fmt(goldShortfall)}`
-                                    : undefined
-                                }
-                                onClick={() => handleEquipOrBuySingle(item)}
-                              >
-                                {owned
-                                  ? 'Mặc'
-                                  : !canAfford
-                                    ? `Thiếu ${fmt(goldShortfall)}`
-                                    : goldCost > 0
-                                      ? 'Mua'
-                                      : 'Nhận'}
-                              </button>
+                              {owned ? (
+                                <button
+                                  type="button"
+                                  className="wd-btn equip"
+                                  onClick={() => handleEquipOrBuySingle(item)}
+                                >
+                                  Mặc
+                                </button>
+                              ) : isBoxOnly ? (
+                                <button
+                                  type="button"
+                                  className="wd-btn box-cta"
+                                  title="Món này không bán thẳng — nhấn để mở đúng Hộp Thời Trang săn món này!"
+                                  onClick={() => jumpToBoxForItem(item)}
+                                >
+                                  🎁 Mở Hộp
+                                </button>
+                              ) : isForgeOnly ? (
+                                <button
+                                  type="button"
+                                  className="wd-btn forge-cta"
+                                  title="Chế tác độc quyền tại Lò Rèn Huyền Thoại"
+                                  onClick={() => {
+                                    sfx.open();
+                                    bus.emit('forge_tab', 'forge');
+                                  }}
+                                >
+                                  ⚒️ Lò Rèn
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className={`wd-btn ${canAfford ? (isGemItem ? 'gem-buy' : 'buy') : 'shortfall'}`}
+                                  disabled={!canAfford}
+                                  title={
+                                    !canAfford && shortfall > 0
+                                      ? isGemItem
+                                        ? `Giá 💎 ${fmt(gemCost)} — thiếu 💎 ${fmt(shortfall)}`
+                                        : `Giá 🪙 ${fmt(goldCost)} — thiếu 🪙 ${fmt(shortfall)}`
+                                      : undefined
+                                  }
+                                  onClick={() => handleEquipOrBuySingle(item)}
+                                >
+                                  {!canAfford
+                                    ? `Thiếu ${isGemItem ? '💎' : ''}${fmt(shortfall)}`
+                                    : isGemItem
+                                      ? `💎 Mua`
+                                      : goldCost > 0
+                                        ? 'Mua'
+                                        : 'Nhận'}
+                                </button>
+                              )}
                             </>
                           )}
                         </div>
@@ -1692,18 +2209,28 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
                   ✨ Đang thử <b>{tryItemDefs.length || activeTryEntries.length}</b> món
                 </span>
                 <span className="wd-cart-sub">
-                  {toBuyCount > 0 ? `${toBuyCount} món chưa sở hữu` : 'Tất cả đã sở hữu'}
+                  {hasLockedExclusive
+                    ? `${lockedBoxItems.length > 0 ? `🎁 ${lockedBoxItems.length} món Chỉ Mở Hộp` : ''}${lockedBoxItems.length > 0 && lockedForgeItems.length > 0 ? ' · ' : ''}${lockedForgeItems.length > 0 ? `⚒️ ${lockedForgeItems.length} món Lò Rèn` : ''}`
+                    : toBuyCount > 0
+                      ? `${toBuyCount} món chưa sở hữu`
+                      : 'Tất cả đã sở hữu'}
                 </span>
               </div>
 
-              {batchQuote && toBuyCount > 0 && (
+              {batchQuote && (toBuyCount > 0 || hasLockedExclusive) && (
                 <div className={`wd-cart-total ${canAffordBatch ? '' : 'short'}`}>
                   <span>Tổng:</span>
                   <div className="wd-cart-prices">
                     {batchQuote.totalGold > 0 && <b>🪙 {fmt(batchQuote.totalGold)}</b>}
-                    {batchQuote.totalGold === 0 && <b>Miễn phí</b>}
-                    {!canAffordBatch && batchGoldShortfall > 0 && (
-                      <em className="wd-cart-short-tag">Thiếu 🪙 {fmt(batchGoldShortfall)}</em>
+                    {batchQuote.totalGems > 0 && <b className="c-gem">💎 {fmt(batchQuote.totalGems)}</b>}
+                    {batchQuote.totalGold === 0 && batchQuote.totalGems === 0 && !hasLockedExclusive && (
+                      <b>Miễn phí</b>
+                    )}
+                    {hasLockedExclusive && (
+                      <em className="wd-cart-excl-tag">Có món không bán thẳng</em>
+                    )}
+                    {!hasLockedExclusive && !canAffordBatch && batchShortfallText && (
+                      <em className="wd-cart-short-tag">{batchShortfallText}</em>
                     )}
                   </div>
                 </div>
@@ -1715,15 +2242,19 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
                 <div className="wd-cart-chips">
                   {tryItemDefs.map((def) => {
                     const isOwn = ownedSet.has(def.id);
+                    const isBox = !isOwn && Boolean(def.boxOnly);
                     return (
                       <span
                         key={def.id}
-                        className={`wd-cart-chip ${isOwn ? 'own' : 'buy'}`}
+                        className={`wd-cart-chip ${isOwn ? 'own' : isBox ? 'box' : 'buy'}`}
                         style={{ ['--rc' as string]: WARDROBE_RARITY_COLOR[def.rarity] }}
-                        title={`${def.name} (${RARITY_NAME[def.rarity]})`}
+                        title={`${def.name} (${RARITY_NAME[def.rarity]})${isBox ? ' — Chỉ Mở Hộp' : ''}`}
                       >
                         <i className="wd-cart-dot" />
-                        <span className="wd-cart-chip-name">{def.name}</span>
+                        <span className="wd-cart-chip-name">
+                          {isBox ? '🎁 ' : ''}
+                          {def.name}
+                        </span>
                         <button
                           type="button"
                           className="wd-cart-chip-x"
@@ -1739,25 +2270,42 @@ export function WardrobeView({ initialTab = 'presets' }: { initialTab?: Wardrobe
               )}
 
               <div className="wd-cart-actions">
-                {toBuyCount > 0 ? (
+                {lockedBoxItems.length > 0 ? (
                   <button
                     type="button"
-                    className={`wd-btn ${canAffordBatch ? 'buy' : 'shortfall'} wd-cart-cta`}
+                    className="wd-btn box-cta wd-cart-cta"
+                    onClick={() => jumpToBoxForItem(lockedBoxItems[0])}
+                  >
+                    🎁 Mở Hộp Săn Đồ Đang Thử ({lockedBoxItems.length})
+                  </button>
+                ) : lockedForgeItems.length > 0 ? (
+                  <button
+                    type="button"
+                    className="wd-btn forge-cta wd-cart-cta"
+                    onClick={() => {
+                      sfx.open();
+                      bus.emit('forge_tab', 'forge');
+                    }}
+                  >
+                    ⚒️ Qua Lò Rèn Chế Tác ({lockedForgeItems.length})
+                  </button>
+                ) : toBuyCount > 0 ? (
+                  <button
+                    type="button"
+                    className={`wd-btn ${canAffordBatch ? (batchQuote && batchQuote.totalGems > 0 ? 'gem-buy' : 'buy') : 'shortfall'} wd-cart-cta`}
                     disabled={!canAffordBatch}
                     title={
                       canAffordBatch
                         ? 'Mua vĩnh viễn và mặc toàn bộ món đang thử'
-                        : batchGoldShortfall > 0
-                          ? `Thiếu 🪙 ${fmt(batchGoldShortfall)}`
-                          : batchQuote?.reason || 'Không đủ vàng'
+                        : batchShortfallText || batchQuote?.reason || 'Không đủ tài nguyên'
                     }
                     onClick={handleCommitTryCart}
                   >
                     {canAffordBatch
-                      ? batchQuote && batchQuote.totalGold > 0
-                        ? `✨ Mua & Mặc Ngay · 🪙 ${fmt(batchQuote.totalGold)}`
+                      ? batchQuote && (batchQuote.totalGold > 0 || batchQuote.totalGems > 0)
+                        ? `✨ Mua & Mặc · ${formatDualPrice(batchQuote.totalGold, batchQuote.totalGems)}`
                         : '✨ Mua & Mặc Ngay'
-                      : `Thiếu 🪙 ${fmt(batchGoldShortfall)}`}
+                      : batchShortfallText || 'Không đủ tài nguyên'}
                   </button>
                 ) : (
                   <button
@@ -1790,8 +2338,8 @@ const WARDROBE_CSS = `
   grid-template-columns: 336px minmax(0, 1fr);
   gap: 14px;
   color: #f8fafc;
-  height: min(740px, calc(92vh - 90px));
-  min-height: 480px;
+  height: min(720px, calc(92dvh - 104px));
+  min-height: 0;
   overflow: hidden;
   font-family: var(--font-ui, 'Be Vietnam Pro', system-ui, sans-serif);
 }
@@ -3235,7 +3783,7 @@ const WARDROBE_CSS = `
     grid-template-columns: 1fr;
   }
 }
-@media (max-height: 500px) {
+@media (max-height: 500px) and (min-width: 640px) {
   .wd-root {
     height: auto;
     min-height: 0;
@@ -3251,5 +3799,540 @@ const WARDROBE_CSS = `
   .wd-stage-box {
     min-height: 180px;
   }
+}
+
+/* ---- 🎁 Hộp Thời Trang, 💎 Bán Kim Cương & Độc Quyền Hộp ---- */
+.wd-tab.is-box-tab {
+  border-color: rgba(244, 114, 182, 0.45);
+  background: linear-gradient(135deg, rgba(190, 24, 93, 0.22), rgba(109, 40, 217, 0.22));
+  color: #fbcfe8;
+}
+.wd-tab.is-box-tab.on {
+  background: linear-gradient(135deg, #ec4899, #8b5cf6);
+  border-color: #fde047;
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(236, 72, 153, 0.36);
+}
+.wd-tab-pity {
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 900;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #fde047;
+  color: #1c1004;
+}
+
+.wd-new-luxury-grid.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.wd-new-lux-card.is-box-set {
+  border-color: color-mix(in srgb, var(--rc, #fb7185) 58%, rgba(255, 255, 255, 0.16));
+  background:
+    radial-gradient(circle at 18% 20%, color-mix(in srgb, var(--rc, #fb7185) 22%, transparent), transparent 62%),
+    linear-gradient(160deg, rgba(24, 16, 44, 0.94), rgba(11, 16, 32, 0.96));
+}
+.wd-box-set-hint {
+  font-size: 10.2px;
+  color: #fbcfe8;
+  font-weight: 700;
+}
+.wd-set-price.is-gem { color: #7dd3fc; }
+.wd-set-price.is-box { color: #f9a8d4; }
+
+.wd-own-btn.is-gem.on {
+  background: linear-gradient(135deg, #0ea5e9, #6366f1);
+  color: #ffffff;
+  border-color: #7dd3fc;
+}
+.wd-own-btn.is-box.on {
+  background: linear-gradient(135deg, #ec4899, #9333ea);
+  color: #ffffff;
+  border-color: #fbcfe8;
+}
+
+.wd-state-tag.price-gem {
+  background: rgba(14, 165, 233, 0.22);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+}
+.wd-state-tag.box-only {
+  background: linear-gradient(135deg, rgba(236, 72, 153, 0.28), rgba(147, 51, 234, 0.3));
+  border: 1px solid rgba(244, 114, 182, 0.65);
+  color: #fbcfe8;
+}
+.wd-state-tag.forge-only {
+  background: rgba(168, 85, 247, 0.24);
+  border: 1px solid rgba(192, 132, 252, 0.58);
+  color: #e9d5ff;
+}
+
+.wd-item-card.is-box-excl {
+  border-color: color-mix(in srgb, var(--rc, #f472b6) 48%, rgba(244, 114, 182, 0.35));
+}
+.wd-item-card.is-gem-item {
+  border-color: color-mix(in srgb, var(--rc, #38bdf8) 44%, rgba(56, 189, 248, 0.26));
+}
+
+.wd-btn.gem-buy {
+  background: linear-gradient(135deg, #38bdf8, #6366f1);
+  border-color: rgba(186, 230, 253, 0.65);
+  color: #ffffff;
+}
+.wd-btn.box-cta {
+  background: linear-gradient(135deg, #ec4899, #9333ea);
+  border-color: rgba(251, 207, 232, 0.6);
+  color: #ffffff;
+}
+.wd-btn.forge-cta {
+  background: linear-gradient(135deg, #a855f7, #6d28d9);
+  border-color: rgba(233, 213, 255, 0.55);
+  color: #ffffff;
+}
+
+.wd-cart-prices b.c-gem { color: #7dd3fc; }
+.wd-cart-excl-tag {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #f9a8d4;
+}
+.wd-cart-chip.box {
+  border-color: rgba(244, 114, 182, 0.6);
+  background: rgba(190, 24, 93, 0.22);
+}
+
+/* Fashion Box Hall Tab */
+.wd-fbox-body {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding-right: 4px;
+}
+.wd-fbox-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+}
+.wd-fbox-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border-radius: 13px;
+  text-align: left;
+  cursor: pointer;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1.5px solid rgba(148, 163, 184, 0.2);
+  color: #e2e8f0;
+  transition: transform 0.13s ease, border-color 0.14s ease, box-shadow 0.15s ease;
+}
+.wd-fbox-tab:hover:not(.on) {
+  transform: translateY(-1.5px);
+  border-color: color-mix(in srgb, var(--fc) 65%, rgba(255, 255, 255, 0.2));
+}
+.wd-fbox-tab.on {
+  border-color: var(--fc);
+  background: radial-gradient(circle at 20% 20%, color-mix(in srgb, var(--fc) 28%, transparent), rgba(15, 23, 42, 0.96) 75%);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--fc) 42%, transparent), 0 8px 18px rgba(2, 6, 23, 0.45);
+}
+.wd-fbt-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.wd-fbt-ico { font-size: 18px; line-height: 1; }
+.wd-fbt-price {
+  font-size: 10.5px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+.wd-fbt-price.gold { color: #fde047; }
+.wd-fbt-price.gem { color: #7dd3fc; }
+.wd-fbt-name {
+  font-size: 11.6px;
+  font-weight: 900;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wd-fbt-pity {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.wd-fbt-track {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.24);
+  overflow: hidden;
+}
+.wd-fbt-track i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--fc), #fde047);
+}
+.wd-fbt-pity small {
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+.wd-fbt-pity small.ready { color: #fde047; }
+
+.wd-fbox-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 14% 25%, color-mix(in srgb, var(--fc) 26%, transparent), transparent 58%),
+    linear-gradient(155deg, rgba(20, 24, 48, 0.94), rgba(10, 14, 28, 0.96));
+  border: 1.5px solid color-mix(in srgb, var(--fc) 55%, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 10px 26px rgba(2, 6, 23, 0.45);
+}
+.wd-fbh-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wd-fbh-only {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fc) 22%, rgba(2, 6, 23, 0.8));
+  border: 1px solid color-mix(in srgb, var(--fc) 75%, #fff);
+  color: #ffffff;
+}
+.wd-fbh-perm {
+  font-size: 10.2px;
+  font-weight: 900;
+  padding: 2.5px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  color: #6ee7b7;
+}
+.wd-fbh-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.wd-fbh-emblem {
+  width: 58px;
+  height: 58px;
+  border-radius: 15px;
+  display: grid;
+  place-items: center;
+  font-size: 32px;
+  flex-shrink: 0;
+  background: radial-gradient(circle, color-mix(in srgb, var(--fc) 34%, rgba(2, 6, 23, 0.85)), rgba(2, 6, 23, 0.92));
+  border: 1.5px solid color-mix(in srgb, var(--fc) 65%, #fff);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--fc) 30%, transparent);
+}
+.wd-fbh-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.wd-fbh-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wd-fbh-title-row h4 { margin: 0; font-size: 15.5px; font-weight: 900; color: #ffffff; }
+.wd-fbh-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fde68a;
+}
+.wd-fbh-copy p { margin: 0; font-size: 11.6px; color: #cbd5e1; line-height: 1.42; }
+.wd-fbh-odds {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wd-fbh-odd-chip {
+  font-size: 10.4px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid;
+  background: rgba(2, 6, 23, 0.65);
+}
+.wd-fbh-odd-chip.excl {
+  border-color: rgba(244, 114, 182, 0.55);
+  color: #fbcfe8;
+}
+
+.wd-fbh-pity {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(2, 6, 23, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+.wd-fbh-pity.ready {
+  border-color: #fde047;
+  box-shadow: 0 0 16px rgba(250, 204, 21, 0.34);
+}
+.wd-fbh-pity-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.2px;
+  color: #e2e8f0;
+}
+.wd-fbh-pity-row b { color: #fde047; }
+.wd-fbh-pity-row small { color: #94a3b8; font-weight: 700; }
+.wd-fbh-pity-bar {
+  position: relative;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.wd-fbh-pity-bar > div {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--fc), #fde047);
+  transition: width 0.25s ease;
+}
+.wd-fbh-pity-bar > span {
+  position: relative;
+  z-index: 1;
+  font-size: 9.8px;
+  font-weight: 900;
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(2, 6, 23, 0.95);
+  padding: 0 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wd-fbh-actions {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr;
+  gap: 8px;
+}
+.wd-fbh-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  cursor: pointer;
+  color: #ffffff;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+.wd-fbh-btn:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.08); }
+.wd-fbh-btn span { font-size: 11px; font-weight: 800; }
+.wd-fbh-btn b { font-size: 13px; font-weight: 900; font-variant-numeric: tabular-nums; }
+.wd-fbh-btn.gold { background: linear-gradient(135deg, #f59e0b, #b45309); border-color: #fde68a; color: #1c1004; }
+.wd-fbh-btn.gold-hi { background: linear-gradient(135deg, #fbbf24, #d97706); border-color: #fef08a; color: #1c1004; }
+.wd-fbh-btn.gem { background: linear-gradient(135deg, #38bdf8, #4f46e5); border-color: #bae6fd; }
+.wd-fbh-btn.mythic { background: linear-gradient(135deg, #ec4899, #8b5cf6, #f59e0b); border-color: #fef08a; }
+.wd-fbh-btn.short {
+  background: rgba(30, 41, 59, 0.72);
+  border-color: rgba(148, 163, 184, 0.22);
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
+/* Pull Results Tray */
+.wd-fbox-res {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(236, 72, 153, 0.18), rgba(15, 23, 42, 0.94));
+  border: 1.5px solid rgba(244, 114, 182, 0.55);
+}
+.wd-fbr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #fbcfe8;
+}
+.wd-fbr-x {
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(2, 6, 23, 0.6);
+  color: #cbd5e1;
+  border-radius: 8px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.wd-fbr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 7px;
+}
+.wd-fbr-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 7px;
+  border-radius: 11px;
+  background: rgba(2, 6, 23, 0.68);
+  border: 1.5px solid color-mix(in srgb, var(--rc) 55%, rgba(255, 255, 255, 0.1));
+  text-align: center;
+}
+.wd-fbr-card.is-excl {
+  box-shadow: 0 0 14px color-mix(in srgb, var(--rc) 38%, transparent);
+}
+.wd-fbr-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 9.5px;
+  font-weight: 900;
+}
+.wd-fbr-top em {
+  font-style: normal;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 8.8px;
+}
+.wd-fbr-top em.pity { background: #fde047; color: #1c1004; }
+.wd-fbr-top em.excl { background: #ec4899; color: #ffffff; }
+.wd-fbr-top em.new { background: #10b981; color: #022c22; }
+.wd-fbr-top em.dup { background: rgba(148, 163, 184, 0.25); color: #cbd5e1; }
+.wd-fbr-art { cursor: pointer; }
+.wd-fbr-card b {
+  font-size: 10.5px;
+  color: #f8fafc;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wd-fbr-refund { font-size: 10px; font-weight: 800; color: #fde68a; }
+.wd-fbr-btn { width: 100%; padding: 4px 6px !important; font-size: 10.5px !important; }
+
+/* Pool Showcase */
+.wd-fbox-pool-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wd-fbox-tip {
+  font-size: 10.6px;
+  color: #7dd3fc;
+  font-weight: 700;
+}
+.wd-pool-toggle {
+  padding: 3px 10px !important;
+  font-size: 10.8px !important;
+}
+.wd-fbox-pool-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 7px;
+}
+.wd-fp-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 6px;
+  border-radius: 11px;
+  cursor: pointer;
+  text-align: center;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid color-mix(in srgb, var(--rc) 38%, rgba(255, 255, 255, 0.1));
+  color: #f8fafc;
+  transition: transform 0.12s ease, border-color 0.14s ease;
+}
+.wd-fp-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--rc);
+}
+.wd-fp-card.is-excl {
+  background: radial-gradient(circle at 50% 25%, color-mix(in srgb, var(--rc) 20%, transparent), rgba(15, 23, 42, 0.9) 75%);
+}
+.wd-fp-card.owned { border-color: rgba(52, 211, 153, 0.6); }
+.wd-fp-card.trying {
+  border-color: #fde047;
+  box-shadow: 0 0 0 1px rgba(253, 224, 71, 0.5);
+}
+.wd-fp-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 9.2px;
+  font-weight: 900;
+}
+.wd-fp-top em { font-style: normal; font-size: 9px; font-weight: 900; }
+.wd-fp-top em.ok { color: #34d399; }
+.wd-fp-top em.tr { color: #fde047; }
+.wd-fp-top em.ex { color: #f9a8d4; }
+.wd-fp-card b {
+  font-size: 10.4px;
+  font-weight: 800;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wd-fp-card small { font-size: 9.4px; color: #fde68a; font-weight: 700; }
+
+.wd-fbox-dup-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: rgba(2, 6, 23, 0.52);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 10.6px;
+  color: #94a3b8;
+}
+.wd-fbox-dup-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-weight: 800;
+}
+
+@media (max-width: 680px) {
+  .wd-fbox-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wd-new-luxury-grid.cols-2 { grid-template-columns: 1fr; }
+  .wd-fbh-actions { grid-template-columns: 1fr; }
 }
 `;

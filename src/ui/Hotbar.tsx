@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { BaitVisual, BobberVisual, ReelVisual, RodVisual } from '../art/fishingVisuals';
 import { rodIconURL, weaponIconURL } from '../art/rodArt';
-import { ROD_ENCHANT_BY_ID } from '../game/config/enchants';
+import {
+  ENCHANT_STAT_BY_ID,
+  ENCHANT_TIER_COLOR,
+  ENCHANT_TIER_GLOW,
+  ROD_ENCHANT_BY_ID,
+  getHighestEnchantLineRarity,
+  summarizeRodEnchantLines,
+} from '../game/config/enchants';
 import { EQUIP_BY_ID } from '../game/config/equipment';
 import { ITEMS } from '../game/config/farm';
 import {
@@ -19,7 +26,8 @@ import { BOBBER_BY_ID, REEL_BY_ID } from '../game/config/tackle';
 import { itemCount } from '../game/logic/core';
 import { kindOf } from '../game/logic/hotbar';
 import { consumeChumBucket } from '../game/logic/fishingFeatures';
-import { equipBobber, equipReel, equipRod } from '../game/logic/life';
+import { equipBobber, equipReel, equipRod, getRodEnchantLines } from '../game/logic/life';
+import { getBobberStatus, getReelStatus, getRodStatus } from '../game/logic/rodUpgrade';
 import { useChest, useServerFishing } from '../services/fishingApi';
 import { useGame } from '../store';
 import { bus } from '../world/bus';
@@ -197,8 +205,29 @@ export function Hotbar() {
   const selectedBaitQty = selectedBait?.qty ?? 0;
 
   const curRod = ROD_BY_ID[activeRodId] ?? ROD_BY_ID.rod_bamboo;
+  const activeEnchantLines = getRodEnchantLines(g, curRod.id);
+  const activeTopTier = getHighestEnchantLineRarity(activeEnchantLines);
+  const activeHasVip = activeEnchantLines.some((l) => ENCHANT_STAT_BY_ID[l.stat]?.isVip);
   const activeEnchantId = g.rodEnchants?.[curRod.id];
   const activeEnchant = activeEnchantId ? ROD_ENCHANT_BY_ID[activeEnchantId] : null;
+  const activeEncMeta =
+    activeEnchantLines.length > 0 && activeTopTier
+      ? {
+          color: ENCHANT_TIER_COLOR[activeTopTier],
+          glow: ENCHANT_TIER_GLOW[activeTopTier],
+          emoji: activeHasVip ? '👑' : '🔮',
+          label: `${activeEnchantLines.length} dòng [${activeTopTier}]`,
+          summary: summarizeRodEnchantLines(activeEnchantLines),
+        }
+      : activeEnchant
+        ? {
+            color: activeEnchant.color,
+            glow: activeEnchant.glow,
+            emoji: activeEnchant.emoji,
+            label: `${activeEnchant.name} [${activeEnchant.rarity}]`,
+            summary: activeEnchant.summary,
+          }
+        : null;
   const reel = REEL_BY_ID[reelId] ?? REEL_BY_ID.reel_wood;
   const bobber = BOBBER_BY_ID[bobberId] ?? BOBBER_BY_ID.bobber_classic;
 
@@ -208,11 +237,10 @@ export function Hotbar() {
     tipTimer.current = window.setTimeout(() => setTip(null), 1700);
   };
 
-  const openShopAt = (tab: 'rods' | 'reels' | 'bobbers' | 'bait') => {
+  const hintVisitShop = (what: string) => {
     setPopover(null);
-    sfx.open();
-    bus.emit('shop_tab', tab);
-    bus.emit('panel', 'fishing');
+    sfx.click();
+    useGame.getState().toast(`Đã hết ${what} — ghé Tiệm Mồi Ông Năm để mua thêm!`);
   };
 
   const stowRod = () => {
@@ -220,7 +248,7 @@ export function Hotbar() {
       state.fishingGear.rodDrawn = false;
     });
     sfx.click();
-    showTip('✋ Tay không (Đã cất cần)', '#cbd5e1', 'Bấm ô Cần hoặc phím [1–6] / [X] để rút cần lại');
+    showTip('✋ Tay không', '#cbd5e1', 'Đã cất cần câu');
     setPopover(null);
   };
 
@@ -236,10 +264,10 @@ export function Hotbar() {
       state.fishingGear.rodDrawn = true;
     });
     sfx.open();
-    const encId = useGame.getState().game.rodEnchants?.[id];
-    const enc = encId ? ROD_ENCHANT_BY_ID[encId] : null;
-    const sub = enc
-      ? `Đang cầm · [${def.rarity}] · ${enc.emoji} ${enc.name}`
+    const encLines = getRodEnchantLines(useGame.getState().game, id);
+    const encSummary = encLines.length > 0 ? summarizeRodEnchantLines(encLines) : '';
+    const sub = encSummary
+      ? `Đang cầm · [${def.rarity}] · 🔮 ${encLines.length} dòng`
       : `Đang cầm trên tay · [${def.rarity} · ${RARITY_NAME[def.rarity]}]`;
     showTip(`🎣 ${def.name}`, RARITY_COLOR[def.rarity], sub);
     setPopover(null);
@@ -329,6 +357,10 @@ export function Hotbar() {
   }, [popover]);
 
   const activeRodIdx = Math.max(0, ownedRods.indexOf(curRod.id));
+  const curRodSt = getRodStatus(g, curRod.id);
+  const curReelSt = getReelStatus(g, reel.id);
+  const curBobberSt = getBobberStatus(g, bobber.id);
+  const anyGearLow = curRodSt.isLow || curReelSt.isLow || curBobberSt.isLow;
   const rodRarColor = RARITY_COLOR[curRod.rarity];
   const reelRarColor = RARITY_COLOR[reel.rarity];
   const bobberRarColor = RARITY_COLOR[bobber.rarity];
@@ -336,6 +368,51 @@ export function Hotbar() {
   return (
     <div className="hotbar-wrap" ref={wrapRef}>
       <style>{DOCK_CSS}</style>
+
+      {/* Cảnh báo cam (≤25%) / đỏ khẩn cấp (≤10% hoặc ≤4) trên thanh công cụ — bấm mở thẳng tab sửa */}
+      {anyGearLow && !popover && (
+        <div className="dock-dur-alerts" role="status" aria-label="Cảnh báo độ bền trang bị câu">
+          {curRodSt.isLow && (
+            <button
+              type="button"
+              className={`dock-dur-alert ${curRodSt.isCritical ? 'crit' : 'low'}`}
+              onClick={() => {
+                sfx.open();
+                bus.emit('rodshop_tab', { tab: 'upgrade', rodId: curRod.id });
+              }}
+              title={`Độ bền ${curRod.name}: ${curRodSt.curDur}/${curRodSt.maxDur} — bấm để sửa`}
+            >
+              {curRodSt.isCritical ? '🚨' : '⚠️'} Cần {curRodSt.curDur}/{curRodSt.maxDur}
+            </button>
+          )}
+          {curReelSt.isLow && (
+            <button
+              type="button"
+              className={`dock-dur-alert ${curReelSt.isCritical ? 'crit' : 'low'}`}
+              onClick={() => {
+                sfx.open();
+                bus.emit('rodshop_tab', { tab: 'tackle' });
+              }}
+              title={`Độ bền ${reel.name}: ${curReelSt.curDur}/${curReelSt.maxDur} — bấm để sửa`}
+            >
+              {curReelSt.isCritical ? '🚨' : '⚠️'} Máy {curReelSt.curDur}/{curReelSt.maxDur}
+            </button>
+          )}
+          {curBobberSt.isLow && (
+            <button
+              type="button"
+              className={`dock-dur-alert ${curBobberSt.isCritical ? 'crit' : 'low'}`}
+              onClick={() => {
+                sfx.open();
+                bus.emit('rodshop_tab', { tab: 'tackle' });
+              }}
+              title={`Độ bền ${bobber.name}: ${curBobberSt.curDur}/${curBobberSt.maxDur} — bấm để sửa`}
+            >
+              {curBobberSt.isCritical ? '🚨' : '⚠️'} Phao {curBobberSt.curDur}/{curBobberSt.maxDur}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Thông báo gọn khi vừa đổi cần hoặc chọn mồi */}
       {tip && (
@@ -375,21 +452,25 @@ export function Hotbar() {
               const def = ROD_BY_ID[id];
               if (!def) return null;
               const isHeld = rodDrawn && def.id === curRod.id;
-              const isEquipped = def.id === curRod.id;
               const col = RARITY_COLOR[def.rarity];
-              const encId = g.rodEnchants?.[def.id];
-              const enc = encId ? ROD_ENCHANT_BY_ID[encId] : null;
+              const encLines = getRodEnchantLines(g, def.id);
+              const encTopTier = getHighestEnchantLineRarity(encLines);
+              const encHasVip = encLines.some((l) => ENCHANT_STAT_BY_ID[l.stat]?.isVip);
+              const encColor = encTopTier ? ENCHANT_TIER_COLOR[encTopTier] : undefined;
+              const encGlow = encTopTier ? ENCHANT_TIER_GLOW[encTopTier] : undefined;
+              const rSt = getRodStatus(g, def.id);
               return (
                 <button
                   type="button"
                   key={def.id}
                   className={`dock-pop-item ${isHeld ? 'sel' : ''}`}
-                  style={{ ['--item-rar' as string]: enc ? enc.color : col } as CSSProperties}
+                  style={{ ['--item-rar' as string]: encColor ?? col } as CSSProperties}
                   onClick={() => selectRodById(def.id, true)}
                   title={
-                    isHeld
-                      ? `${def.name} — Đang cầm trên tay (Bấm lại để cất cần)`
-                      : `${def.name} [${def.rarity}] — Bấm để rút cần cầm lên tay`
+                    (isHeld
+                      ? `${def.name}${rSt.plus > 0 ? ` (+${rSt.plus})` : ''} · 🛡️ ${rSt.curDur}/${rSt.maxDur} — Đang cầm trên tay`
+                      : `${def.name} [${def.rarity}]${rSt.plus > 0 ? ` (+${rSt.plus})` : ''} · 🛡️ ${rSt.curDur}/${rSt.maxDur}`) +
+                    (encLines.length > 0 ? `\n🔮 ${summarizeRodEnchantLines(encLines)}` : '')
                   }
                 >
                   <div className="dock-pop-art">
@@ -399,18 +480,23 @@ export function Hotbar() {
                     <span className="dock-pop-title">
                       {idx < 6 && <kbd className="dock-pop-kbd">{idx + 1}</kbd>}
                       <b>{def.name}</b>
-                      {enc && (
+                      {rSt.plus > 0 && <span className="dock-pop-plus">+{rSt.plus}</span>}
+                      {encLines.length > 0 && encColor && encGlow && (
                         <span
                           className="dock-pop-enchant-pill"
-                          style={{ ['--enc-c' as string]: enc.color, ['--enc-g' as string]: enc.glow } as CSSProperties}
+                          style={{ ['--enc-c' as string]: encColor, ['--enc-g' as string]: encGlow } as CSSProperties}
                         >
-                          {enc.emoji} {enc.name}
+                          {encHasVip ? '👑' : '🔮'} {encLines.length} dòng
                         </span>
                       )}
                     </span>
                     <small>
-                      <em style={{ color: col }}>{def.rarity}</em> · Hiếm: {getRareTier(def.rare)} · Cắn: {getBiteTier(def.bite)}
-                      {isHeld ? ' · ✋ Đang cầm' : isEquipped ? ' · Đã chọn sẵn' : ''}
+                      <em style={{ color: col }}>{def.rarity}</em> ·{' '}
+                      <em style={{ color: rSt.isCritical ? '#dc2626' : rSt.isLow ? '#d97706' : '#0f766e' }}>
+                        🛡️ {rSt.curDur}/{rSt.maxDur}
+                      </em>{' '}
+                      · {rSt.family.emoji} {rSt.family.shortName}
+                      {isHeld ? ' · ✋' : ''}
                     </small>
                   </div>
                   {isHeld && <span className="dock-pop-check">✓</span>}
@@ -420,10 +506,14 @@ export function Hotbar() {
           </div>
           <button
             type="button"
-            className="dock-pop-foot-btn"
-            onClick={() => openShopAt('rods')}
+            className="dock-pop-workshop-btn"
+            onClick={() => {
+              sfx.open();
+              setPopover(null);
+              bus.emit('rodshop_tab', { tab: 'upgrade', rodId: curRod.id });
+            }}
           >
-            🏪 Tiệm Cần Câu Ông Năm →
+            ⚒️ Xưởng Cải Tiến · Sửa Độ Bền &amp; Tiệm Vật Liệu Cần →
           </button>
         </div>
       )}
@@ -470,13 +560,6 @@ export function Hotbar() {
               );
             })}
           </div>
-          <button
-            type="button"
-            className="dock-pop-foot-btn"
-            onClick={() => openShopAt('reels')}
-          >
-            🏪 Tiệm Máy Câu... →
-          </button>
         </div>
       )}
 
@@ -522,13 +605,6 @@ export function Hotbar() {
               );
             })}
           </div>
-          <button
-            type="button"
-            className="dock-pop-foot-btn"
-            onClick={() => openShopAt('bobbers')}
-          >
-            🏪 Tiệm Phao Câu... →
-          </button>
         </div>
       )}
 
@@ -568,13 +644,6 @@ export function Hotbar() {
               );
             })}
           </div>
-          <button
-            type="button"
-            className="dock-pop-foot-btn"
-            onClick={() => openShopAt('bait')}
-          >
-            🏪 Tiệm Mồi Câu... →
-          </button>
         </div>
       )}
 
@@ -583,12 +652,12 @@ export function Hotbar() {
         {/* 1. Ô Cần Câu [1] — Mặc định tay không, bấm để chọn cầm cần hoặc cất cần [X] */}
         <button
           type="button"
-          className={`dock-slot dock-rod-slot ${popover === 'rod' ? 'open' : ''} ${rodDrawn ? 'is-drawn' : 'is-stowed'} ${rodDrawn && activeEnchant ? 'has-enchant' : ''}`}
+          className={`dock-slot dock-rod-slot ${popover === 'rod' ? 'open' : ''} ${rodDrawn ? 'is-drawn' : 'is-stowed'} ${rodDrawn && activeEncMeta ? 'has-enchant' : ''}`}
           style={
             {
               ['--slot-rar' as string]: rodDrawn ? rodRarColor : '#64748b',
-              ...(rodDrawn && activeEnchant
-                ? { ['--enc-c' as string]: activeEnchant.color, ['--enc-g' as string]: activeEnchant.glow }
+              ...(rodDrawn && activeEncMeta
+                ? { ['--enc-c' as string]: activeEncMeta.color, ['--enc-g' as string]: activeEncMeta.glow }
                 : {}),
             } as CSSProperties
           }
@@ -598,38 +667,40 @@ export function Hotbar() {
           }}
           title={
             (rodDrawn
-              ? `Đang cầm: ${curRod.name} [${curRod.rarity}] — Đổi cần hoặc cất [X]`
-              : `Đang tay không (${curRod.name}) — Rút cần [1–6] / [X]`) +
-            (activeEnchant
-              ? `\n🔮 Phù phép: ${activeEnchant.emoji} ${activeEnchant.name} [${activeEnchant.rarity}] — ${activeEnchant.summary}`
+              ? `Đang cầm: ${curRod.name} [${curRod.rarity}]${curRodSt.plus > 0 ? ` (+${curRodSt.plus})` : ''} · 🛡️ Độ bền ${curRodSt.curDur}/${curRodSt.maxDur} — Đổi cần hoặc cất [X]`
+              : `Đang tay không (${curRod.name} · 🛡️ ${curRodSt.curDur}/${curRodSt.maxDur}) — Rút cần [1–6] / [X]`) +
+            (activeEncMeta
+              ? `\n🔮 Phù phép ${activeEncMeta.label}: ${activeEncMeta.summary}`
               : '')
           }
         >
-          {rodDrawn && activeEnchant && (
+          {rodDrawn && activeEncMeta && (
             <span
               className="dock-enchant-badge"
               style={
                 {
-                  ['--enc-c' as string]: activeEnchant.color,
-                  ['--enc-g' as string]: activeEnchant.glow,
+                  ['--enc-c' as string]: activeEncMeta.color,
+                  ['--enc-g' as string]: activeEncMeta.glow,
                 } as CSSProperties
               }
-              aria-label={`Phù phép ${activeEnchant.name}`}
+              aria-label={`Phù phép ${activeEncMeta.label}`}
             >
-              {activeEnchant.emoji}
+              {activeEncMeta.emoji}
             </span>
           )}
-          <span className={`dock-key ${rodDrawn && activeEnchant ? 'shifted' : ''}`}>
+          <span className={`dock-key ${rodDrawn && activeEncMeta ? 'shifted' : ''}`}>
             {rodDrawn ? (activeRodIdx < 6 ? activeRodIdx + 1 : 1) : 'X'}
           </span>
-          <span className="dock-multi-tag">{rodDrawn ? `${ownedRods.length}▾` : '✋▾'}</span>
+          <span className="dock-multi-tag">
+            {curRodSt.plus > 0 ? `+${curRodSt.plus}` : rodDrawn ? `${ownedRods.length}▾` : '✋▾'}
+          </span>
           <div className="dock-art rod">
             <RodVisual
               rodId={curRod.id}
               rarity={curRod.rarity}
               width={52}
               height={28}
-              animated={rodDrawn}
+              animated={false}
               reelId={reelId}
             />
           </div>
@@ -637,11 +708,14 @@ export function Hotbar() {
             <i
               className="dock-rar-dot"
               style={{
-                background: rodDrawn ? rodRarColor : '#64748b',
-                boxShadow: rodDrawn ? `0 0 6px ${rodRarColor}` : 'none',
+                background: curRodSt.isCritical ? '#ef4444' : rodDrawn ? rodRarColor : '#64748b',
+                boxShadow: rodDrawn ? `0 0 6px ${curRodSt.isCritical ? '#ef4444' : rodRarColor}` : 'none',
               }}
             />
             {rodDrawn ? compactLabel(curRod.name, /^Cần\s+/i, 12) : 'Tay không'}
+          </span>
+          <span className={`dock-dur-bar ${curRodSt.isCritical ? 'crit' : curRodSt.isLow ? 'low' : ''}`}>
+            <i style={{ width: `${Math.max(4, curRodSt.pct)}%` }} />
           </span>
         </button>
 
@@ -665,8 +739,11 @@ export function Hotbar() {
             <ReelVisual reelId={reel.id} size={26} />
           </div>
           <span className="dock-lbl">
-            <i className="dock-rar-dot" style={{ background: reelRarColor, boxShadow: `0 0 6px ${reelRarColor}` }} />
+            <i className="dock-rar-dot" style={{ background: curReelSt.isCritical ? '#ef4444' : reelRarColor, boxShadow: `0 0 6px ${curReelSt.isCritical ? '#ef4444' : reelRarColor}` }} />
             {compactLabel(reel.name, /^(Máy|Guồng|Lẫy)\s+/i, 10)}
+          </span>
+          <span className={`dock-dur-bar ${curReelSt.isCritical ? 'crit' : curReelSt.isLow ? 'low' : ''}`}>
+            <i style={{ width: `${Math.max(4, curReelSt.pct)}%` }} />
           </span>
         </button>
 
@@ -681,8 +758,8 @@ export function Hotbar() {
           }}
           title={
             ownedBobbers.length > 1
-              ? `Phao câu: ${bobber.name} [${bobber.rarity}] — Bấm để đổi nhanh (${ownedBobbers.length} phao) hoặc mở Tiệm`
-              : `Phao câu: ${bobber.name} [${bobber.rarity}] — Bấm xem chỉ số & đổi tại Tiệm Câu`
+              ? `Phao câu: ${bobber.name} [${bobber.rarity}] · 🛡️ ${curBobberSt.curDur}/${curBobberSt.maxDur} — Bấm để đổi nhanh (${ownedBobbers.length} phao)`
+              : `Phao câu: ${bobber.name} [${bobber.rarity}] · 🛡️ ${curBobberSt.curDur}/${curBobberSt.maxDur} — Bấm xem chỉ số`
           }
         >
           {ownedBobbers.length > 1 && <span className="dock-multi-tag">{ownedBobbers.length}▾</span>}
@@ -690,8 +767,11 @@ export function Hotbar() {
             <BobberVisual bobberId={bobber.id} size={25} animated />
           </div>
           <span className="dock-lbl">
-            <i className="dock-rar-dot" style={{ background: bobberRarColor, boxShadow: `0 0 6px ${bobberRarColor}` }} />
+            <i className="dock-rar-dot" style={{ background: curBobberSt.isCritical ? '#ef4444' : bobberRarColor, boxShadow: `0 0 6px ${curBobberSt.isCritical ? '#ef4444' : bobberRarColor}` }} />
             {compactLabel(bobber.name, /^Phao\s+/i, 10)}
+          </span>
+          <span className={`dock-dur-bar ${curBobberSt.isCritical ? 'crit' : curBobberSt.isLow ? 'low' : ''}`}>
+            <i style={{ width: `${Math.max(4, curBobberSt.pct)}%` }} />
           </span>
         </button>
 
@@ -705,17 +785,17 @@ export function Hotbar() {
               : undefined
           }
           onClick={() => {
-            sfx.open();
             if (ownedBaits.length > 0) {
+              sfx.open();
               setPopover((p) => (p === 'bait' ? null : 'bait'));
             } else {
-              openShopAt('bait');
+              hintVisitShop('mồi câu');
             }
           }}
           title={
             selectedBait
               ? `Đang chọn: ${selectedBait.name} ×${selectedBait.qty}${ownedBaits.length > 1 ? ` (+${ownedBaits.length - 1} loại · tổng ${totalBaitQty} viên)` : ''} — Bấm để đổi mồi`
-              : 'Chưa có mồi câu — Bấm để mua mồi tại Tiệm Câu Ông Năm'
+              : 'Đã hết mồi — Hãy ghé Tiệm Câu Ông Năm trên bản đồ để mua thêm'
           }
         >
           <span className={`dock-qty-pill ${selectedBaitQty === 0 ? 'zero' : ''}`}>
@@ -770,7 +850,7 @@ export function Hotbar() {
             sfx.click();
             useEmoteWheel.getState().toggle();
           }}
-          title="Biểu cảm, Chat nhanh & Nhóm Lửa Trại (T)"
+          title="Biểu cảm, Lửa Trại & Đàn Kalimba (T)"
           aria-label="Biểu cảm"
           aria-expanded={emoteOpen}
         >
@@ -935,7 +1015,8 @@ const DOCK_CSS = `
   font-size: 9.8px;
   font-weight: 800;
   color: #4a2e1b;
-  line-height: 1.1;
+  line-height: 1.24;
+  padding-bottom: 1px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -962,6 +1043,47 @@ const DOCK_CSS = `
   line-height: 1.2;
   pointer-events: none;
 }
+.dock-dur-bar {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 2px;
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(74, 46, 27, 0.22);
+  overflow: hidden;
+}
+.dock-dur-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #10b981, #14b8a6);
+}
+.dock-dur-bar.low i { background: linear-gradient(90deg, #f59e0b, #fb923c); }
+.dock-dur-bar.crit i { background: linear-gradient(90deg, #ef4444, #f43f5e); }
+.dock-pop-plus {
+  font-size: 9.5px;
+  font-weight: 900;
+  color: #3a1f02;
+  background: linear-gradient(135deg, #fde047, #f59e0b);
+  padding: 0.5px 5px;
+  border-radius: 999px;
+}
+.dock-pop-workshop-btn {
+  width: 100%;
+  margin-top: 6px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1.5px solid #d98a2b;
+  background: linear-gradient(135deg, #fff5dc, #fde6b4);
+  color: #6b3609;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 900;
+  cursor: pointer;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+.dock-pop-workshop-btn:hover { transform: translateY(-1px); filter: brightness(1.03); }
 .dock-rod-slot.is-drawn .dock-key {
   color: #5b3107;
   background: #fae4b2;
@@ -1020,6 +1142,9 @@ const DOCK_CSS = `
 .dock-popover {
   pointer-events: auto;
   width: min(334px, calc(100vw - 24px));
+  max-height: calc(100dvh - 110px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 10px;
   border-radius: 16px;
   background: linear-gradient(180deg, rgba(255, 252, 244, 0.98) 0%, rgba(248, 240, 222, 0.96) 100%);
@@ -1249,6 +1374,69 @@ const DOCK_CSS = `
   .dock-pop-item {
     min-height: 44px;
   }
+  .dock-dur-alerts {
+    align-self: flex-start;
+    justify-content: flex-start;
+    max-width: calc(100vw - 96px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    gap: 4px;
+  }
+  .dock-dur-alert {
+    font-size: 10px;
+    padding: 3px 8px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+.dock-pop-foot-hint {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px dashed rgba(148, 163, 184, 0.28);
+  color: #cbd5e1;
+  font-size: 10.8px;
+  font-weight: 700;
+  text-align: center;
+}
+.dock-dur-alerts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+.dock-dur-alert {
+  border-radius: 999px;
+  padding: 4px 11px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+.dock-dur-alert.low {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.94), rgba(217, 119, 6, 0.96));
+  border: 1.5px solid #fef08a;
+  color: #1c1004;
+  box-shadow: 0 6px 16px rgba(217, 119, 6, 0.45);
+}
+.dock-dur-alert.crit {
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.96), rgba(185, 28, 28, 0.98));
+  border: 1.5px solid #fecdd3;
+  color: #ffffff;
+  box-shadow: 0 6px 20px rgba(220, 38, 38, 0.62);
+  animation: dockCritPulse 1.2s ease-in-out infinite;
+}
+.dock-dur-alert:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+}
+@keyframes dockCritPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.6), 0 6px 18px rgba(220, 38, 38, 0.55); }
+  50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0), 0 6px 24px rgba(239, 68, 68, 0.85); }
 }
 @media (max-width: 375px) {
   .dock-slot {
@@ -1278,9 +1466,20 @@ const DOCK_CSS = `
   .dock-slot {
     min-width: 48px;
     max-width: 62px;
-    height: 41px;
-    padding: 2px 4px;
+    height: 44px;
+    padding: 2px 4px 3px;
+    gap: 1px;
     flex-shrink: 0;
+  }
+  .dock-art {
+    height: 22px;
+  }
+  .dock-ico {
+    font-size: 16px;
+  }
+  .dock-lbl {
+    font-size: 8.8px;
+    line-height: 1.26;
   }
   .dock-rod-slot {
     min-width: 62px;

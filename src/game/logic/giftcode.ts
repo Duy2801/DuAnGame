@@ -65,5 +65,5 @@ export function clearGiftcodeFail() {
  * để chống hack, chống lộ mã và chống spam brute-force.
  */
 export function redeemCode(_g: GameState, _input: string): string {
-  fail('Mã giftcode được quản lý trực tiếp trên Database máy chủ. Vui lòng đăng nhập tài khoản để nhận quà.');
+  fail('Vui lòng đăng nhập tài khoản để nhập mã quà tặng.');
 }

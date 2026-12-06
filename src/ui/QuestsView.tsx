@@ -1,26 +1,49 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { drawCosmeticIcon } from '../art/avatar';
-import { BaitVisual, BobberVisual, ReelVisual, RodVisual } from '../art/fishingVisuals';
+import { BaitVisual, BobberVisual, ReelVisual } from '../art/fishingVisuals';
 import { ACH_TIERS, ACHIEVEMENTS } from '../game/config/achievements';
-import { formatEventCountdown, getActiveLakeEvent } from '../game/config/events';
 import {
   ALL_FISH_SPECIES,
   FISHING_ZONES,
   type FishSpeciesDef,
   type FishingZoneDef,
 } from '../game/config/fishingZones';
-import { CHESTS, DAILY_BY_ID, LOGIN_REWARDS, ONLINE_GIFTS, QUEST_GOLD } from '../game/config/meta';
+import {
+  CHESTS,
+  DAILY_BY_ID,
+  LOGIN_REWARDS,
+  ONLINE_GIFTS,
+  WEEKLY_BY_ID,
+  WEEKLY_CHESTS,
+  WEEKLY_POOL,
+} from '../game/config/meta';
+import { ROD_MATERIAL_BY_ID, type RodMaterialId } from '../game/config/rodUpgrade';
 import {
   BAIT_BY_ID,
   COSMETIC_BY_ID,
   RARITY_COLOR,
   ROD_BY_ID,
   type CosmeticKind,
-  type RodRarity,
 } from '../game/config/shops';
 import { BOBBER_BY_ID, REEL_BY_ID } from '../game/config/tackle';
 import { giveReward, rewardText } from '../game/logic/core';
-import { chestReward, claimChest, claimLogin, claimQuest, loginState } from '../game/logic/meta';
+import {
+  chestReward,
+  claimAllReadyDaily,
+  claimAllReadyWeekly,
+  claimChest,
+  claimLogin,
+  claimQuest,
+  claimWeeklyChest,
+  claimWeeklyQuest,
+  dailyCatchesToday,
+  dailyQuestReward,
+  ensureDiverseDailyQuests,
+  ensureWeeklyQuests,
+  loginState,
+  weeklyDoneCount,
+  weeklyReadyCount,
+} from '../game/logic/meta';
 import {
   achClaimable,
   achNextTier,
@@ -29,18 +52,26 @@ import {
   onlineGiftReady,
   onlineGiftReadyCount,
   onlineGiftReward,
-  wheelFree,
 } from '../game/logic/rewards';
-import type { GameState, Reward } from '../game/types';
-import { fmt, fmtTime, nextMidnight } from '../game/utils';
+import type { GameState, QuestCategory, Reward } from '../game/types';
+import { WEEK_MS, fmt, fmtTime, nextMidnight, weekStart } from '../game/utils';
 import { useGame } from '../store';
 import { bus } from '../world/bus';
 import { sfx } from '../world/sfx';
 import { Modal } from './common';
-import { LuckyWheel } from './RewardsView';
 
-/** Chỉ giữ các thành tựu thuộc Câu Cá, Thời Trang, Kinh Tế, Cấp Độ & Điểm Danh */
-export const FISHING_ACH_IDS = new Set(['fish', 'species', 'rods', 'fashion', 'gold', 'level', 'login']);
+/** 9 Thành Tựu Câu Cá, Kỹ Năng, Săn Boss, Kinh Tế & Thời Trang */
+export const FISHING_ACH_IDS = new Set([
+  'fish',
+  'species',
+  'rods',
+  'perfect_hooks',
+  'boss_wins',
+  'gold',
+  'level',
+  'fashion',
+  'login',
+]);
 
 const FISHING_ACHIEVEMENTS = ACHIEVEMENTS.filter((a) => FISHING_ACH_IDS.has(a.id));
 
@@ -49,13 +80,13 @@ export function fishingAchClaimableCount(g: GameState): number {
 }
 
 // ============================================================================
-// 🎨 ICON CANVAS CHO CÁNH & THÚ CƯNG (Dùng trực tiếp vector từ art/avatar.ts)
+// 🎨 ICON CANVAS CHO CÁNH & THÚ CƯNG
 // ============================================================================
 
 function CosmeticIcon({
   kind,
   id,
-  size = 48,
+  size = 44,
 }: {
   kind: CosmeticKind;
   id: string;
@@ -85,7 +116,128 @@ function CosmeticIcon({
 }
 
 // ============================================================================
-// 🗺️ HỘ CHIẾU NGƯ THỦ 6 THẾ GIỚI (MULTI-WORLD EXPLORER PASSPORT)
+// 🏷️ HIỂN THỊ PHẦN THƯỞNG TINH GỌN, DỄ NHÌN TRONG 1 GIÂY
+// ============================================================================
+
+const BAIT_SHORT_NAME: Record<string, string> = {
+  bait_worm: 'Giun',
+  bait_dough: 'Cám',
+  bait_cricket: 'Dế',
+  bait_shrimp: 'Tôm Bạc',
+  bait_squid: 'Mực Ống',
+  bait_glow: 'Sứa Dạ Quang',
+  bait_lure_silver: 'Cá Giả',
+  bait_gold: 'Kim Thiền',
+  bait_dragon_blood: 'Huyết Long',
+  bait_abyss: 'Long Châu',
+};
+
+function shortBaitName(id: string): string {
+  return BAIT_SHORT_NAME[id] ?? BAIT_BY_ID[id]?.name ?? id;
+}
+
+interface RewardPillItem {
+  key: string;
+  icon: string;
+  text: string;
+  tone: 'gold' | 'gem' | 'mat' | 'shell' | 'token' | 'relic' | 'gear' | 'bait';
+  title?: string;
+}
+
+function buildRewardPills(r: Reward): RewardPillItem[] {
+  const pills: RewardPillItem[] = [];
+  if (r.gold) pills.push({ key: 'gold', icon: '🪙', text: fmt(r.gold), tone: 'gold', title: `${fmt(r.gold)} Vàng` });
+  if (r.gems) pills.push({ key: 'gems', icon: '💎', text: fmt(r.gems), tone: 'gem', title: `${fmt(r.gems)} Kim Cương` });
+  if (r.shells) pills.push({ key: 'shells', icon: '🐚', text: `×${r.shells}`, tone: 'shell', title: `${r.shells} Sò Biển` });
+  if (r.eventTokens) pills.push({ key: 'tokens', icon: '🎫', text: `×${r.eventTokens} Xu`, tone: 'token', title: `${r.eventTokens} Xu Sự Kiện` });
+  if (r.enchantRelics) pills.push({ key: 'erelic', icon: '🔮', text: `Cổ Vật ×${r.enchantRelics}`, tone: 'relic', title: 'Cổ Vật Phù Phép' });
+  if (r.cosmicRelics) pills.push({ key: 'crelic', icon: '🌌', text: `Vũ Trụ ×${r.cosmicRelics}`, tone: 'relic', title: 'Cổ Vật Vũ Trụ' });
+  if (r.salvageParts) pills.push({ key: 'salvage', icon: '⚙️', text: `Mảnh ×${r.salvageParts}`, tone: 'mat', title: 'Mảnh Trục Vớt nâng cấp thuyền' });
+  if (r.chumBuckets) pills.push({ key: 'chum', icon: '🫧', text: `Thính ×${r.chumBuckets}`, tone: 'bait', title: 'Xô Thính Dụ Cá' });
+  if (r.bossScales) pills.push({ key: 'scale', icon: '🐉', text: `Vảy ×${r.bossScales}`, tone: 'relic', title: 'Vảy Thủy Quái' });
+
+  for (const [matId, qty] of Object.entries(r.rodMaterials ?? {})) {
+    const def = ROD_MATERIAL_BY_ID[matId as RodMaterialId];
+    pills.push({
+      key: `mat_${matId}`,
+      icon: def?.emoji ?? '🧰',
+      text: `${def?.shortName ?? matId} ×${qty}`,
+      tone: 'mat',
+      title: def ? `${def.name} ×${qty} — ${def.usedFor}` : `${matId} ×${qty}`,
+    });
+  }
+  for (const [itemId, qty] of Object.entries(r.items ?? {})) {
+    const bait = BAIT_BY_ID[itemId];
+    pills.push({
+      key: `item_${itemId}`,
+      icon: bait?.emoji ?? '🪱',
+      text: `${shortBaitName(itemId)} ×${qty}`,
+      tone: 'bait',
+      title: `${bait?.name ?? itemId} ×${qty}`,
+    });
+  }
+  if (r.rod) {
+    const rod = ROD_BY_ID[r.rod];
+    pills.push({ key: `rod_${r.rod}`, icon: '🎣', text: `${rod?.name ?? r.rod} [${rod?.rarity ?? 'R'}]`, tone: 'gear' });
+  }
+  if (r.reel) {
+    const reel = REEL_BY_ID[r.reel];
+    pills.push({ key: `reel_${r.reel}`, icon: '⚙️', text: `${reel?.name ?? r.reel} [${reel?.rarity ?? 'R'}]`, tone: 'gear' });
+  }
+  if (r.bobber) {
+    const bob = BOBBER_BY_ID[r.bobber];
+    pills.push({ key: `bob_${r.bobber}`, icon: '🎈', text: `${bob?.name ?? r.bobber} [${bob?.rarity ?? 'R'}]`, tone: 'gear' });
+  }
+  if (r.cosmetic) {
+    const cos = COSMETIC_BY_ID[r.cosmetic];
+    pills.push({ key: `cos_${r.cosmetic}`, icon: cos?.emoji ?? '✨', text: cos?.name ?? r.cosmetic, tone: 'gear' });
+  }
+  return pills;
+}
+
+function RewardPills({ reward, compact = false }: { reward: Reward; compact?: boolean }) {
+  const pills = buildRewardPills(reward);
+  return (
+    <div className={`qv-rw-pills ${compact ? 'is-compact' : ''}`}>
+      {pills.map((p) => (
+        <span key={p.key} className={`qv-rw-chip tone-${p.tone}`} title={p.title ?? p.text}>
+          <i>{p.icon}</i>
+          <b>{p.text}</b>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+const CATEGORY_META: Record<QuestCategory, { label: string; color: string; bg: string }> = {
+  fishing: { label: 'Câu Cá', color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.14)' },
+  skill: { label: 'Kỹ Năng', color: '#fbbf24', bg: 'rgba(251, 191, 36, 0.14)' },
+  economy: { label: 'Kinh Tế', color: '#34d399', bg: 'rgba(52, 211, 153, 0.14)' },
+  upgrade: { label: 'Nâng Cấp', color: '#fb923c', bg: 'rgba(251, 146, 60, 0.14)' },
+  event: { label: 'Sự Kiện', color: '#c084fc', bg: 'rgba(192, 132, 252, 0.14)' },
+};
+
+function quickActionForEvent(event: string): { label: string; run: () => void } | null {
+  if (event === 'sell') {
+    return { label: 'Chợ Cá →', run: () => { sfx.open(); bus.emit('panel', 'fishmarket'); } };
+  }
+  if (event === 'upgrade') {
+    return {
+      label: 'Xưởng Cần →',
+      run: () => { sfx.open(); bus.emit('rodshop_tab', { tab: 'upgrade' }); },
+    };
+  }
+  if (event === 'order') {
+    return { label: 'Quán Sushi →', run: () => { sfx.open(); bus.emit('panel', 'kitchen'); } };
+  }
+  if (event === 'event_play') {
+    return { label: 'Sự Kiện →', run: () => { sfx.open(); bus.emit('panel', 'events'); } };
+  }
+  return null;
+}
+
+// ============================================================================
+// 🗺️ HỘ CHIẾU NGƯ THỦ 6 THẾ GIỚI (PHẦN THƯỞNG GỌN NHẸ — KHÔNG CÓ THẦN THOẠI)
 // ============================================================================
 
 const PASSPORT_STORAGE_PREFIX = 'ho-thanh-binh:explorer-passport:v1:';
@@ -95,7 +247,7 @@ interface PassportMilestoneDef {
   target: number;
   title: string;
   badge: string;
-  tier: 'N' | 'R' | 'SR' | 'SSR' | 'MYTHIC';
+  tier: 'N' | 'R' | 'SR';
   subtitle: string;
   reward: Reward;
   featuredLabel: string;
@@ -103,144 +255,78 @@ interface PassportMilestoneDef {
 
 const PASSPORT_MILESTONES: PassportMilestoneDef[] = [
   {
-    id: 'passport_3',
-    target: 3,
-    title: 'Dấu Mộc Khởi Hành',
-    badge: '🌱',
-    tier: 'R',
-    subtitle: 'Khởi đầu hành trình 6 đại dương',
-    reward: { gold: 2500, gems: 20, items: { bait_shrimp: 10 } },
-    featuredLabel: '10 🦐 Mồi Tôm Bạc',
-  },
-  {
     id: 'passport_10',
     target: 10,
-    title: 'Hoa Tiêu Vịnh Xanh',
-    badge: '🧭',
-    tier: 'SR',
-    subtitle: 'Phao san hô đặc trưng vùng vịnh',
-    reward: { gold: 5000, gems: 45, bobber: 'bobber_starfish' },
-    featuredLabel: '🎈 Phao Sao Biển [SR]',
+    title: 'Dấu Mộc Khởi Hành',
+    badge: '🌱',
+    tier: 'N',
+    subtitle: 'Bắt đầu bộ sưu tập cá 6 thế giới',
+    reward: { gold: 450, gems: 4, rodMaterials: { mat_wax: 2, fuel_resin: 1 } },
+    featuredLabel: '🕯️ Sáp ×2 · 🪵 Nhựa ×1',
   },
   {
     id: 'passport_25',
     target: 25,
-    title: 'Nhà Hàng Hải San Hô',
-    badge: '⛵',
-    tier: 'SR',
-    subtitle: 'Linh thú đồng hành tăng Vàng & XP',
-    reward: { gold: 12000, gems: 90, cosmetic: 'pet_fox' },
-    featuredLabel: '🦊 Cáo Lửa [SR]',
+    title: 'Hoa Tiêu Vịnh Xanh',
+    badge: '🧭',
+    tier: 'R',
+    subtitle: 'Vật liệu carbon & vỏ sò khám phá',
+    reward: { gold: 900, gems: 8, shells: 2, rodMaterials: { mat_carbon_fiber: 2 } },
+    featuredLabel: '🧵 Carbon ×2 · 🐚 ×2',
   },
   {
     id: 'passport_50',
     target: 50,
+    title: 'Nhà Hàng Hải San Hô',
+    badge: '⛵',
+    tier: 'R',
+    subtitle: 'Bộ sửa cần & khoen titan gia cố',
+    reward: { gold: 1800, gems: 14, shells: 3, rodMaterials: { mat_repair_kit: 1, mat_titanium_ring: 1 } },
+    featuredLabel: '🧰 Bộ Sửa ×1 · 💍 Titan ×1',
+  },
+  {
+    id: 'passport_85',
+    target: 85,
     title: 'Sứ Giả Cổ Trấn',
     badge: '🏮',
     tier: 'SR',
-    subtitle: 'Cần câu Cực Quang phát sáng hiếm',
-    reward: { gold: 25000, gems: 180, rod: 'rod_aurora' },
-    featuredLabel: '🎣 Cần Cực Quang [SR]',
+    subtitle: 'Cổ vật phù phép & bùa bảo hộ nâng cấp',
+    reward: { gold: 3200, gems: 22, shells: 5, enchantRelics: 1, rodMaterials: { mat_protect_charm: 1 } },
+    featuredLabel: '🔮 Cổ Vật ×1 · 🛡️ Bùa ×1',
   },
   {
-    id: 'passport_100',
-    target: 100,
+    id: 'passport_120',
+    target: 120,
     title: 'Bách Khoa Hải Vương',
     badge: '❄️',
-    tier: 'SSR',
-    subtitle: 'Cánh băng tinh & 5 bảo châu Thần Ngư',
-    reward: { gold: 60000, gems: 400, cosmetic: 'wings_frost', items: { bait_abyss: 5 } },
-    featuredLabel: '🪽 Cánh Băng · ×5 Long Châu',
+    tier: 'SR',
+    subtitle: 'Vảy Giao Long & kho báu đại dương sâu',
+    reward: { gold: 5200, gems: 35, shells: 8, rodMaterials: { mat_dragon_scale: 2 } },
+    featuredLabel: '🐉 Vảy Giao Long ×2 · 🐚 ×8',
   },
   {
-    id: 'passport_150',
-    target: 150,
-    title: 'Huyền Thoại 6 Thế Giới',
-    badge: '👑',
-    tier: 'MYTHIC',
-    subtitle: 'Thần khí Lôi Đình & Rồng Thần',
-    reward: { gold: 150000, gems: 1000, rod: 'rod_thunder', cosmetic: 'pet_dragon' },
-    featuredLabel: '⚡ Cần Lôi Đình + 🐉 Rồng Thần',
+    id: 'passport_160',
+    target: 160,
+    title: 'Đại Thám Hiểm 6 Thế Giới',
+    badge: '🏆',
+    tier: 'SR',
+    subtitle: 'Cổ Vật Vũ Trụ & Tinh Thể Sao hiếm có',
+    reward: { gold: 9000, gems: 55, cosmicRelics: 1, eventTokens: 30, rodMaterials: { mat_star_crystal: 1 } },
+    featuredLabel: '🌌 Cổ Vật Vũ Trụ · 💎 Tinh Thể Sao ×1',
   },
 ];
 
 const KNOWN_WORLD_META: Record<
   string,
-  { name: string; emoji: string; accent: string; accent2: string; sub: string; tag: string }
+  { name: string; emoji: string; accent: string; tag: string }
 > = {
-  lake: {
-    name: 'Vịnh Thanh Bình',
-    emoji: '🏞️',
-    accent: '#38bdf8',
-    accent2: '#0ea5e9',
-    sub: 'Bờ Hồ Bình Minh · Đầm Sen · Vực Thẳm · Đầm Sương · Vịnh San Hô · Thác Băng',
-    tag: 'Thế Giới I · 6 Vùng',
-  },
-  coral_island: {
-    name: 'Quần Đảo San Hô',
-    emoji: '🏝️',
-    accent: '#14b8a6',
-    accent2: '#f472b6',
-    sub: 'Bãi Hải Đường · Xác Tàu Hải Tặc · Đền Ngọc Trai · Hố Sâu Núi Lửa',
-    tag: 'Thế Giới II · 4 Vùng',
-  },
-  lantern_town: {
-    name: 'Cổ Trấn Hoa Đăng',
-    emoji: '🏮',
-    accent: '#f59e0b',
-    accent2: '#fb7185',
-    sub: 'Bến Hoa Đăng · Rừng Trúc Sương Mù · Chùa Cầu · Nguyệt Hồ Thác Ngọc',
-    tag: 'Thế Giới III · 4 Vùng',
-  },
-  aurora_fjord: {
-    name: 'Vịnh Cực Quang',
-    emoji: '🌌',
-    accent: '#34d399',
-    accent2: '#a78bfa',
-    sub: 'Bến Cực Quang · Chiến Thuyền Viking · Suối Nóng Onsen · Sông Băng Vĩnh Cửu',
-    tag: 'Thế Giới IV · 4 Vùng',
-  },
-  sunset_mirage: {
-    name: 'Hải Thị Hoàng Hôn',
-    emoji: '🌅',
-    accent: '#fb923c',
-    accent2: '#f472b6',
-    sub: 'Biển Gương Hoàng Hôn · Cổng Mặt Trời Chìm',
-    tag: 'Thế Giới V · 2 Vùng (Khung Giờ)',
-  },
-  starfall_abyss: {
-    name: 'Vực Sao Rơi',
-    emoji: '🌌',
-    accent: '#818cf8',
-    accent2: '#22d3ee',
-    sub: 'Bến Thiên Hà Trôi · Hố Đen Pha Lê Sao Băng',
-    tag: 'Thế Giới VI · 2 Vùng (Khung Giờ)',
-  },
+  lake: { name: 'Vịnh Thanh Bình', emoji: '🏞️', accent: '#38bdf8', tag: '6 Vùng' },
+  coral_island: { name: 'Quần Đảo San Hô', emoji: '🏝️', accent: '#14b8a6', tag: '4 Vùng' },
+  lantern_town: { name: 'Cổ Trấn Hoa Đăng', emoji: '🏮', accent: '#f59e0b', tag: '4 Vùng' },
+  aurora_fjord: { name: 'Vịnh Cực Quang', emoji: '🌌', accent: '#34d399', tag: '4 Vùng' },
+  sunset_mirage: { name: 'Hải Thị Hoàng Hôn', emoji: '🌅', accent: '#fb923c', tag: '2 Vùng' },
+  starfall_abyss: { name: 'Vực Sao Rơi', emoji: '🌠', accent: '#818cf8', tag: '2 Vùng' },
 };
-
-const SEASON_META: { id: string; label: string; emoji: string }[] = [
-  { id: 'spring', label: 'Xuân', emoji: '🌸' },
-  { id: 'summer', label: 'Hạ', emoji: '☀️' },
-  { id: 'autumn', label: 'Thu', emoji: '🍁' },
-  { id: 'winter', label: 'Đông', emoji: '❄️' },
-];
-
-const BAIT_SHORT_NAME: Record<string, string> = {
-  bait_worm: 'Mồi Giun',
-  bait_dough: 'Mồi Cám',
-  bait_cricket: 'Mồi Dế',
-  bait_shrimp: 'Mồi Tôm Bạc',
-  bait_squid: 'Mồi Mực Ống',
-  bait_glow: 'Sứa Dạ Quang',
-  bait_lure_silver: 'Cá Giả Bạc',
-  bait_gold: 'Mồi Kim Thiền',
-  bait_dragon_blood: 'Mồi Huyết Long',
-  bait_abyss: 'Mồi Long Châu',
-};
-
-function shortBaitName(id: string): string {
-  return BAIT_SHORT_NAME[id] ?? BAIT_BY_ID[id]?.name ?? id;
-}
 
 function passportPlayerKey(g: GameState): string {
   return (g.profile?.name || 'angler').trim().toLowerCase() || 'angler';
@@ -261,68 +347,53 @@ function savePassportClaims(playerKey: string, ids: string[]) {
   try {
     localStorage.setItem(`${PASSPORT_STORAGE_PREFIX}${playerKey}`, JSON.stringify(ids));
   } catch {
-    // Bỏ qua lỗi bộ nhớ cục bộ
+    /* ignore */
   }
 }
 
-function getPassportRank(discovered: number): { label: string; emoji: string } {
-  if (discovered >= 150) return { label: 'Huyền Thoại 6 Thế Giới', emoji: '👑' };
-  if (discovered >= 100) return { label: 'Bách Khoa Hải Vương', emoji: '🐉' };
-  if (discovered >= 50) return { label: 'Sứ Giả Cổ Trấn', emoji: '🏮' };
-  if (discovered >= 25) return { label: 'Nhà Hàng Hải San Hô', emoji: '⛵' };
-  if (discovered >= 10) return { label: 'Hoa Tiêu Vịnh Xanh', emoji: '🧭' };
-  if (discovered >= 3) return { label: 'Dấu Mộc Khởi Hành', emoji: '🌱' };
-  return { label: 'Cần Thủ Tân Binh', emoji: '🎣' };
-}
-
-function formatFallbackWorldName(mapId: string): string {
-  return mapId
-    .split('_')
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ');
-}
-
-interface WorldPassportSummary {
-  mapId: string;
-  name: string;
-  emoji: string;
-  accent: string;
-  accent2: string;
-  sub: string;
-  tag: string;
-  zones: {
-    zone: FishingZoneDef;
-    total: number;
-    discovered: number;
-  }[];
-  total: number;
-  discovered: number;
-}
-
-type QuestTabId = 'daily' | 'checkin' | 'passport' | 'ach' | 'gift';
+type QuestTabId = 'daily' | 'weekly' | 'checkin' | 'ach' | 'online';
 
 // ============================================================================
-// 📜 COMPONENT CHÍNH: QuestsView (ZERO-SCROLL EDITORIAL LUXURY HUB · 1240px)
+// 📜 COMPONENT CHÍNH: QuestsView (RÕ RÀNG · GỌN ĐẸP · TÁCH BIỆT HOÀN TOÀN SỰ KIỆN)
 // ============================================================================
 
 export function QuestsView() {
   const g = useGame((s) => s.game);
   const now = useGame((s) => s.now);
   const act = useGame((s) => s.act);
-  const maxPoints = CHESTS[CHESTS.length - 1].points;
+  const apply = useGame((s) => s.apply);
   const [tab, setTab] = useState<QuestTabId>('daily');
+  const [achSub, setAchSub] = useState<'ach' | 'passport'>('ach');
 
-  const liveEvent = getActiveLakeEvent(now);
-  const loginSt = loginState(g, now);
-
-  // Hộ chiếu Ngư Thủ: tính loài đã khám phá thực tế từ g.fishing.best + g.fishing.fishBag
-  const pKey = passportPlayerKey(g);
-  const [passportClaimed, setPassportClaimed] = useState<string[]>(() => loadPassportClaims(pKey));
-
+  // Đảm bảo save cũ mở bảng Nhiệm Vụ sẽ có ngay đủ 6 nhiệm vụ ngày đa dạng & 6 nhiệm vụ tuần
   useEffect(() => {
-    setPassportClaimed(loadPassportClaims(pKey));
+    const needDaily = !g.daily?.quests || g.daily.quests.length < 6;
+    const needWeekly = !g.weeklyQuests?.quests || g.weeklyQuests.quests.length === 0;
+    if (needDaily || needWeekly) {
+      apply((st) => {
+        ensureDiverseDailyQuests(st, Date.now());
+        ensureWeeklyQuests(st, Date.now());
+      });
+    }
+  }, [g.daily?.quests?.length, g.weeklyQuests?.quests?.length, apply]);
+
+  const loginSt = loginState(g, now);
+  const maxPoints = CHESTS[CHESTS.length - 1].points;
+
+  const pKey = passportPlayerKey(g);
+  const [legacyPassportClaimed, setLegacyPassportClaimed] = useState<string[]>(() => loadPassportClaims(pKey));
+  useEffect(() => {
+    setLegacyPassportClaimed(loadPassportClaims(pKey));
   }, [pKey]);
+
+  // Hợp nhất dấu nhận Hộ Chiếu từ GameState (lưu vĩnh viễn + đồng bộ cloud) & bộ nhớ cũ để chống xóa cache nhận lại
+  const passportClaimed = useMemo(() => {
+    const set = new Set<string>(legacyPassportClaimed);
+    for (const targetNum of g.claimedPassportMilestones ?? []) {
+      set.add(`passport_${targetNum}`);
+    }
+    return [...set];
+  }, [legacyPassportClaimed, g.claimedPassportMilestones]);
 
   const discoveredSet = useMemo(() => {
     const set = new Set<string>(Object.keys(g.fishing?.best ?? {}));
@@ -335,7 +406,7 @@ export function QuestsView() {
     [discoveredSet],
   );
 
-  // Số phần thưởng có thể nhận ở từng tab
+  // Đếm badge sẵn sàng nhận cho từng tab
   const dailyReadyCount = useMemo(() => {
     const qReady = g.daily.quests.filter((q) => {
       const def = DAILY_BY_ID[q.id];
@@ -345,397 +416,537 @@ export function QuestsView() {
     return qReady + cReady;
   }, [g.daily.quests, g.daily.chests, g.daily.points]);
 
+  const weeklyReady = useMemo(() => weeklyReadyCount(g, now), [g, now]);
   const checkinReadyCount = loginSt.canClaim ? 1 : 0;
-
   const passportReadyCount = useMemo(
     () => PASSPORT_MILESTONES.filter((m) => totalDiscovered >= m.target && !passportClaimed.includes(m.id)).length,
     [totalDiscovered, passportClaimed],
   );
-
-  const achN = fishingAchClaimableCount(g);
-  const giftN = onlineGiftReadyCount(g) + (wheelFree(g, now) ? 1 : 0);
-
-  const claimedLoginDays = Math.max(0, loginSt.doneUpTo + 1);
+  const achReadyCount = fishingAchClaimableCount(g);
+  const onlineReadyCount = onlineGiftReadyCount(g, now);
 
   const claimPassportMilestone = (m: PassportMilestoneDef) => {
     if (totalDiscovered < m.target || passportClaimed.includes(m.id)) return;
     const ok = useGame.getState().act((state) => {
+      const list = Array.isArray(state.claimedPassportMilestones) ? state.claimedPassportMilestones : [];
+      if (list.includes(m.target)) return;
+      state.claimedPassportMilestones = [...list, m.target];
       giveReward(state, m.reward);
-      return `🗺️ Hộ Chiếu 6 Thế Giới (${m.target} loài · ${m.title}): Đã nhận ${rewardText(m.reward)}!`;
+      return `🗺️ Hộ Chiếu (${m.target} loài · ${m.title}): ${rewardText(m.reward)}!`;
     });
     if (!ok) return;
-    const next = [...passportClaimed, m.id];
-    setPassportClaimed(next);
+    const next = [...new Set([...legacyPassportClaimed, m.id])];
+    setLegacyPassportClaimed(next);
     savePassportClaims(pKey, next);
     useGame.getState().saveNow();
     sfx.levelUp();
   };
 
-  const openEventsHub = () => {
+  const openEventsHub = (subTab?: 'overview' | 'wheel' | 'flip' | 'boss' | 'salvage' | 'pass') => {
     sfx.open();
-    bus.emit('panel', 'events');
+    if (subTab) bus.emit('events_tab', subTab);
+    else bus.emit('panel', 'events');
   };
 
   const navItems: { id: QuestTabId; icon: string; label: string; badge: number }[] = [
     { id: 'daily', icon: '⚔️', label: 'Nhiệm Vụ Ngày', badge: dailyReadyCount },
+    { id: 'weekly', icon: '🗓️', label: 'Nhiệm Vụ Tuần', badge: weeklyReady },
     { id: 'checkin', icon: '📅', label: 'Điểm Danh 7 Ngày', badge: checkinReadyCount },
-    { id: 'passport', icon: '🗺️', label: 'Hộ Chiếu 6 Thế Giới', badge: passportReadyCount },
-    { id: 'ach', icon: '🏅', label: 'Thành Tựu', badge: achN },
-    { id: 'gift', icon: '🎁', label: 'Quà Online', badge: giftN },
+    { id: 'ach', icon: '🏅', label: 'Thành Tựu', badge: achReadyCount + passportReadyCount },
+    { id: 'online', icon: '🎣', label: 'Mốc Câu Ngày', badge: onlineReadyCount },
   ];
 
-  const completedDailyQuests = g.daily.quests.filter((q) => q.claimed).length;
+  // Sắp xếp nhiệm vụ ngày: Sẵn sàng nhận lên đầu → Đang làm → Đã nhận xuống cuối
+  const sortedDailyQuests = useMemo(() => {
+    return [...g.daily.quests].sort((a, b) => {
+      const da = DAILY_BY_ID[a.id];
+      const db = DAILY_BY_ID[b.id];
+      const ra = da && !a.claimed && a.progress >= da.target ? 0 : a.claimed ? 2 : 1;
+      const rb = db && !b.claimed && b.progress >= db.target ? 0 : b.claimed ? 2 : 1;
+      return ra - rb;
+    });
+  }, [g.daily.quests]);
+
+  const weeklyQuestsList = g.weeklyQuests?.quests ?? WEEKLY_POOL.map((q) => ({ id: q.id, progress: 0, claimed: false }));
+  const sortedWeeklyQuests = useMemo(() => {
+    return [...weeklyQuestsList].sort((a, b) => {
+      const da = WEEKLY_BY_ID[a.id];
+      const db = WEEKLY_BY_ID[b.id];
+      const ra = da && !a.claimed && a.progress >= da.target ? 0 : a.claimed ? 2 : 1;
+      const rb = db && !b.claimed && b.progress >= db.target ? 0 : b.claimed ? 2 : 1;
+      return ra - rb;
+    });
+  }, [weeklyQuestsList]);
+
+  const weeklyDone = weeklyDoneCount(g);
+  const weeklyChestsClaimed = g.weeklyQuests?.chests ?? [];
+  const nextMondayMs = Math.max(0, weekStart(now) + WEEK_MS - now);
+  const dailyDoneCount = g.daily.quests.filter((q) => q.claimed).length;
 
   return (
     <div className="qv-root">
       <style>{QUESTS_VIEW_CSS}</style>
 
-      {/* ==================== 1. SLEEK COMPACT ILLUSTRATED TOP HERO (~114px) ==================== */}
-      <header className="qv-hero">
-        <div className="qv-hero-art" aria-hidden="true" />
-        <div className="qv-hero-scrim" aria-hidden="true" />
-        <div className="qv-hero-filigree" aria-hidden="true" />
-        <div className="qv-hero-content">
-          <div className="qv-hero-left">
-            <div className="qv-hero-pills">
-              <span className={`qv-frenzy-pill ${liveEvent.active ? 'is-live' : ''}`}>
-                <i className="qv-pulse-dot" />
-                {liveEvent.active
-                  ? `SỐT CÁ VÀNG · VÙNG ${liveEvent.zoneId} · ${formatEventCountdown(liveEvent.remainingMs)}`
-                  : `SẮP SỐT CÁ · VÙNG ${liveEvent.zoneId} · ${formatEventCountdown(liveEvent.remainingMs)}`}
-              </span>
-              <span className="qv-season-pill">✦ BATTLE-PASS HOÀNG KIM</span>
-            </div>
-
-            <h1 className="qv-hero-title">HÀNH TRÌNH NGƯ THỦ · 6 THẾ GIỚI</h1>
-
-            <p className="qv-hero-sub qv-num">
-              <span>⚡ Năng động <b>{g.daily.points}/{maxPoints}</b></span>
-              <i>•</i>
-              <span>📅 Điểm danh <b>{claimedLoginDays}/7</b></span>
-              <i>•</i>
-              <span>🐟 Hộ chiếu <b>{totalDiscovered}/{ALL_FISH_SPECIES.length}</b> loài</span>
-            </p>
+      {/* ==================== 1. HEADER GỌN SẠCH — CHỈ NHIỆM VỤ & TÀI NGUYÊN ==================== */}
+      <header className="qv-header">
+        <div className="qv-head-left">
+          <div className="qv-head-icon">📜</div>
+          <div>
+            <h1>SỔ NHIỆM VỤ &amp; PHÚC LỢI</h1>
+            <p>Làm nhiệm vụ nhận <b>Vàng, Kim Cương, Vật Liệu Nâng Cấp Cần</b> &amp; <b>Xu Sự Kiện</b></p>
           </div>
+        </div>
 
-          <div className="qv-hero-right">
-            <div className="qv-wallet-row qv-num">
-              <span className="qv-wallet-chip gold">
-                <b>🪙</b> {fmt(g.gold)}
-              </span>
-              <span className="qv-wallet-chip gem">
-                <b>💎</b> {fmt(g.gems)}
-              </span>
-            </div>
-
-            <button type="button" className="qv-festival-cta" onClick={openEventsHub}>
-              <span>🎉 Đại Lễ Hội</span>
-              <em>→</em>
-            </button>
+        <div className="qv-head-right">
+          <div className="qv-wallet qv-num">
+            <span className="qv-wchip gold" title="Vàng">🪙 {fmt(g.gold)}</span>
+            <span className="qv-wchip gem" title="Kim Cương">💎 {fmt(g.gems)}</span>
+            <span className="qv-wchip shell" title="Sò Biển">🐚 {fmt(g.shells ?? 0)}</span>
+            <span className="qv-wchip token" title="Xu Sự Kiện">🎫 {fmt(g.eventPass?.tokens ?? 0)}</span>
           </div>
+          <button type="button" className="qv-ev-link" onClick={() => openEventsHub()}>
+            🎉 Trung Tâm Sự Kiện →
+          </button>
         </div>
       </header>
 
-      {/* ==================== 2. SLEEK GILDED 5-TAB NAVIGATION BAR ==================== */}
-      <nav className="qv-nav" role="tablist" aria-label="Danh mục Hành Trình Ngư Thủ">
-        {navItems.map((item) => {
-          const active = tab === item.id;
+      {/* ==================== 2. 5 TAB CHÍNH RÕ RÀNG ==================== */}
+      <nav className="qv-tabs" role="tablist" aria-label="Danh mục Nhiệm Vụ">
+        {navItems.map((it) => {
+          const on = tab === it.id;
           return (
             <button
-              key={item.id}
+              key={it.id}
               type="button"
               role="tab"
-              aria-selected={active}
-              className={`qv-nav-btn ${active ? 'on' : ''}`}
+              aria-selected={on}
+              className={`qv-tab ${on ? 'is-on' : ''}`}
               onClick={() => {
                 sfx.click();
-                setTab(item.id);
+                setTab(it.id);
               }}
             >
-              <span className="qv-nav-ico">{item.icon}</span>
-              <span className="qv-nav-lbl">{item.label}</span>
-              {item.badge > 0 && <b className="qv-nav-badge qv-num">{item.badge}</b>}
+              <span className="qv-tab-ico">{it.icon}</span>
+              <span className="qv-tab-txt">{it.label}</span>
+              {it.badge > 0 && <em className="qv-tab-badge qv-num">{it.badge}</em>}
             </button>
           );
         })}
       </nav>
 
-      {/* ==================== TAB 1: ⚔️ NHIỆM VỤ NGÀY (2-COL BATTLE-PASS SPLIT 48/52) ==================== */}
+      {/* ==================== TAB 1: ⚔️ NHIỆM VỤ NGÀY ==================== */}
       {tab === 'daily' && (
-        <div className="qv-stage">
+        <div className="qv-body">
+          {/* Nhắc điểm danh nhanh nếu hôm nay chưa nhận */}
           {loginSt.canClaim && (
-            <div className="qv-checkin-nudge">
-              <div className="qv-nudge-left">
-                <span className="qv-nudge-ico">📅</span>
-                <div className="qv-nudge-inline">
-                  <b>Điểm Danh Ngày {loginSt.nextIndex + 1} đang chờ:</b>
-                  <small>{rewardText(LOGIN_REWARDS[loginSt.nextIndex])}</small>
+            <div className="qv-nudge">
+              <div className="qv-nudge-txt">
+                <span>📅</span>
+                <div>
+                  <b>Chưa điểm danh Ngày {loginSt.nextIndex + 1}/7 hôm nay!</b>
+                  <small>Quà hôm nay: {rewardText(LOGIN_REWARDS[loginSt.nextIndex])}</small>
                 </div>
               </div>
               <button
                 type="button"
-                className="qv-nudge-btn"
+                className="qv-btn-gold is-sm"
                 onClick={() => {
                   sfx.click();
                   setTab('checkin');
                 }}
               >
-                ✨ Nhận Ngay →
+                Điểm Danh Ngay →
               </button>
             </div>
           )}
 
-          <div className="qvd-split">
-            {/* LEFT COLUMN (48%): Bảng Nhiệm Vụ Câu Cá Hằng Ngày */}
-            <section className="qv-card qvd-left-col">
-              <div className="qv-sec-head">
-                <div className="qv-sec-title">
-                  <span className="qv-sec-badge cyan">⚔️ NHIỆM VỤ</span>
-                  <div>
-                    <h2>Bảng Nhiệm Vụ Câu Cá Hằng Ngày</h2>
-                    <p>Mỗi nhiệm vụ thưởng ngay +{fmt(QUEST_GOLD)} 🪙 &amp; +25 ⚡ Battle-Pass</p>
+          {/* THANH 4 RƯƠNG MỐC NĂNG ĐỘNG (NẰM NGANG TRÊN CÙNG — CỰC DỄ XEM!) */}
+          <section className="qv-box qv-chest-strip">
+            <div className="qv-box-head">
+              <div className="qv-box-title">
+                <span className="qv-pill gold">⚡ NĂNG ĐỘNG NGÀY</span>
+                <h2>Tích điểm mở 4 Rương Nâng Cấp ({g.daily.points}/{maxPoints}⚡)</h2>
+              </div>
+              <div className="qv-head-actions">
+                <span className="qv-clock qv-num">⏱ Làm mới sau {fmtTime(nextMidnight(now) - now)}</span>
+                {dailyReadyCount > 0 && (
+                  <button
+                    type="button"
+                    className="qv-btn-gold is-sm"
+                    onClick={() => {
+                      if (act((st) => claimAllReadyDaily(st))) {
+                        sfx.levelUp();
+                        useGame.getState().saveNow();
+                      }
+                    }}
+                  >
+                    ✨ Nhận Tất Cả ({dailyReadyCount})
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="qv-prog-track">
+              <div
+                className="qv-prog-fill gold"
+                style={{ width: `${Math.min(100, Math.round((g.daily.points / maxPoints) * 100))}%` }}
+              />
+            </div>
+
+            <div className="qv-chests-4">
+              {CHESTS.map((c, idx) => {
+                const claimed = g.daily.chests.includes(idx);
+                const ready = !claimed && g.daily.points >= c.points;
+                const rw = chestReward(g, idx);
+                const isFinal = idx === CHESTS.length - 1;
+                return (
+                  <div
+                    key={c.points}
+                    className={`qv-chest-card ${claimed ? 'is-claimed' : ready ? 'is-ready' : ''} ${isFinal ? 'is-final' : ''}`}
+                  >
+                    <div className="qv-ch-top">
+                      <span className="qv-ch-pts qv-num">⚡ {c.points}</span>
+                      <span className="qv-ch-name">{c.name}</span>
+                    </div>
+                    <RewardPills reward={rw} compact />
+                    <div className="qv-ch-foot">
+                      {claimed ? (
+                        <span className="qv-status done">✓ Đã Mở</span>
+                      ) : ready ? (
+                        <button
+                          type="button"
+                          className={`qv-btn-gold is-xs is-full ${isFinal ? 'is-crimson' : ''}`}
+                          onClick={() => {
+                            if (act((st) => claimChest(st, idx))) {
+                              sfx.levelUp();
+                              useGame.getState().saveNow();
+                            }
+                          }}
+                        >
+                          🎁 Mở Rương
+                        </button>
+                      ) : (
+                        <span className="qv-status lock qv-num">Thiếu {c.points - g.daily.points}⚡</span>
+                      )}
+                    </div>
                   </div>
-                </div>
-                <span className="qv-timer-pill qv-num">
-                  {completedDailyQuests}/{g.daily.quests.length} hoàn thành
-                </span>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* DANH SÁCH 6 NHIỆM VỤ ĐA DẠNG (LƯỚI 2 CỘT RÕ RÀNG: LÀM GÌ → NHẬN GÌ) */}
+          <section className="qv-box">
+            <div className="qv-box-head">
+              <div className="qv-box-title">
+                <span className="qv-pill cyan">⚔️ 6 NHIỆM VỤ HÔM NAY</span>
+                <h2>Hoàn thành bất kỳ nhiệm vụ nào để nhận quà &amp; +20⚡</h2>
               </div>
+              <span className="qv-clock qv-num">Đã xong {dailyDoneCount}/{g.daily.quests.length}</span>
+            </div>
 
-              <div className="qvd-quest-stack">
-                {g.daily.quests.map((q) => {
-                  const def = DAILY_BY_ID[q.id];
-                  if (!def) return null;
-                  const cur = Math.min(q.progress, def.target);
-                  const ratio = Math.min(1, cur / def.target);
-                  const pct = Math.round(ratio * 100);
-                  const done = q.progress >= def.target;
-                  const icon = def.event === 'sell' ? '💰' : '🎣';
+            <div className="qv-quest-grid">
+              {sortedDailyQuests.map((q) => {
+                const def = DAILY_BY_ID[q.id];
+                if (!def) return null;
+                const cur = Math.min(q.progress, def.target);
+                const pct = Math.min(100, Math.round((cur / def.target) * 100));
+                const done = q.progress >= def.target;
+                const cat = CATEGORY_META[def.category ?? 'fishing'];
+                const rw = dailyQuestReward(q.id);
+                const quick = !done && !q.claimed ? quickActionForEvent(def.event) : null;
 
-                  return (
-                    <article
-                      key={q.id}
-                      className={`qvd-quest-card ${q.claimed ? 'is-claimed' : done ? 'is-ready' : ''}`}
-                    >
-                      <div className="qvd-q-top">
-                        <span className="qvd-q-ico">{icon}</span>
-                        <div className="qvd-q-info">
-                          <h3>{def.text}</h3>
+                return (
+                  <article
+                    key={q.id}
+                    className={`qv-qcard ${q.claimed ? 'is-claimed' : done ? 'is-ready' : ''}`}
+                  >
+                    <div className="qv-q-head">
+                      <span className="qv-q-ico">{def.icon ?? '🎣'}</span>
+                      <div className="qv-q-main">
+                        <div className="qv-q-meta">
+                          <span className="qv-q-cat" style={{ color: cat.color, background: cat.bg }}>
+                            {cat.label}
+                          </span>
+                          <span className="qv-q-pts qv-num">+{def.points}⚡</span>
                         </div>
-                        <div className="qvd-q-badges qv-num">
-                          <span className="qvd-gold-tag">+{fmt(QUEST_GOLD)} 🪙</span>
-                          <span className="qvd-pts-tag">+{def.points} ⚡</span>
-                        </div>
+                        <h3>{def.text}</h3>
+                        {def.hint && <p className="qv-q-hint">{def.hint}</p>}
                       </div>
+                    </div>
 
-                      <div className="qvd-q-bottom">
-                        <div className="qvd-q-prog">
-                          <div className="qvd-bar">
-                            <div
-                              className={`qvd-bar-fill ${q.claimed ? 'green' : done ? 'gold' : 'aqua-gold'}`}
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                          <div className="qvd-q-prog-meta qv-num">
-                            <span>Tiến độ {pct}%</span>
-                            <b>
-                              {fmt(cur)} / {fmt(def.target)}
-                            </b>
-                          </div>
-                        </div>
-
-                        <div className="qvd-q-action">
-                          {q.claimed ? (
-                            <span className="qvd-state-pill compact claimed">✓ Đã nhận</span>
-                          ) : done ? (
-                            <button
-                              type="button"
-                              className="qvd-claim-btn compact"
-                              onClick={() => {
-                                if (act((state) => claimQuest(state, q.id))) sfx.coin();
-                              }}
-                            >
-                              ✨ Nhận Thưởng
-                            </button>
-                          ) : (
-                            <span className="qvd-state-pill compact locked qv-num">
-                              Còn {fmt(Math.max(0, def.target - cur))}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* RIGHT COLUMN (52%): Kho Báu Battle-Pass Ngày (0 -> 100 ⚡) */}
-            <section className="qv-card qv-bp-card qvd-right-col">
-              <div className="qv-sec-head">
-                <div className="qv-sec-title">
-                  <span className="qv-sec-badge gold">⚡ BATTLE-PASS</span>
-                  <div>
-                    <h2>Kho Báu Battle-Pass Ngày (0 → {maxPoints} ⚡)</h2>
-                    <p>Tích lũy điểm năng động mở 4 Rương Kho Báu Hoàng Kim</p>
-                  </div>
-                </div>
-                <div className="qv-head-pills">
-                  <span className="qv-pts-pill qv-num">
-                    ⚡ <b>{g.daily.points}</b>/{maxPoints}
-                  </span>
-                  <span className="qv-timer-pill qv-num">
-                    ⏱️ {fmtTime(nextMidnight(now) - now)}
-                  </span>
-                </div>
-              </div>
-
-              {/* Glowing Segmented Progress Rail (0 -> 25 -> 50 -> 75 -> 100 ⚡) */}
-              <div className="qvd-seg-rail">
-                {CHESTS.map((c, idx) => {
-                  const prevPts = idx === 0 ? 0 : CHESTS[idx - 1].points;
-                  const span = Math.max(1, c.points - prevPts);
-                  const segPct = Math.min(100, Math.max(0, ((g.daily.points - prevPts) / span) * 100));
-                  const reached = g.daily.points >= c.points;
-                  const claimed = g.daily.chests.includes(idx);
-                  const ready = !claimed && reached;
-                  const isFinal = idx === CHESTS.length - 1;
-
-                  return (
-                    <div key={c.points} className="qvd-seg-unit">
-                      <div className="qvd-seg-track">
+                    <div className="qv-q-prog-row">
+                      <div className="qv-mini-bar">
                         <div
-                          className={`qvd-seg-fill ${isFinal ? 'final' : ''}`}
-                          style={{ width: `${segPct}%` }}
+                          className={`qv-mini-fill ${q.claimed ? 'green' : done ? 'gold' : 'cyan'}`}
+                          style={{ width: `${pct}%` }}
                         />
                       </div>
-                      <span
-                        className={`qvd-seg-node qv-num ${
-                          claimed ? 'claimed' : ready ? 'ready' : reached ? 'reached' : ''
-                        } ${isFinal ? 'final' : ''}`}
-                        title={`Mốc ${c.points}⚡`}
-                      >
-                        {claimed ? '✓' : `${c.points}⚡`}
-                      </span>
+                      <b className="qv-q-count qv-num">
+                        {fmt(cur)} / {fmt(def.target)}
+                      </b>
                     </div>
-                  );
-                })}
-              </div>
 
-              {/* 2×2 Luxury Grid of all 4 Activity Chests */}
-              <div className="qvd-chests-grid">
-                {CHESTS.map((c, i) => {
-                  const claimed = g.daily.chests.includes(i);
-                  const ready = !claimed && g.daily.points >= c.points;
-                  const rw = chestReward(g, i);
-                  const baitEntries = Object.entries(rw.items ?? {});
-                  const isFinal = i === CHESTS.length - 1;
-
-                  return (
-                    <div
-                      key={c.points}
-                      className={`qvd-chest-node ${claimed ? 'is-claimed' : ready ? 'is-ready' : ''} ${
-                        isFinal ? 'is-final' : ''
-                      }`}
-                    >
-                      <div className="qvd-chest-top">
-                        <span className={`qvd-chest-pts qv-num ${isFinal ? 'final' : ''}`}>
-                          Mốc {c.points}⚡
-                        </span>
-                        <span className={`qvd-chest-tier ${isFinal ? 'mythic' : ''}`}>
-                          {isFinal ? '👑 ĐẠI RƯƠNG' : `Rương #${i + 1}`}
-                        </span>
+                    <div className="qv-q-foot">
+                      <div className="qv-q-reward-wrap">
+                        <span className="qv-rw-label">Nhận:</span>
+                        <RewardPills reward={rw} compact />
                       </div>
 
-                      <div className="qvd-chest-stage">
-                        <div className={`qvd-chest-orb ${ready ? 'pulse' : ''} ${isFinal ? 'final' : ''}`}>
-                          <span>{claimed ? '✅' : ready ? '🎁' : isFinal ? '👑' : '🧰'}</span>
-                        </div>
-
-                        <div className="qvd-chest-loot-col">
-                          <div className="qvd-chest-loot qv-num">
-                            {rw.gold ? <span className="qv-loot-chip gold">🪙 {fmt(rw.gold)}</span> : null}
-                            {rw.gems ? <span className="qv-loot-chip gem">💎 {fmt(rw.gems)}</span> : null}
-                          </div>
-                          <div className="qvd-chest-baits">
-                            {baitEntries.map(([baitId, qty]) => (
-                              <div
-                                key={baitId}
-                                className="qvd-mini-bait"
-                                title={`${shortBaitName(baitId)} ×${qty}`}
-                              >
-                                <BaitVisual baitId={baitId} size={24} />
-                                <b className="qv-num">×{qty}</b>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="qvd-chest-bait-label">
-                        {baitEntries.map(([baitId, qty]) => `${shortBaitName(baitId)} ×${qty}`).join(' · ')}
-                      </div>
-
-                      <div className="qvd-chest-foot">
-                        {claimed ? (
-                          <div className="qvd-state-pill compact claimed">✓ Đã Mở Rương</div>
-                        ) : ready ? (
+                      <div className="qv-q-act">
+                        {q.claimed ? (
+                          <span className="qv-status done">✓ Đã Nhận</span>
+                        ) : done ? (
                           <button
                             type="button"
-                            className={`qvd-claim-btn compact ${isFinal ? 'crimson' : ''}`}
+                            className="qv-btn-gold is-sm"
                             onClick={() => {
-                              if (act((state) => claimChest(state, i))) sfx.levelUp();
+                              if (act((st) => claimQuest(st, q.id))) {
+                                sfx.coin();
+                                useGame.getState().saveNow();
+                              }
                             }}
                           >
-                            {isFinal ? '👑 Mở Đại Rương 100⚡' : '✨ Mở Rương Ngay'}
+                            ✨ Nhận
+                          </button>
+                        ) : quick ? (
+                          <button type="button" className="qv-btn-ghost is-xs" onClick={quick.run}>
+                            {quick.label}
                           </button>
                         ) : (
-                          <div className="qvd-state-pill compact locked qv-num">
-                            Thiếu {Math.max(0, c.points - g.daily.points)}⚡ để mở
-                          </div>
+                          <span className="qv-status lock qv-num">Còn {fmt(Math.max(0, def.target - cur))}</span>
                         )}
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            </section>
-          </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
         </div>
       )}
 
-      {/* ==================== TAB 2: 📅 ĐIỂM DANH 7 NGÀY HOÀNG KIM ==================== */}
+      {/* ==================== TAB 2: 🗓️ NHIỆM VỤ TUẦN ==================== */}
+      {tab === 'weekly' && (
+        <div className="qv-body">
+          {/* 3 Rương Tổng Kết Tuần */}
+          <section className="qv-box qv-weekly-strip">
+            <div className="qv-box-head">
+              <div className="qv-box-title">
+                <span className="qv-pill violet">🗓️ RƯƠNG TỔNG KẾT TUẦN</span>
+                <h2>Hoàn thành nhiệm vụ tuần mở 3 Rương Nâng Cấp ({weeklyDone}/{WEEKLY_POOL.length})</h2>
+              </div>
+              <div className="qv-head-actions">
+                <span className="qv-clock qv-num">⏱ Reset Thứ Hai · {fmtTime(nextMondayMs)}</span>
+                {weeklyReady > 0 && (
+                  <button
+                    type="button"
+                    className="qv-btn-gold is-sm"
+                    onClick={() => {
+                      if (act((st, t) => claimAllReadyWeekly(st, t))) {
+                        sfx.levelUp();
+                        useGame.getState().saveNow();
+                      }
+                    }}
+                  >
+                    ✨ Nhận Tất Cả ({weeklyReady})
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="qv-prog-track">
+              <div
+                className="qv-prog-fill violet"
+                style={{ width: `${Math.min(100, Math.round((weeklyDone / WEEKLY_POOL.length) * 100))}%` }}
+              />
+            </div>
+
+            <div className="qv-chests-3">
+              {WEEKLY_CHESTS.map((c, idx) => {
+                const claimed = weeklyChestsClaimed.includes(idx);
+                const ready = !claimed && weeklyDone >= c.doneReq;
+                const isFinal = idx === WEEKLY_CHESTS.length - 1;
+                return (
+                  <div
+                    key={c.doneReq}
+                    className={`qv-chest-card ${claimed ? 'is-claimed' : ready ? 'is-ready' : ''} ${isFinal ? 'is-final' : ''}`}
+                  >
+                    <div className="qv-ch-top">
+                      <span className="qv-ch-pts qv-num">Xong {c.doneReq}/6</span>
+                      <span className="qv-ch-name">{c.name}</span>
+                    </div>
+                    <RewardPills reward={c.reward} compact />
+                    <div className="qv-ch-foot">
+                      {claimed ? (
+                        <span className="qv-status done">✓ Đã Mở</span>
+                      ) : ready ? (
+                        <button
+                          type="button"
+                          className={`qv-btn-gold is-xs is-full ${isFinal ? 'is-crimson' : ''}`}
+                          onClick={() => {
+                            if (act((st, t) => claimWeeklyChest(st, idx, t))) {
+                              sfx.levelUp();
+                              useGame.getState().saveNow();
+                            }
+                          }}
+                        >
+                          🎁 Mở Rương Tuần
+                        </button>
+                      ) : (
+                        <span className="qv-status lock qv-num">
+                          Cần thêm {Math.max(0, c.doneReq - weeklyDone)} nhiệm vụ
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 6 Nhiệm Vụ Tuần */}
+          <section className="qv-box">
+            <div className="qv-box-head">
+              <div className="qv-box-title">
+                <span className="qv-pill violet">🎯 6 NHIỆM VỤ TUẦN NÀY</span>
+                <h2>Tiến độ cộng dồn xuyên suốt cả tuần</h2>
+              </div>
+              <span className="qv-clock qv-num">Hoàn thành {weeklyDone}/{WEEKLY_POOL.length}</span>
+            </div>
+
+            <div className="qv-quest-grid">
+              {sortedWeeklyQuests.map((q) => {
+                const def = WEEKLY_BY_ID[q.id];
+                if (!def) return null;
+                const cur = Math.min(q.progress, def.target);
+                const pct = Math.min(100, Math.round((cur / def.target) * 100));
+                const done = q.progress >= def.target;
+                const cat = CATEGORY_META[def.category];
+                const quick = !done && !q.claimed ? quickActionForEvent(def.event) : null;
+
+                return (
+                  <article
+                    key={q.id}
+                    className={`qv-qcard is-weekly ${q.claimed ? 'is-claimed' : done ? 'is-ready' : ''}`}
+                  >
+                    <div className="qv-q-head">
+                      <span className="qv-q-ico">{def.icon}</span>
+                      <div className="qv-q-main">
+                        <div className="qv-q-meta">
+                          <span className="qv-q-cat" style={{ color: cat.color, background: cat.bg }}>
+                            {cat.label}
+                          </span>
+                          <span className="qv-q-wk-tag">Tuần này</span>
+                        </div>
+                        <h3>{def.text}</h3>
+                        <p className="qv-q-hint">{def.hint}</p>
+                      </div>
+                    </div>
+
+                    <div className="qv-q-prog-row">
+                      <div className="qv-mini-bar">
+                        <div
+                          className={`qv-mini-fill ${q.claimed ? 'green' : done ? 'gold' : 'violet'}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <b className="qv-q-count qv-num">
+                        {fmt(cur)} / {fmt(def.target)}
+                      </b>
+                    </div>
+
+                    <div className="qv-q-foot">
+                      <div className="qv-q-reward-wrap">
+                        <span className="qv-rw-label">Nhận:</span>
+                        <RewardPills reward={def.reward} compact />
+                      </div>
+                      <div className="qv-q-act">
+                        {q.claimed ? (
+                          <span className="qv-status done">✓ Đã Nhận</span>
+                        ) : done ? (
+                          <button
+                            type="button"
+                            className="qv-btn-gold is-sm"
+                            onClick={() => {
+                              if (act((st, t) => claimWeeklyQuest(st, q.id, t))) {
+                                sfx.levelUp();
+                                useGame.getState().saveNow();
+                              }
+                            }}
+                          >
+                            ✨ Nhận
+                          </button>
+                        ) : quick ? (
+                          <button type="button" className="qv-btn-ghost is-xs" onClick={quick.run}>
+                            {quick.label}
+                          </button>
+                        ) : (
+                          <span className="qv-status lock qv-num">Còn {fmt(Math.max(0, def.target - cur))}</span>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* ==================== TAB 3: 📅 ĐIỂM DANH 7 NGÀY (CHỈ CẦN HIẾM [R]) ==================== */}
       {tab === 'checkin' && (
-        <div className="qv-stage">
-          <section className="qv-card qv-checkin-shell">
+        <div className="qv-body">
+          <section className="qv-box">
             <LoginCalendar />
           </section>
         </div>
       )}
 
-      {/* ==================== TAB 3: 🗺️ HỘ CHIẾU 6 THẾ GIỚI ==================== */}
-      {tab === 'passport' && (
-        <div className="qv-stage">
-          <ExplorerPassportView
-            game={g}
-            playerName={g.profile?.name || 'Cần Thủ Thanh Bình'}
-            discoveredSet={discoveredSet}
-            totalDiscovered={totalDiscovered}
-            claimedIds={passportClaimed}
-            onClaim={claimPassportMilestone}
-          />
-        </div>
-      )}
-
-      {/* ==================== TAB 4: 🏅 THÀNH TỰU ==================== */}
+      {/* ==================== TAB 4: 🏅 THÀNH TỰU & HỘ CHIẾU 6 THẾ GIỚI ==================== */}
       {tab === 'ach' && (
-        <div className="qv-stage">
-          <FishingAchievementsView />
+        <div className="qv-body">
+          <div className="qv-subbar">
+            <button
+              type="button"
+              className={`qv-subbtn ${achSub === 'ach' ? 'on' : ''}`}
+              onClick={() => {
+                sfx.click();
+                setAchSub('ach');
+              }}
+            >
+              🏅 Thành Tựu Ngư Thủ ({FISHING_ACHIEVEMENTS.length})
+              {achReadyCount > 0 && <em className="qv-tab-badge qv-num">{achReadyCount}</em>}
+            </button>
+            <button
+              type="button"
+              className={`qv-subbtn ${achSub === 'passport' ? 'on' : ''}`}
+              onClick={() => {
+                sfx.click();
+                setAchSub('passport');
+              }}
+            >
+              🗺️ Hộ Chiếu 6 Thế Giới ({totalDiscovered}/{ALL_FISH_SPECIES.length})
+              {passportReadyCount > 0 && <em className="qv-tab-badge qv-num">{passportReadyCount}</em>}
+            </button>
+          </div>
+
+          {achSub === 'ach' ? (
+            <FishingAchievementsView />
+          ) : (
+            <ExplorerPassportView
+              discoveredSet={discoveredSet}
+              totalDiscovered={totalDiscovered}
+              claimedIds={passportClaimed}
+              onClaim={claimPassportMilestone}
+            />
+          )}
         </div>
       )}
 
-      {/* ==================== TAB 5: 🎁 QUÀ ONLINE & VÒNG QUAY ==================== */}
-      {tab === 'gift' && (
-        <div className="qv-stage">
+      {/* ==================== TAB 5: ⏰ QUÀ THỜI GIAN ==================== */}
+      {tab === 'online' && (
+        <div className="qv-body">
           <OnlineGiftsView />
         </div>
       )}
@@ -744,23 +955,24 @@ export function QuestsView() {
 }
 
 // ============================================================================
-// 📅 ĐIỂM DANH 7 NGÀY HOÀNG KIM — EDITORIAL 2-COLUMN SPLIT (57% / 43% THRONE)
+// 📅 ĐIỂM DANH 7 NGÀY — CHỈ TẶNG TỐI ĐA CẦN HIẾM [R], KHÔNG CÓ THẦN THOẠI
 // ============================================================================
 
 const LOGIN_DAY_META: {
   label: string;
-  featured?: boolean;
-  rarity: RodRarity;
+  rarity: 'N' | 'R';
   accent: string;
   title: string;
+  emoji: string;
+  featured?: boolean;
 }[] = [
-  { label: 'Ngày 1', rarity: 'R', accent: '#38bdf8', title: 'Mồi Tôm Bạc ×15' },
-  { label: 'Ngày 2', rarity: 'SR', accent: '#a855f7', title: 'Sứa Dạ Quang ×10' },
-  { label: 'Ngày 3', featured: true, rarity: 'SR', accent: '#f472b6', title: 'Phao Hoa Sen Hồng' },
-  { label: 'Ngày 4', rarity: 'SSR', accent: '#f59e0b', title: 'Mồi Kim Thiền ×6' },
-  { label: 'Ngày 5', featured: true, rarity: 'SR', accent: '#14b8a6', title: 'Guồng San Hô Ngọc Bích' },
-  { label: 'Ngày 6', rarity: 'MYTHIC', accent: '#ec4899', title: 'Mồi Long Châu ×3' },
-  { label: 'Ngày 7', featured: true, rarity: 'SSR', accent: '#fbbf24', title: 'Đại Thưởng Hoàng Kim' },
+  { label: 'Ngày 1', rarity: 'N', accent: '#94a3b8', title: 'Mồi Tôm Bạc & Vàng', emoji: '🦐' },
+  { label: 'Ngày 2', rarity: 'N', accent: '#4ade80', title: 'Sáp Dưỡng Cần', emoji: '🕯️' },
+  { label: 'Ngày 3', rarity: 'N', accent: '#38bdf8', title: 'Nhựa Thông & Kim Cương', emoji: '🪵' },
+  { label: 'Ngày 4', rarity: 'R', accent: '#60a5fa', title: 'Sợi Carbon Gia Cường', emoji: '🧵', featured: true },
+  { label: 'Ngày 5', rarity: 'R', accent: '#2dd4bf', title: 'Dầu Thủy Lực & Sò Biển', emoji: '🛢️' },
+  { label: 'Ngày 6', rarity: 'R', accent: '#f59e0b', title: 'Bộ Sửa Cần & Sò Biển', emoji: '🧰', featured: true },
+  { label: 'Ngày 7', rarity: 'R', accent: '#a78bfa', title: 'Rương Ra Khơi Ngày 7', emoji: '💍', featured: true },
 ];
 
 export function LoginCalendar({
@@ -776,16 +988,15 @@ export function LoginCalendar({
   const s = loginState(g, now);
   const claimedCount = Math.max(0, s.doneUpTo + 1);
   const streakPct = Math.min(100, Math.round((claimedCount / 7) * 100));
+  const catchesNeeded = Math.max(0, s.catchReq - s.catchesToday);
 
   const handleClaim = () => {
     if (!s.canClaim) return;
     const claimingIdx = s.nextIndex;
     if (act((state, t) => claimLogin(state, t))) {
-      if (claimingIdx === 2 || claimingIdx === 4 || claimingIdx === 6) {
-        sfx.levelUp();
-      } else {
-        sfx.coin();
-      }
+      if (claimingIdx === 6) sfx.levelUp();
+      else sfx.coin();
+      useGame.getState().saveNow();
       onClaimed?.();
     }
   };
@@ -793,35 +1004,33 @@ export function LoginCalendar({
   const day7 = LOGIN_REWARDS[6];
   const day7Done = 6 <= s.doneUpTo;
   const day7Today = s.nextIndex === 6 && s.canClaim;
-  const day7Rod = ROD_BY_ID[day7.rod ?? 'rod_gold'];
-  const day7Wings = COSMETIC_BY_ID[day7.cosmetic ?? 'wings_sakura'];
-  const ownsGoldRod = g.fishingGear?.rods?.includes(day7.rod ?? 'rod_gold');
-  const ownsSakuraWings = g.cosmetics?.owned?.includes(day7.cosmetic ?? 'wings_sakura');
 
   return (
     <div className={`qvl-wrap ${compact ? 'is-compact' : ''}`}>
       <style>{LOGIN_CALENDAR_CSS}</style>
 
       <div className="qvl-split">
-        {/* ==================== LEFT COLUMN (57%): HEADER + 3×2 DAYS 1-6 ==================== */}
-        <div className="qvl-left-col">
+        {/* LEFT: DAYS 1-6 */}
+        <div className="qvl-left">
           <div className="qvl-head">
-            <div className="qvl-head-left">
-              <span className="qvl-kicker">✦ PHÚC LỢI 7 NGÀY HOÀNG KIM</span>
-              <h2>📅 Điểm Danh 7 Ngày Nhận Bảo Vật</h2>
+            <div>
+              <span className="qvl-kicker">✦ ĐÓNG DẤU RA KHƠI 7 NGÀY · YÊU CẦU CÂU {s.catchReq} CÁ/NGÀY</span>
+              <h2>
+                📅 Điểm Danh Ra Khơi ({Math.min(s.catchesToday, s.catchReq)}/{s.catchReq} 🐟 hôm nay)
+              </h2>
             </div>
 
-            <div className="qvl-streak-dots" aria-label={`Chuỗi ${claimedCount}/7 ngày`}>
+            <div className="qvl-dots" aria-label={`Chuỗi ${claimedCount}/7 ngày`}>
               {LOGIN_REWARDS.map((_, idx) => {
                 const done = idx <= s.doneUpTo;
                 const today = idx === s.nextIndex && s.canClaim;
                 return (
                   <span
                     key={idx}
-                    className={`qvl-dot ${done ? 'done' : today ? 'today' : ''} ${idx === 6 ? 'grand' : ''}`}
+                    className={`qvl-dot ${done ? 'done' : today ? 'today' : ''} ${idx === 6 ? 'd7' : ''}`}
                     title={`Ngày ${idx + 1}`}
                   >
-                    {done ? '✓' : idx === 6 ? '👑' : idx + 1}
+                    {done ? '✓' : idx === 6 ? '★' : idx + 1}
                   </span>
                 );
               })}
@@ -833,98 +1042,56 @@ export function LoginCalendar({
               const done = i <= s.doneUpTo;
               const today = i === s.nextIndex && s.canClaim;
               const meta = LOGIN_DAY_META[i];
-              const baitEntries = Object.entries(r.items ?? {});
-              const firstBaitId = baitEntries[0]?.[0];
-              const firstBaitQty = baitEntries[0]?.[1];
-              const bobberDef = r.bobber ? BOBBER_BY_ID[r.bobber] : undefined;
-              const reelDef = r.reel ? REEL_BY_ID[r.reel] : undefined;
-              const alreadyOwnedGear =
-                (r.bobber && g.fishingGear?.bobbers?.includes(r.bobber)) ||
-                (r.reel && g.fishingGear?.reels?.includes(r.reel));
+              const firstBaitId = Object.keys(r.items ?? {})[0];
 
               return (
                 <div
                   key={i}
                   onClick={today ? handleClaim : undefined}
-                  style={{ ['--qvl-accent' as string]: meta.accent } as CSSProperties}
-                  className={`qvl-card ${done ? 'is-done' : today ? 'is-today' : 'is-locked'} ${
-                    meta.featured ? 'is-featured' : ''
-                  }`}
-                  title={
-                    alreadyOwnedGear && !done
-                      ? 'Bạn đã sở hữu trang bị này — khi nhận sẽ tự động quy đổi thêm Kim Cương!'
-                      : rewardText(r)
-                  }
+                  style={{ ['--qvl-c' as string]: meta.accent } as CSSProperties}
+                  className={`qvl-day ${done ? 'is-done' : today ? 'is-today' : 'is-lock'} ${meta.featured ? 'is-feat' : ''}`}
                 >
-                  {/* Card Top Strip */}
-                  <div className="qvl-card-top">
-                    <span className="qvl-day-pill">{meta.label}</span>
-                    {meta.featured ? (
-                      <span className="qvl-feat-pill">★ SR ĐẶC BIỆT</span>
+                  <div className="qvl-day-top">
+                    <span className="qvl-day-lbl">{meta.label}</span>
+                    <span className="qvl-rar" style={{ color: RARITY_COLOR[meta.rarity] }}>
+                      {meta.rarity === 'R' ? 'HIẾM [R]' : 'THƯỜNG'}
+                    </span>
+                  </div>
+
+                  <div className="qvl-vis">
+                    {r.bobber ? (
+                      <BobberVisual bobberId={r.bobber} size={compact ? 42 : 48} animated={!done} />
+                    ) : r.reel ? (
+                      <ReelVisual reelId={r.reel} size={compact ? 44 : 50} />
+                    ) : firstBaitId ? (
+                      <BaitVisual baitId={firstBaitId} size={compact ? 40 : 44} />
                     ) : (
-                      <span className="qvl-rar-pill" style={{ color: RARITY_COLOR[meta.rarity] }}>
-                        {meta.rarity}
-                      </span>
+                      <span className="qvl-emoji">{meta.emoji}</span>
                     )}
                   </div>
 
-                  {/* Prize Visual Showcase */}
-                  <div className="qvl-visual-stage">
-                    <div className="qvl-visual-halo" aria-hidden="true" />
-                    {r.bobber ? (
-                      <BobberVisual bobberId={r.bobber} size={compact ? 46 : 52} animated={!done} />
-                    ) : r.reel ? (
-                      <div className="qvl-reel-combo">
-                        <ReelVisual reelId={r.reel} size={compact ? 48 : 54} />
-                        {firstBaitId && (
-                          <span
-                            className="qvl-sub-bait"
-                            title={`${shortBaitName(firstBaitId)} ×${firstBaitQty}`}
-                          >
-                            <BaitVisual baitId={firstBaitId} size={22} />
-                            <b className="qv-num">×{firstBaitQty}</b>
-                          </span>
-                        )}
-                      </div>
-                    ) : firstBaitId ? (
-                      <div className="qvl-bait-center">
-                        <BaitVisual baitId={firstBaitId} size={compact ? 44 : 48} />
-                        {firstBaitQty && <span className="qvl-qty-pill qv-num">×{firstBaitQty}</span>}
-                      </div>
-                    ) : null}
+                  <div className="qvl-title">{meta.title}</div>
+
+                  <div className="qvl-loot-mini">
+                    <RewardPills reward={{ ...r, bobber: undefined, reel: undefined }} compact />
                   </div>
 
-                  {/* Item Name */}
-                  <div className="qvl-item-name">
-                    {bobberDef ? bobberDef.name : reelDef ? 'Guồng San Hô' : meta.title}
-                  </div>
-
-                  {/* Bold 🪙 + 💎 Chips */}
-                  <div className="qvl-chips qv-num">
-                    {r.gold ? <span className="qvl-chip gold">🪙 {fmt(r.gold)}</span> : null}
-                    {r.gems ? <span className="qvl-chip gem">💎 {fmt(r.gems)}</span> : null}
-                    {r.reel && firstBaitId && firstBaitQty ? (
-                      <span className="qvl-chip fire">🔥 ×{firstBaitQty}</span>
-                    ) : null}
-                  </div>
-
-                  {/* Status Footer */}
-                  <div className="qvl-card-foot">
+                  <div className="qvl-foot">
                     {done ? (
-                      <span className="qvl-stamp-done">✓ Đã nhận</span>
+                      <span className="qvl-tag done">✓ Đã nhận</span>
                     ) : today ? (
                       <button
                         type="button"
-                        className="qvl-stamp-claim"
+                        className="qvl-claim-sm"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleClaim();
                         }}
                       >
-                        ✨ NHẬN NGAY
+                        ✨ Nhận Ngay
                       </button>
                     ) : (
-                      <span className="qvl-stamp-lock">🔒 {meta.label}</span>
+                      <span className="qvl-tag lock">🔒 {meta.label}</span>
                     )}
                   </div>
                 </div>
@@ -933,118 +1100,59 @@ export function LoginCalendar({
           </div>
         </div>
 
-        {/* ==================== RIGHT COLUMN (43%): FULL-HEIGHT DAY 7 GRAND PRIZE THRONE ==================== */}
-        <aside
-          className={`qvl-throne ${day7Done ? 'is-done' : day7Today ? 'is-today' : 'is-locked'}`}
-          title={
-            (ownsGoldRod || ownsSakuraWings) && !day7Done
-              ? 'Trang bị đã sở hữu sẽ tự động quy đổi thêm Kim Cương!'
-              : rewardText(day7)
-          }
-        >
-          <div className="qvl-throne-bg" aria-hidden="true" />
-          <div className="qvl-throne-scrim" aria-hidden="true" />
-          <div className="qvl-throne-rays" aria-hidden="true" />
-          <div className="qvl-throne-filigree" aria-hidden="true" />
+        {/* RIGHT: DAY 7 MASTERY CHEST SPOTLIGHT */}
+        <aside className={`qvl-day7 ${day7Done ? 'is-done' : day7Today ? 'is-today' : ''}`}>
+          <div className="qvl-d7-beam" aria-hidden="true" />
+          <div className="qvl-d7-top">
+            <span className="qvl-d7-ribbon">★ MỐC NGÀY 7 · RƯƠNG RA KHƠI</span>
+            <span className={`qvl-d7-state ${day7Done ? 'done' : day7Today ? 'ready' : ''}`}>
+              {day7Done ? '✓ Đã nhận' : day7Today ? '✨ Sẵn sàng' : `Còn ${Math.max(1, 7 - claimedCount)} ngày`}
+            </span>
+          </div>
 
-          <div className="qvl-throne-inner">
-            {/* Header Ribbon */}
-            <div className="qvl-throne-top">
-              <div className="qvl-throne-ribbon">👑 ĐẠI THƯỞNG NGÀY 7 · HUYỀN THOẠI</div>
-              <div className="qvl-throne-sub-pills">
-                <span className="qvl-day7-ssr">SSR MYTHIC BUNDLE</span>
-                {day7Done ? (
-                  <span className="qvl-throne-tag done">✓ Đã nhận</span>
-                ) : day7Today ? (
-                  <span className="qvl-throne-tag ready">✨ Sẵn sàng</span>
-                ) : (
-                  <span className="qvl-throne-tag lock qv-num">Còn {Math.max(1, 7 - claimedCount)} ngày</span>
-                )}
-              </div>
+          <div className="qvl-d7-rod-stage">
+            <div className="qvl-d7-glow" aria-hidden="true" />
+            <div style={{ fontSize: 54, lineHeight: 1, filter: 'drop-shadow(0 8px 20px rgba(56,189,248,0.45))' }}>
+              💍
             </div>
-
-            {/* Centerpiece Stage: Rod Hoàng Kim [SSR] (170x64) + Cánh Hoa Anh Đào */}
-            <div className="qvl-throne-stage">
-              <div className="qvl-throne-rod-pedestal">
-                <div className="qvl-throne-spotlight" aria-hidden="true" />
-                <RodVisual rodId="rod_gold" rarity="SSR" width={170} height={64} animated={!day7Done} />
-                <div className="qvl-throne-rod-cap">
-                  <span className="qvl-d7-rar ssr">SSR · THẦN CẦN HOÀNG KIM</span>
-                  <b>{day7Rod?.name ?? 'Cần Hoàng Kim Phú Quý'} [SSR]</b>
-                </div>
-              </div>
-
-              <div className="qvl-throne-wings-row">
-                <div className="qvl-throne-wings-ico">
-                  <CosmeticIcon kind="wings" id="wings_sakura" size={compact ? 48 : 54} />
-                </div>
-                <div className="qvl-d7-meta">
-                  <span className="qvl-d7-rar sr">SR · CÁNH TIÊN ĐỘC QUYỀN</span>
-                  <b>🪽 Cánh Hoa Anh Đào</b>
-                  <small>{day7Wings?.desc ?? 'Cánh tiên hồng phấn · +10% tốc chạy'}</small>
-                </div>
-              </div>
-            </div>
-
-            {/* Bold Luxury Reward Strip: 💎 +250 Kim Cương & 🪙 +25.000 Vàng */}
-            <div className="qvl-throne-vault qv-num">
-              <div className="qvl-vault-pill gem">
-                <span className="qvl-vault-ico">💎</span>
-                <div>
-                  <b>+{fmt(day7.gems ?? 250)}</b>
-                  <small>Kim Cương</small>
-                </div>
-              </div>
-              <div className="qvl-vault-pill gold">
-                <span className="qvl-vault-ico">🪙</span>
-                <div>
-                  <b>+{fmt(day7.gold ?? 25000)}</b>
-                  <small>Vàng</small>
-                </div>
-              </div>
-            </div>
-
-            {/* Progress Tracker + Shimmering Golden Claim Button */}
-            <div className="qvl-throne-footer">
-              <div className="qvl-throne-prog-head qv-num">
-                <span>
-                  Chuỗi hiện tại: <b>{claimedCount}/7 ngày</b>
-                </span>
-                <em>{streakPct}%</em>
-              </div>
-              <div className="qvl-throne-bar">
-                <div style={{ width: `${streakPct}%` }} />
-              </div>
-
-              <button
-                type="button"
-                className={`qvl-master-btn ${s.canClaim ? 'is-ready' : 'is-done'}`}
-                disabled={!s.canClaim}
-                onClick={handleClaim}
-              >
-                {s.canClaim ? (
-                  <>
-                    <span>{day7Today ? '👑' : '✨'}</span>
-                    <span>
-                      {day7Today
-                        ? 'NHẬN ĐẠI THƯỞNG NGÀY 7 NGAY!'
-                        : `NHẬN QUÀ NGÀY ${s.nextIndex + 1} NGAY`}
-                    </span>
-                  </>
-                ) : day7Done ? (
-                  <>
-                    <span>👑</span>
-                    <span>Đã Hoàn Tất &amp; Nhận Đại Thưởng 7 Ngày!</span>
-                  </>
-                ) : (
-                  <>
-                    <span>✅</span>
-                    <span>Hôm nay đã điểm danh ({claimedCount}/7)</span>
-                  </>
-                )}
-              </button>
+            <div className="qvl-d7-cap">
+              <span className="qvl-d7-rar">CHUỖI 7 NGÀY RA KHƠI</span>
+              <h3>Khoen Titan &amp; Vật Liệu Cao Cấp</h3>
+              <p>Câu đủ {s.catchReq} cá mỗi ngày để đóng dấu — tích lũy vật liệu cải tiến cần tại Xưởng Cần.</p>
             </div>
           </div>
+
+          <div className="qvl-d7-bonus">
+            <span className="qvl-d7-bonus-lbl">Phần thưởng Ngày 7:</span>
+            <RewardPills reward={day7} />
+          </div>
+
+          <div className="qvl-d7-prog">
+            <div className="qvl-d7-prog-row qv-num">
+              <span>Tiến độ chuỗi: <b>{claimedCount}/7 ngày</b></span>
+              <em>{streakPct}%</em>
+            </div>
+            <div className="qvl-d7-bar">
+              <div style={{ width: `${streakPct}%` }} />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className={`qvl-master-btn ${s.canClaim ? 'is-ready' : 'is-done'}`}
+            disabled={!s.canClaim}
+            onClick={handleClaim}
+          >
+            {s.canClaim
+              ? day7Today
+                ? '★ NHẬN RƯƠNG RA KHƠI NGÀY 7!'
+                : `✨ ĐÓNG DẤU NGÀY ${s.nextIndex + 1} NGAY`
+              : !s.notClaimedToday
+                ? day7Done
+                  ? '✓ Đã hoàn tất chuỗi 7 ngày!'
+                  : `✓ Hôm nay đã điểm danh (${claimedCount}/7)`
+                : `🎣 Câu thêm ${catchesNeeded} cá hôm nay (${s.catchesToday}/${s.catchReq})`}
+          </button>
         </aside>
       </div>
     </div>
@@ -1052,400 +1160,15 @@ export function LoginCalendar({
 }
 
 export function LoginModal({ onClose }: { onClose: () => void }) {
-  const g = useGame((s) => s.game);
-  const isNewAngler = (g.stats?.fish ?? 0) === 0 && (g.login?.index ?? -1) < 0;
   return (
-    <Modal title="👑 Điểm Danh 7 Ngày Hoàng Kim" onClose={onClose} className="qvl-modal-sheet">
-      <div className="qvl-modal-banner">
-        <div className="qvl-modal-banner-art" aria-hidden="true" />
-        <div className="qvl-modal-banner-scrim" aria-hidden="true" />
-        <div className="qvl-modal-banner-body">
-          <span className="qvl-modal-kicker">
-            {isNewAngler ? '✦ CHÀO MỪNG CẦN THỦ MỚI!' : '✦ CHÀO MỪNG TRỞ LẠI HỒ THANH BÌNH'}
-          </span>
-          <strong>
-            Sở hữu ngay Cần Hoàng Kim [SSR] · Cánh Hoa Anh Đào · Phao Hoa Sen · Guồng San Hô!
-          </strong>
-        </div>
-      </div>
+    <Modal title="📅 Điểm Danh 7 Ngày" onClose={onClose} className="qvl-modal-sheet">
       <LoginCalendar onClaimed={onClose} compact />
     </Modal>
   );
 }
 
 // ============================================================================
-// 🗺️ HỘ CHIẾU 6 THẾ GIỚI — 2-COLUMN PASSPORT BOOK SPLIT (42% / 58%)
-// ============================================================================
-
-function ExplorerPassportView({
-  game,
-  playerName,
-  discoveredSet,
-  totalDiscovered,
-  claimedIds,
-  onClaim,
-}: {
-  game: GameState;
-  playerName: string;
-  discoveredSet: Set<string>;
-  totalDiscovered: number;
-  claimedIds: string[];
-  onClaim: (m: PassportMilestoneDef) => void;
-}) {
-  const totalSpecies = ALL_FISH_SPECIES.length;
-  const totalPct = totalSpecies > 0 ? Math.round((totalDiscovered / totalSpecies) * 100) : 0;
-  const rank = getPassportRank(totalDiscovered);
-
-  const worldSummaries = useMemo<WorldPassportSummary[]>(() => {
-    const speciesByZone = new Map<number, FishSpeciesDef[]>();
-    for (const sp of ALL_FISH_SPECIES) {
-      const arr = speciesByZone.get(sp.zoneId) ?? [];
-      arr.push(sp);
-      speciesByZone.set(sp.zoneId, arr);
-    }
-
-    const zonesByMap = new Map<string, FishingZoneDef[]>();
-    for (const z of FISHING_ZONES) {
-      const key: string = z.mapId;
-      const arr = zonesByMap.get(key) ?? [];
-      arr.push(z);
-      zonesByMap.set(key, arr);
-    }
-
-    const list: WorldPassportSummary[] = [];
-    for (const [mapId, zones] of zonesByMap.entries()) {
-      const meta = KNOWN_WORLD_META[mapId] ?? {
-        name: formatFallbackWorldName(mapId),
-        emoji: zones[0]?.emoji ?? '🗺️',
-        accent: zones[0]?.color ?? '#38bdf8',
-        accent2: '#fbbf24',
-        sub: `${zones.length} vùng câu khám phá`,
-        tag: `${zones.length} Vùng`,
-      };
-      const zoneItems = zones.map((zone) => {
-        const spList = speciesByZone.get(zone.id) ?? [];
-        const disc = spList.filter((s) => discoveredSet.has(s.id)).length;
-        return { zone, total: spList.length, discovered: disc };
-      });
-      const total = zoneItems.reduce((s, z) => s + z.total, 0);
-      const discovered = zoneItems.reduce((s, z) => s + z.discovered, 0);
-      list.push({
-        mapId,
-        name: meta.name,
-        emoji: meta.emoji,
-        accent: meta.accent,
-        accent2: meta.accent2,
-        sub: meta.sub,
-        tag: meta.tag,
-        zones: zoneItems,
-        total,
-        discovered,
-      });
-    }
-    return list;
-  }, [discoveredSet]);
-
-  const seasonalSummary = useMemo(() => {
-    const allSeasonal = ALL_FISH_SPECIES.filter((s) => s.zoneId === 0);
-    const seasons = SEASON_META.map((sm) => {
-      const sp = allSeasonal.filter((s) => s.season === sm.id);
-      const disc = sp.filter((s) => discoveredSet.has(s.id)).length;
-      return { ...sm, total: sp.length, discovered: disc };
-    });
-    return {
-      total: allSeasonal.length,
-      discovered: allSeasonal.filter((s) => discoveredSet.has(s.id)).length,
-      seasons,
-    };
-  }, [discoveredSet]);
-
-  const readyCount = PASSPORT_MILESTONES.filter(
-    (m) => totalDiscovered >= m.target && !claimedIds.includes(m.id),
-  ).length;
-
-  return (
-    <div className="qvp-split">
-      {/* ==================== LEFT COLUMN (42%): COMPACT LUXURY 4-WORLD STAMP BOOK ==================== */}
-      <section className="qv-card qvp-book-col">
-        {/* Book Crest Header */}
-        <div className="qvp-cover">
-          <div className="qvp-cover-top">
-            <div className="qvp-cover-left">
-              <div className="qvp-pill-row">
-                <span className="qvp-stamp-pill">🗺️ HỘ CHIẾU 6 THẾ GIỚI</span>
-                <span className="qvp-rank-pill">
-                  {rank.emoji} {rank.label}
-                </span>
-              </div>
-              <h2>{playerName}</h2>
-            </div>
-
-            <div className="qvp-cover-stat qv-num">
-              <b>
-                {totalDiscovered}
-                <span>/{totalSpecies}</span>
-              </b>
-              <em>{totalPct}% Bách Khoa</em>
-            </div>
-          </div>
-
-          <div className="qvd-bar">
-            <div className="qvd-bar-fill gold" style={{ width: `${totalPct}%` }} />
-          </div>
-
-          <div className="qvp-cover-foot">
-            <span className="qvp-meta-note qv-num">
-              🏅 <b>{claimedIds.length}/{PASSPORT_MILESTONES.length}</b> mốc
-              {readyCount > 0 && <> · <em className="qvp-ready-hl">{readyCount} sẵn sàng!</em></>}
-            </span>
-            <div className="qvp-btn-row">
-              <button
-                type="button"
-                className="qvp-ghost-btn"
-                onClick={() => {
-                  sfx.open();
-                  bus.emit('panel', 'fishbag');
-                }}
-              >
-                📖 Cẩm Nang
-              </button>
-              <button
-                type="button"
-                className="qvp-nav-btn"
-                onClick={() => {
-                  sfx.open();
-                  bus.emit('panel', 'map');
-                }}
-              >
-                🗺️ Hải Đồ
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* 4 Worlds Compact Stamp Stack */}
-        <div className="qvp-worlds-stack">
-          {worldSummaries.map((w) => {
-            const pct = w.total > 0 ? Math.round((w.discovered / w.total) * 100) : 0;
-            const complete = w.total > 0 && w.discovered >= w.total;
-            return (
-              <div
-                key={w.mapId}
-                className={`qvp-world-card ${complete ? 'is-complete' : ''}`}
-                style={
-                  {
-                    ['--qvp-accent' as string]: w.accent,
-                    ['--qvp-accent2' as string]: w.accent2,
-                  } as CSSProperties
-                }
-                title={w.sub}
-              >
-                <div className="qvp-world-head">
-                  <div className="qvp-world-id">
-                    <span className="qvp-world-ico">{w.emoji}</span>
-                    <div className="qvp-world-txt">
-                      <b>{w.name}</b>
-                      <span className="qvp-world-tag">{w.tag}</span>
-                    </div>
-                  </div>
-                  <div className="qvp-world-score qv-num">
-                    <b>
-                      {w.discovered}
-                      <span>/{w.total}</span>
-                    </b>
-                    <span className={`qvp-world-stamp ${complete ? 'done' : ''}`}>
-                      {complete ? '✓ ĐỦ' : `${pct}%`}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="qvp-world-bar">
-                  <div style={{ width: `${pct}%` }} />
-                </div>
-
-                <div className="qvp-zone-chips">
-                  {w.zones.map(({ zone, total, discovered }) => {
-                    const zDone = total > 0 && discovered >= total;
-                    return (
-                      <span
-                        key={zone.id}
-                        className={`qvp-zone-chip qv-num ${zDone ? 'done' : discovered > 0 ? 'started' : ''}`}
-                        title={`${zone.name} (${zone.sub}): ${discovered}/${total} loài`}
-                      >
-                        {zone.emoji} V{zone.id} {discovered}/{total}
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Compact 1-Line 4-Season Footer */}
-        {seasonalSummary.total > 0 && (
-          <div className="qvp-season-strip">
-            <span className="qvp-season-title">🌸 Cá 4 Mùa:</span>
-            <div className="qvp-zone-chips">
-              {seasonalSummary.seasons.map((s) => {
-                const sDone = s.total > 0 && s.discovered >= s.total;
-                return (
-                  <span
-                    key={s.id}
-                    className={`qvp-zone-chip qv-num ${sDone ? 'done' : s.discovered > 0 ? 'started' : ''}`}
-                    title={`Cá mùa ${s.label}: ${s.discovered}/${s.total}`}
-                  >
-                    {s.emoji} {s.discovered}/{s.total}
-                  </span>
-                );
-              })}
-            </div>
-            <span className="qvp-world-stamp qv-num">
-              {seasonalSummary.discovered}/{seasonalSummary.total}
-            </span>
-          </div>
-        )}
-      </section>
-
-      {/* ==================== RIGHT COLUMN (58%): 6 ĐẠI MỐC THƯỞNG HỘ CHIẾU (2×3 GRID) ==================== */}
-      <section className="qv-card qvp-miles-col">
-        <div className="qv-sec-head">
-          <div className="qv-sec-title">
-            <span className="qv-sec-badge gold">🏆 ĐẠI MỐC HỘ CHIẾU</span>
-            <div>
-              <h2>6 Đại Mốc Thưởng Hộ Chiếu Độc Quyền</h2>
-              <p>Sưu tầm loài mới nhận Phao Sao Biển, Cáo Lửa, Cần Cực Quang, Cánh Băng Giá, Rồng Thần &amp; Cần Lôi Đình!</p>
-            </div>
-          </div>
-          <span className="qv-pts-pill qv-num">
-            🐟 <b>{totalDiscovered}</b>/{PASSPORT_MILESTONES[PASSPORT_MILESTONES.length - 1].target}
-          </span>
-        </div>
-
-        <div className="qvp-milestones-grid">
-          {PASSPORT_MILESTONES.map((m) => {
-            const claimed = claimedIds.includes(m.id);
-            const ready = !claimed && totalDiscovered >= m.target;
-            const cur = Math.min(totalDiscovered, m.target);
-            const pct = Math.min(100, Math.round((cur / m.target) * 100));
-            const rw = m.reward;
-            const baitEntries = Object.entries(rw.items ?? {});
-            const rodDef = rw.rod ? ROD_BY_ID[rw.rod] : undefined;
-            const cosDef = rw.cosmetic ? COSMETIC_BY_ID[rw.cosmetic] : undefined;
-            const hasOwnedDuplicate =
-              (rw.rod && game.fishingGear?.rods?.includes(rw.rod)) ||
-              (rw.bobber && game.fishingGear?.bobbers?.includes(rw.bobber)) ||
-              (rw.cosmetic && game.cosmetics?.owned?.includes(rw.cosmetic));
-
-            return (
-              <article
-                key={m.id}
-                className={`qvp-mile-card tier-${m.tier.toLowerCase()} ${
-                  claimed ? 'is-claimed' : ready ? 'is-ready' : ''
-                }`}
-                title={
-                  hasOwnedDuplicate && !claimed
-                    ? 'Món đã sở hữu sẽ tự động quy đổi thêm Kim Cương khi nhận!'
-                    : rewardText(rw)
-                }
-              >
-                <div className="qvp-mile-top">
-                  <div className="qvp-mile-meta-row">
-                    <span className="qvp-mile-badge">{m.badge}</span>
-                    <span
-                      className="qvp-mile-tier"
-                      style={{ color: RARITY_COLOR[m.tier], borderColor: `${RARITY_COLOR[m.tier]}55` }}
-                    >
-                      {m.tier}
-                    </span>
-                    <span className="qvp-mile-target qv-num">{m.target} 🐟</span>
-                  </div>
-                  <div className="qvp-mile-title">
-                    <b>{m.title}</b>
-                  </div>
-                </div>
-
-                {/* Real Gear / Pet / Wings / Bait Visual Stage */}
-                <div className="qvp-mile-visual">
-                  {rw.rod && (
-                    <div className="qvp-vis-item rod">
-                      <RodVisual
-                        rodId={rw.rod}
-                        rarity={rodDef?.rarity ?? 'SR'}
-                        width={m.target >= 150 ? 94 : 104}
-                        height={40}
-                        animated={!claimed}
-                      />
-                    </div>
-                  )}
-                  {rw.bobber && (
-                    <div className="qvp-vis-item">
-                      <BobberVisual bobberId={rw.bobber} size={42} animated={!claimed} />
-                    </div>
-                  )}
-                  {rw.cosmetic && cosDef && (
-                    <div className="qvp-vis-item cos">
-                      <CosmeticIcon kind={cosDef.kind} id={cosDef.id} size={rw.rod ? 38 : 42} />
-                    </div>
-                  )}
-                  {baitEntries.map(([baitId, qty]) => (
-                    <div key={baitId} className="qvp-vis-item bait">
-                      <BaitVisual baitId={baitId} size={rw.cosmetic || rw.rod ? 30 : 38} />
-                      <em className="qv-num">×{qty}</em>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Featured Prize Label */}
-                <div className="qvp-mile-featured" title={m.featuredLabel}>
-                  {m.featuredLabel}
-                </div>
-
-                {/* Currency Chips */}
-                <div className="qvp-mile-chips qv-num">
-                  {rw.gold ? <span className="qv-loot-chip gold">🪙 {fmt(rw.gold)}</span> : null}
-                  {rw.gems ? <span className="qv-loot-chip gem">💎 {fmt(rw.gems)}</span> : null}
-                </div>
-
-                {/* Progress Bar */}
-                <div className="qvp-mile-prog">
-                  <div className="qvd-bar">
-                    <div
-                      className={`qvd-bar-fill ${claimed ? 'green' : ready ? 'gold' : 'aqua-gold'}`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                  <div className="qvd-q-prog-meta qv-num">
-                    <span>{pct}%</span>
-                    <b>
-                      {cur}/{m.target}
-                    </b>
-                  </div>
-                </div>
-
-                {/* Action Button */}
-                {claimed ? (
-                  <span className="qvd-state-pill compact claimed">✓ Đã nhận</span>
-                ) : ready ? (
-                  <button type="button" className="qvd-claim-btn compact" onClick={() => onClaim(m)}>
-                    🎁 Nhận Quà Mốc {m.target}
-                  </button>
-                ) : (
-                  <span className="qvd-state-pill compact locked qv-num">
-                    Thiếu {m.target - totalDiscovered} loài
-                  </span>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      </section>
-    </div>
-  );
-}
-
-// ============================================================================
-// 🏅 THÀNH TỰU CÂU CÁ — CRISP 2-COLUMN GILDED GLASS LAYOUT (ZERO CLIPPING)
+// 🏅 THÀNH TỰU NGƯ THỦ (10 THÀNH TỰU · 4 BẬC · THƯỞNG KIM CƯƠNG + VẬT LIỆU NHỎ)
 // ============================================================================
 
 function FishingAchievementsView() {
@@ -1467,28 +1190,18 @@ function FishingAchievementsView() {
 
   const totalStars = FISHING_ACHIEVEMENTS.length * ACH_TIERS.length;
   const earnedStars = FISHING_ACHIEVEMENTS.reduce((sum, a) => sum + (g.achievements[a.id] ?? 0), 0);
-  const diamondCount = FISHING_ACHIEVEMENTS.filter((a) => achNextTier(g, a.id) < 0).length;
-  const starPct = totalStars > 0 ? Math.round((earnedStars / totalStars) * 100) : 0;
 
   return (
-    <section className="qv-card qva-wrap">
-      <div className="qv-sec-head">
-        <div className="qv-sec-title">
-          <span className="qv-sec-badge gold">🏅 VINH DANH</span>
-          <div>
-            <h2>Thành Tựu Ngư Thủ 4 Bậc Sao</h2>
-            <p>
-              Chinh phục 4 bậc {ACH_TIERS.map((t) => `${t.emoji} ${t.gems}💎`).join(' → ')} · Bậc Kim Cương mở{' '}
-              <b>Danh Hiệu Sử Thi</b>!
-            </p>
-          </div>
+    <section className="qv-box">
+      <div className="qv-box-head">
+        <div className="qv-box-title">
+          <span className="qv-pill gold">🏅 VINH DANH NGƯ THỦ</span>
+          <h2>10 Thành Tựu 4 Bậc Sao (Thưởng 💎 + Vật Liệu Nâng Cấp)</h2>
         </div>
-        <span className="qv-pts-pill qv-num">
-          ⭐ <b>{earnedStars}</b>/{totalStars} bậc
-        </span>
+        <span className="qv-clock qv-num">⭐ {earnedStars}/{totalStars} bậc</span>
       </div>
 
-      <div className="qva-grid">
+      <div className="qv-quest-grid">
         {list.map((a) => {
           const t = achNextTier(g, a.id);
           const val = a.stat(g);
@@ -1497,223 +1210,289 @@ function FishingAchievementsView() {
           const ready = achClaimable(g, a.id);
           const pct = Math.min(100, Math.round((Math.min(val, goal) / Math.max(1, goal)) * 100));
           const tierCount = g.achievements[a.id] ?? 0;
+          const curTier = done ? ACH_TIERS[3] : ACH_TIERS[t];
 
           return (
-            <article key={a.id} className={`qva-card ${done ? 'is-done' : ready ? 'is-ready' : ''}`}>
-              <div className="qva-top">
-                <span className="qva-ico">{a.emoji}</span>
-                <div className="qva-meta">
-                  <div className="qva-title-row">
-                    <h3>{a.name}</h3>
-                    <div className="qva-stars" aria-label={`Đạt ${tierCount}/4 bậc`}>
+            <article key={a.id} className={`qv-qcard ${done ? 'is-claimed' : ready ? 'is-ready' : ''}`}>
+              <div className="qv-q-head">
+                <span className="qv-q-ico">{a.emoji}</span>
+                <div className="qv-q-main">
+                  <div className="qv-q-meta">
+                    <div className="qva-stars">
                       {ACH_TIERS.map((tt, idx) => (
                         <span
                           key={tt.name}
                           className={`qva-star ${idx < tierCount ? 'on' : idx === t && ready ? 'next' : ''}`}
-                          title={`${tt.name}: ${fmt(a.goals[idx])} (+${tt.gems} 💎)`}
+                          title={`${tt.name}: ${fmt(a.goals[idx])} (+${tt.gems}💎 · ${tt.bonusLabel})`}
                         >
                           {tt.emoji}
                         </span>
                       ))}
                     </div>
+                    <span className="qv-q-wk-tag">🏷️ « {a.title} »</span>
                   </div>
-                  <p className="qva-desc">{a.desc.replace('{n}', fmt(goal))}</p>
+                  <h3>{a.name}</h3>
+                  <p className="qv-q-hint">{a.desc.replace('{n}', fmt(goal))}</p>
                 </div>
               </div>
 
-              <div className="qva-bottom">
-                <div className="qva-prog">
-                  <div className="qvd-bar">
-                    <div
-                      className={`qvd-bar-fill ${done ? 'green' : ready ? 'gold' : 'aqua-gold'}`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                  <div className="qvd-q-prog-meta qv-num">
-                    <span className="qva-title-hint">🏷️ « {a.title} »</span>
-                    <b>
-                      {fmt(Math.min(val, goal))} / {fmt(goal)}
-                    </b>
-                  </div>
+              <div className="qv-q-prog-row">
+                <div className="qv-mini-bar">
+                  <div
+                    className={`qv-mini-fill ${done ? 'green' : ready ? 'gold' : 'cyan'}`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <b className="qv-q-count qv-num">
+                  {fmt(Math.min(val, goal))} / {fmt(goal)}
+                </b>
+              </div>
+
+              <div className="qv-q-foot">
+                <div className="qv-q-reward-wrap">
+                  <span className="qv-rw-label">Bậc {curTier.name}:</span>
+                  <RewardPills reward={{ gems: curTier.gems, ...curTier.bonus }} compact />
                 </div>
 
-                <div className="qva-action">
+                <div className="qv-q-act">
                   {done ? (
-                    <span className="qvd-state-pill compact claimed">✓ Kim Cương</span>
+                    <span className="qv-status done">✓ Kim Cương</span>
                   ) : ready ? (
                     <button
                       type="button"
-                      className="qvd-claim-btn compact"
+                      className="qv-btn-gold is-sm"
                       onClick={() => {
-                        if (act((state) => claimAchievement(state, a.id))) sfx.levelUp();
+                        if (act((st) => claimAchievement(st, a.id))) {
+                          sfx.levelUp();
+                          useGame.getState().saveNow();
+                        }
                       }}
                     >
-                      ✨ {ACH_TIERS[t].emoji} +{ACH_TIERS[t].gems} 💎
+                      ✨ Nhận
                     </button>
                   ) : (
-                    <span className="qvd-state-pill compact locked qv-num">
-                      {ACH_TIERS[t].emoji} +{ACH_TIERS[t].gems} 💎
-                    </span>
+                    <span className="qv-status lock qv-num">{pct}%</span>
                   )}
                 </div>
               </div>
             </article>
           );
         })}
-
-        {/* Symmetrical 8th Slot: Royal Prestige Hall of Honor Summary */}
-        <article className="qva-card qva-summary-card">
-          <div className="qva-top">
-            <span className="qva-ico crown">👑</span>
-            <div className="qva-meta">
-              <div className="qva-title-row">
-                <h3>Điện Vinh Danh Ngư Thủ</h3>
-                <span className="qva-sum-pct qv-num">{starPct}%</span>
-              </div>
-              <p className="qva-desc">
-                Đã mở <b className="qv-num">{diamondCount}/{FISHING_ACHIEVEMENTS.length}</b> Danh Hiệu Sử Thi ·{' '}
-                <b className="qv-num">{earnedStars}/{totalStars}</b> bậc sao
-              </p>
-            </div>
-          </div>
-
-          <div className="qva-bottom">
-            <div className="qva-prog">
-              <div className="qvd-bar">
-                <div className="qvd-bar-fill gold" style={{ width: `${starPct}%` }} />
-              </div>
-              <div className="qvd-q-prog-meta">
-                <span className="qva-title-hint">Trang bị danh hiệu tại Hồ Sơ Cần Thủ</span>
-              </div>
-            </div>
-            <div className="qva-action">
-              <button
-                type="button"
-                className="qvp-nav-btn qva-profile-btn"
-                onClick={() => {
-                  sfx.open();
-                  bus.emit('panel', 'character');
-                }}
-              >
-                👤 Hồ Sơ →
-              </button>
-            </div>
-          </div>
-        </article>
       </div>
     </section>
   );
 }
 
 // ============================================================================
-// 🎁 QUÀ ONLINE & VÒNG QUAY — CRISP 2-COLUMN GILDED GLASS SPLIT (ZERO CLIPPING)
+// 🗺️ HỘ CHIẾU 6 THẾ GIỚI (GỌN SẠCH — KHÔNG QUÁ TẢI)
+// ============================================================================
+
+function ExplorerPassportView({
+  discoveredSet,
+  totalDiscovered,
+  claimedIds,
+  onClaim,
+}: {
+  discoveredSet: Set<string>;
+  totalDiscovered: number;
+  claimedIds: string[];
+  onClaim: (m: PassportMilestoneDef) => void;
+}) {
+  const totalSpecies = ALL_FISH_SPECIES.length;
+  const totalPct = totalSpecies > 0 ? Math.round((totalDiscovered / totalSpecies) * 100) : 0;
+
+  const worldSummaries = useMemo(() => {
+    const speciesByZone = new Map<number, FishSpeciesDef[]>();
+    for (const sp of ALL_FISH_SPECIES) {
+      const arr = speciesByZone.get(sp.zoneId) ?? [];
+      arr.push(sp);
+      speciesByZone.set(sp.zoneId, arr);
+    }
+    const zonesByMap = new Map<string, FishingZoneDef[]>();
+    for (const z of FISHING_ZONES) {
+      const arr = zonesByMap.get(z.mapId) ?? [];
+      arr.push(z);
+      zonesByMap.set(z.mapId, arr);
+    }
+    const list: { mapId: string; name: string; emoji: string; accent: string; tag: string; total: number; discovered: number }[] = [];
+    for (const [mapId, zones] of zonesByMap.entries()) {
+      const meta = KNOWN_WORLD_META[mapId] ?? { name: mapId, emoji: '🗺️', accent: '#38bdf8', tag: `${zones.length} Vùng` };
+      let total = 0;
+      let discovered = 0;
+      for (const zone of zones) {
+        const spList = speciesByZone.get(zone.id) ?? [];
+        total += spList.length;
+        discovered += spList.filter((s) => discoveredSet.has(s.id)).length;
+      }
+      list.push({ mapId, ...meta, total, discovered });
+    }
+    return list;
+  }, [discoveredSet]);
+
+  return (
+    <div className="qvp-stack">
+      <section className="qv-box">
+        <div className="qv-box-head">
+          <div className="qv-box-title">
+            <span className="qv-pill cyan">🗺️ TIẾN ĐỘ 6 THẾ GIỚI</span>
+            <h2>Đã khám phá {totalDiscovered}/{totalSpecies} loài cá ({totalPct}%)</h2>
+          </div>
+          <div className="qv-head-actions">
+            <button type="button" className="qv-btn-ghost is-xs" onClick={() => { sfx.open(); bus.emit('panel', 'fishbag'); }}>
+              📖 Cẩm Nang
+            </button>
+            <button type="button" className="qv-btn-ghost is-xs" onClick={() => { sfx.open(); bus.emit('panel', 'map'); }}>
+              🗺️ Hải Đồ
+            </button>
+          </div>
+        </div>
+
+        <div className="qvp-worlds-grid">
+          {worldSummaries.map((w) => {
+            const pct = w.total > 0 ? Math.round((w.discovered / w.total) * 100) : 0;
+            return (
+              <div key={w.mapId} className="qvp-wcard" style={{ ['--wc' as string]: w.accent } as CSSProperties}>
+                <div className="qvp-w-top">
+                  <span>{w.emoji} <b>{w.name}</b></span>
+                  <em className="qv-num">{w.discovered}/{w.total}</em>
+                </div>
+                <div className="qv-mini-bar">
+                  <div className="qv-mini-fill" style={{ width: `${pct}%`, background: w.accent }} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="qv-box">
+        <div className="qv-box-head">
+          <div className="qv-box-title">
+            <span className="qv-pill gold">🎁 6 MỐC THƯỞNG SƯU TẦM</span>
+            <h2>Mở loài cá mới để nhận vật liệu cải tiến, cổ vật &amp; tài nguyên</h2>
+          </div>
+        </div>
+
+        <div className="qvp-miles-grid">
+          {PASSPORT_MILESTONES.map((m) => {
+            const claimed = claimedIds.includes(m.id);
+            const ready = !claimed && totalDiscovered >= m.target;
+            const cur = Math.min(totalDiscovered, m.target);
+            const pct = Math.min(100, Math.round((cur / m.target) * 100));
+            const cosDef = m.reward.cosmetic ? COSMETIC_BY_ID[m.reward.cosmetic] : undefined;
+
+            return (
+              <article key={m.id} className={`qvp-mcard ${claimed ? 'is-claimed' : ready ? 'is-ready' : ''}`}>
+                <div className="qvp-m-top">
+                  <span className="qvp-m-badge">{m.badge}</span>
+                  <div className="qvp-m-title">
+                    <b>{m.title}</b>
+                    <small>{m.subtitle}</small>
+                  </div>
+                  <span className="qvp-m-req qv-num">{m.target} 🐟</span>
+                </div>
+
+                {(m.reward.bobber || cosDef) && (
+                  <div className="qvp-m-vis">
+                    {m.reward.bobber && <BobberVisual bobberId={m.reward.bobber} size={36} animated={!claimed} />}
+                    {cosDef && <CosmeticIcon kind={cosDef.kind} id={cosDef.id} size={36} />}
+                    <span>{m.featuredLabel}</span>
+                  </div>
+                )}
+
+                <RewardPills reward={m.reward} compact />
+
+                <div className="qv-q-prog-row">
+                  <div className="qv-mini-bar">
+                    <div className={`qv-mini-fill ${claimed ? 'green' : ready ? 'gold' : 'cyan'}`} style={{ width: `${pct}%` }} />
+                  </div>
+                  <b className="qv-q-count qv-num">{cur}/{m.target}</b>
+                </div>
+
+                {claimed ? (
+                  <span className="qv-status done">✓ Đã Nhận</span>
+                ) : ready ? (
+                  <button type="button" className="qv-btn-gold is-xs is-full" onClick={() => onClaim(m)}>
+                    🎁 Nhận Mốc {m.target} Loài
+                  </button>
+                ) : (
+                  <span className="qv-status lock qv-num">Thiếu {m.target - totalDiscovered} loài</span>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// ============================================================================
+// 🎣 MỐC CÂU CÁ TRONG NGÀY (THAY QUÀ TREO MÁY AFK — CÂU ĐỦ CÁ MỚI NHẬN THƯỞNG)
 // ============================================================================
 
 function OnlineGiftsView() {
   const g = useGame((s) => s.game);
+  const now = useGame((s) => s.now);
   const act = useGame((s) => s.act);
-  const mins = Math.floor(g.online.ms / 60_000);
-  const maxMin = ONLINE_GIFTS[ONLINE_GIFTS.length - 1].min;
-  const totalPct = Math.min(100, Math.round((g.online.ms / (maxMin * 60_000)) * 100));
+  const catchesToday = dailyCatchesToday(g, now);
+  const maxCatches = ONLINE_GIFTS[ONLINE_GIFTS.length - 1].catches;
+  const totalPct = Math.min(100, Math.round((catchesToday / Math.max(1, maxCatches)) * 100));
 
   return (
-    <div className="qvg-split">
-      {/* LEFT COLUMN (46%): 4 Online Gifts in Sleek 2×2 Gilded Glass Grid */}
-      <section className="qv-card qvg-online-col">
-        <div className="qv-sec-head">
-          <div className="qv-sec-title">
-            <span className="qv-sec-badge gold">⏰ ONLINE</span>
-            <div>
-              <h2>Quà Online Thả Câu Hôm Nay</h2>
-              <p>Làm mới 0h mỗi ngày · Tặng Vàng, Kim Cương &amp; Mồi Long Châu</p>
-            </div>
+    <div className="qvp-stack">
+      <section className="qv-box">
+        <div className="qv-box-head">
+          <div className="qv-box-title">
+            <span className="qv-pill gold">🎣 MỐC CÂU CÁ TRONG NGÀY</span>
+            <h2>Câu đủ mốc cá thực tế mỗi ngày nhận vật liệu &amp; Xu Sự Kiện</h2>
           </div>
-          <span className="qv-pts-pill qv-num">
-            ⏱️ <b>{mins}</b>/{maxMin}p
-          </span>
+          <span className="qv-clock qv-num">🐟 Đã câu {catchesToday}/{maxCatches} cá hôm nay</span>
         </div>
 
-        <div className="qvg-timeline">
-          <div className="qvd-bar">
-            <div className="qvd-bar-fill gold" style={{ width: `${totalPct}%` }} />
-          </div>
+        <div className="qv-prog-track">
+          <div className="qv-prog-fill gold" style={{ width: `${totalPct}%` }} />
         </div>
 
-        <div className="qvg-grid">
+        <div className="qvo-grid">
           {ONLINE_GIFTS.map((x, i) => {
             const claimed = g.online.claimed.includes(i);
-            const ready = onlineGiftReady(g, i);
+            const ready = onlineGiftReady(g, i, now);
             const rw = onlineGiftReward(g, i);
-            const baitEntries = Object.entries(rw.items ?? {});
-            const targetMs = x.min * 60_000;
-            const pct = Math.min(100, Math.round((g.online.ms / targetMs) * 100));
-            const remMin = Math.max(1, Math.ceil((targetMs - g.online.ms) / 60_000));
-            const isGrand = i === ONLINE_GIFTS.length - 1;
+            const pct = Math.min(100, Math.round((catchesToday / Math.max(1, x.catches)) * 100));
+            const remFish = Math.max(0, x.catches - catchesToday);
 
             return (
-              <article
-                key={x.min}
-                className={`qvg-card ${claimed ? 'is-claimed' : ready ? 'is-ready' : ''} ${
-                  isGrand ? 'is-grand' : ''
-                }`}
-              >
-                <div className="qvg-top">
-                  <div className="qvg-time-badge qv-num">
-                    <span>{claimed ? '✅' : ready ? '🎁' : isGrand ? '👑' : '⏰'}</span>
-                    <div>
-                      <b>Mốc {x.min} Phút</b>
-                      <small>{isGrand ? 'Đại Quà Online' : `Đủ ${x.min} phút`}</small>
-                    </div>
-                  </div>
-                  <span className={`qvg-pct-pill qv-num ${claimed ? 'done' : ready ? 'ready' : ''}`}>
-                    {claimed ? '✓ Xong' : ready ? 'Mở!' : `${pct}%`}
-                  </span>
+              <article key={x.catches} className={`qvo-card ${claimed ? 'is-claimed' : ready ? 'is-ready' : ''}`}>
+                <div className="qvo-top">
+                  <span className="qvo-min qv-num">🐟 {x.catches} Cá</span>
+                  <span className="qvo-lbl">{x.label}</span>
                 </div>
 
-                {/* Visual Bait + Currency Showcase */}
-                <div className="qvg-loot-row">
-                  <div className="qvg-baits">
-                    {baitEntries.map(([baitId, qty]) => (
-                      <div key={baitId} className="qvg-bait-pill" title={`${shortBaitName(baitId)} ×${qty}`}>
-                        <BaitVisual baitId={baitId} size={28} />
-                        <b className="qv-num">×{qty}</b>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="qvg-currencies qv-num">
-                    {rw.gold ? <span className="qv-loot-chip gold">🪙 {fmt(rw.gold)}</span> : null}
-                    {rw.gems ? <span className="qv-loot-chip gem">💎 {fmt(rw.gems)}</span> : null}
-                  </div>
+                <RewardPills reward={rw} />
+
+                <div className="qv-mini-bar">
+                  <div className={`qv-mini-fill ${claimed ? 'green' : ready ? 'gold' : 'cyan'}`} style={{ width: `${pct}%` }} />
                 </div>
 
-                <div className="qvg-bait-caption">
-                  {baitEntries.map(([baitId, qty]) => `${shortBaitName(baitId)} ×${qty}`).join(' · ')}
-                </div>
-
-                <div className="qvd-bar">
-                  <div
-                    className={`qvd-bar-fill ${claimed ? 'green' : ready ? 'gold' : 'aqua-gold'}`}
-                    style={{ width: `${pct}%` }}
-                  />
-                </div>
-
-                <div className="qvg-foot">
+                <div className="qvo-foot">
                   {claimed ? (
-                    <span className="qvd-state-pill compact claimed">✓ Đã nhận</span>
+                    <span className="qv-status done">✓ Đã Nhận</span>
                   ) : ready ? (
                     <button
                       type="button"
-                      className="qvd-claim-btn compact"
+                      className="qv-btn-gold is-sm is-full"
                       onClick={() => {
-                        if (act((state) => claimOnlineGift(state, i))) sfx.levelUp();
+                        if (act((st, t) => claimOnlineGift(st, i, t))) {
+                          sfx.levelUp();
+                          useGame.getState().saveNow();
+                        }
                       }}
                     >
-                      ✨ Nhận Quà {x.min}p
+                      🎁 Nhận Mốc {x.catches} Cá
                     </button>
                   ) : (
-                    <span className="qvd-state-pill compact locked qv-num">
-                      Còn ~{remMin} phút nữa
-                    </span>
+                    <span className="qv-status lock qv-num">Thiếu {remFish} cá</span>
                   )}
                 </div>
               </article>
@@ -1721,124 +1500,54 @@ function OnlineGiftsView() {
           })}
         </div>
       </section>
-
-      {/* RIGHT COLUMN (54%): Companion Lucky Wheel */}
-      <section className="qv-card qvg-wheel-card">
-        <LuckyWheel />
-      </section>
     </div>
   );
 }
 
 // ============================================================================
-// 🎨 STYLES — LOGIN CALENDAR & MODAL (Tự nhúng để LoginModal chạy độc lập)
+// 🎨 STYLES — GỌN SẠCH, SANG TRỌNG, DỄ ĐỌC 100%
 // ============================================================================
 
 const LOGIN_CALENDAR_CSS = `
-@keyframes qvlPulseGlow {
-  0%, 100% {
-    box-shadow: 0 0 0 1px rgba(253, 224, 71, 0.72), 0 8px 24px rgba(245, 158, 11, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.35);
-  }
-  50% {
-    box-shadow: 0 0 0 2px rgba(254, 240, 138, 0.96), 0 12px 32px rgba(251, 191, 36, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.52);
-  }
-}
-
-@keyframes qvlShimmer {
-  0% { transform: translateX(-135%) skewX(-18deg); }
-  100% { transform: translateX(240%) skewX(-18deg); }
-}
-
-@keyframes qvlRayRotate {
-  from { transform: translate(-50%, -50%) rotate(0deg); }
-  to { transform: translate(-50%, -50%) rotate(360deg); }
-}
-
-/* Wider Luxury Container for Daily Welcome LoginModal */
 .sheet.modal.qvl-modal-sheet {
-  width: min(980px, 94vw);
-  max-width: min(980px, 94vw);
-  padding: 14px 18px 16px;
-  border: 1.5px solid rgba(234, 179, 8, 0.45);
-  box-shadow: 0 28px 70px rgba(2, 6, 23, 0.72), 0 0 40px rgba(245, 158, 11, 0.14), inset 0 1px 0 rgba(254, 240, 138, 0.28);
+  width: min(1020px, 94vw);
+  max-width: min(1020px, 94vw);
 }
-
-.sheet.modal.qvl-modal-sheet .sheet-head {
-  padding-bottom: 9px;
-  margin-bottom: 10px;
-}
-
-.qvl-modal-banner {
-  position: relative;
-  border-radius: 14px;
-  overflow: hidden;
-  min-height: 58px;
-  margin-bottom: 10px;
-  border: 1px solid rgba(251, 191, 36, 0.48);
-  box-shadow: 0 10px 24px rgba(2, 6, 23, 0.45), inset 0 1px 0 rgba(254, 240, 138, 0.28);
-}
-
-.qvl-modal-banner-art {
-  position: absolute;
-  inset: 0;
-  background: url('/assets/events/banner_quests.jpg') right center / cover no-repeat;
-  transform: scale(1.03);
-}
-
-.qvl-modal-banner-scrim {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    96deg,
-    rgba(5, 10, 28, 0.96) 0%,
-    rgba(11, 22, 48, 0.84) 55%,
-    rgba(11, 22, 48, 0.30) 100%
-  );
-}
-
-.qvl-modal-banner-body {
-  position: relative;
-  z-index: 1;
-  padding: 10px 15px;
+.qvl-modal-head-note {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  max-width: 82%;
+  gap: 3px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: linear-gradient(120deg, rgba(14, 165, 233, 0.16), rgba(15, 23, 42, 0.92));
+  border: 1px solid rgba(56, 189, 248, 0.34);
 }
-
-.qvl-modal-kicker {
-  font-size: 9.5px;
+.qvl-modal-head-note span {
+  font-size: 10.5px;
   font-weight: 900;
-  letter-spacing: 0.12em;
-  color: #fde68a;
+  letter-spacing: 0.08em;
+  color: #7dd3fc;
 }
-
-.qvl-modal-banner-body strong {
-  font-size: 13.5px;
-  font-weight: 800;
-  color: #fffbeb;
-  text-shadow: 0 2px 10px rgba(2, 6, 23, 0.8);
+.qvl-modal-head-note b {
+  font-size: 13px;
+  color: #f8fafc;
 }
-
-/* ==================== 2-COLUMN EDITORIAL SPLIT (57% / 43%) ==================== */
 .qvl-wrap {
-  width: 100%;
+  color: #e2e8f0;
+  font-family: var(--font-ui, 'Be Vietnam Pro', sans-serif);
 }
-
 .qvl-split {
   display: grid;
-  grid-template-columns: 57fr 43fr;
-  gap: 13px;
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
+  gap: 14px;
   align-items: stretch;
 }
-
-.qvl-left-col {
+.qvl-left {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  min-width: 0;
+  gap: 12px;
 }
-
 .qvl-head {
   display: flex;
   align-items: center;
@@ -1846,2740 +1555,1034 @@ const LOGIN_CALENDAR_CSS = `
   gap: 10px;
   flex-wrap: wrap;
 }
-
-.qvl-head-left {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
 .qvl-kicker {
-  font-size: 9.5px;
+  display: inline-block;
+  font-size: 10px;
   font-weight: 900;
-  letter-spacing: 0.12em;
-  color: #fbbf24;
+  letter-spacing: 0.1em;
+  color: #38bdf8;
+  margin-bottom: 2px;
 }
-
-.qvl-head-left h2 {
+.qvl-head h2 {
   margin: 0;
-  font-size: 16.5px;
+  font-size: 16px;
   font-weight: 900;
-  color: #fef9e7;
+  color: #f8fafc;
 }
-
-.qvl-streak-dots {
+.qvl-dots {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 5px 8px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.6);
-  border: 1px solid rgba(251, 191, 36, 0.30);
+  gap: 5px;
 }
-
 .qvl-dot {
-  width: 21px;
-  height: 21px;
+  width: 24px;
+  height: 24px;
   border-radius: 999px;
   display: grid;
   place-items: center;
-  font-size: 10px;
-  font-weight: 800;
-  background: rgba(30, 41, 59, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 900;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #64748b;
 }
-
 .qvl-dot.done {
-  background: linear-gradient(135deg, #10b981, #059669);
-  border-color: #6ee7b7;
-  color: #022c22;
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(52, 211, 153, 0.65);
+  color: #6ee7b7;
 }
-
 .qvl-dot.today {
-  background: linear-gradient(135deg, #fde047, #f59e0b);
-  border-color: #fef9c3;
-  color: #1c1004;
-  box-shadow: 0 0 12px rgba(251, 191, 36, 0.72);
+  background: linear-gradient(135deg, #f59e0b, #fbbf24);
+  border-color: #fef08a;
+  color: #1c1917;
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.55);
 }
-
-.qvl-dot.grand:not(.done):not(.today) {
-  border-color: rgba(253, 224, 71, 0.65);
-  background: rgba(88, 28, 135, 0.55);
-  color: #fde68a;
-  font-size: 10.5px;
+.qvl-dot.d7:not(.done):not(.today) {
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #38bdf8;
 }
-
-/* 3x2 Luxury Metallic Cards (Days 1-6) */
 .qvl-grid-6 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  grid-template-rows: repeat(2, minmax(0, 1fr));
   gap: 9px;
   flex: 1;
 }
-
-.qvl-card {
+.qvl-day {
   position: relative;
-  border-radius: 15px;
-  padding: 9px 10px 9px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 9px;
+  border-radius: 14px;
+  background: linear-gradient(165deg, rgba(15, 23, 42, 0.92), rgba(7, 13, 28, 0.96));
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  transition: transform 0.14s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.qvl-day.is-feat {
+  border-color: color-mix(in srgb, var(--qvl-c, #38bdf8) 46%, transparent);
+}
+.qvl-day.is-today {
+  cursor: pointer;
+  border-color: #fbbf24;
+  background: linear-gradient(165deg, rgba(251, 191, 36, 0.14), rgba(10, 18, 36, 0.96));
+  box-shadow: 0 0 0 1px rgba(254, 240, 138, 0.4), 0 8px 22px rgba(245, 158, 11, 0.24);
+}
+.qvl-day.is-today:hover { transform: translateY(-2px); }
+.qvl-day.is-done { opacity: 0.62; }
+.qvl-day-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 900;
+}
+.qvl-day-lbl {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  color: #e2e8f0;
+}
+.qvl-rar { letter-spacing: 0.04em; }
+.qvl-vis {
+  height: 50px;
+  display: grid;
+  place-items: center;
+}
+.qvl-emoji { font-size: 30px; line-height: 1; }
+.qvl-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #f8fafc;
+  text-align: center;
+  line-height: 1.25;
+}
+.qvl-loot-mini {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+.qvl-loot-mini .qv-rw-pills { justify-content: center; }
+.qvl-wrap .qv-rw-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.qvl-wrap .qv-rw-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 7px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 800;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #e2e8f0;
+  white-space: nowrap;
+}
+.qvl-wrap .qv-rw-pills.is-compact .qv-rw-chip {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+.qvl-wrap .qv-rw-chip i { font-style: normal; font-size: 12px; line-height: 1; }
+.qvl-wrap .qv-rw-chip b { font-weight: 800; }
+.qvl-wrap .qv-rw-chip.tone-gold { color: #fde047; border-color: rgba(250, 204, 21, 0.34); background: rgba(250, 204, 21, 0.1); }
+.qvl-wrap .qv-rw-chip.tone-gem { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.34); background: rgba(56, 189, 248, 0.1); }
+.qvl-wrap .qv-rw-chip.tone-mat { color: #fed7aa; border-color: rgba(251, 146, 60, 0.34); background: rgba(251, 146, 60, 0.1); }
+.qvl-wrap .qv-rw-chip.tone-shell { color: #5eead4; border-color: rgba(45, 212, 191, 0.34); background: rgba(45, 212, 191, 0.1); }
+.qvl-wrap .qv-rw-chip.tone-token { color: #f0abfc; border-color: rgba(217, 70, 239, 0.34); background: rgba(217, 70, 239, 0.1); }
+.qvl-wrap .qv-rw-chip.tone-relic { color: #ddd6fe; border-color: rgba(167, 139, 250, 0.38); background: rgba(167, 139, 250, 0.12); }
+.qvl-wrap .qv-rw-chip.tone-gear { color: #bae6fd; border-color: rgba(56, 189, 248, 0.45); background: rgba(14, 165, 233, 0.16); }
+.qvl-wrap .qv-rw-chip.tone-bait { color: #a7f3d0; border-color: rgba(52, 211, 153, 0.32); background: rgba(16, 185, 129, 0.1); }
+.qvl-foot {
+  margin-top: auto;
+  width: 100%;
+  padding-top: 4px;
+}
+.qvl-tag {
+  display: block;
+  width: 100%;
+  text-align: center;
+  padding: 5px 6px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 800;
+}
+.qvl-tag.done {
+  background: rgba(16, 185, 129, 0.15);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.3);
+}
+.qvl-tag.lock {
+  background: rgba(15, 23, 42, 0.72);
+  color: #64748b;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+.qvl-claim-sm {
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #f59e0b, #fbbf24);
+  color: #1c1917;
+  font-size: 11px;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+/* DAY 7 RARE ROD SPOTLIGHT */
+.qvl-day7 {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 15px 16px;
+  border-radius: 16px;
+  background: radial-gradient(ellipse at 50% 10%, rgba(56, 189, 248, 0.22), rgba(9, 17, 36, 0.98) 65%);
+  border: 1.5px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.5), inset 0 1px 0 rgba(186, 230, 253, 0.22);
+}
+.qvl-day7.is-today {
+  border-color: #fbbf24;
+  box-shadow: 0 0 28px rgba(251, 191, 36, 0.28);
+}
+.qvl-d7-beam {
+  position: absolute;
+  top: -40px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 240px;
+  height: 120px;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.34), transparent 72%);
+  pointer-events: none;
+}
+.qvl-d7-top {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.qvl-d7-ribbon {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  color: #bae6fd;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+}
+.qvl-d7-state {
+  font-size: 11px;
+  font-weight: 800;
+  color: #94a3b8;
+}
+.qvl-d7-state.ready { color: #fde047; }
+.qvl-d7-state.done { color: #6ee7b7; }
+.qvl-d7-rod-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 12px;
+  border-radius: 14px;
+  background: rgba(4, 10, 24, 0.72);
+  border: 1px solid rgba(125, 211, 252, 0.22);
+  text-align: center;
+}
+.qvl-d7-glow {
+  position: absolute;
+  width: 160px;
+  height: 60px;
+  top: 16px;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(125, 211, 252, 0.28), transparent 72%);
+  pointer-events: none;
+}
+.qvl-d7-rar {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #38bdf8;
+}
+.qvl-d7-cap h3 {
+  margin: 2px 0 3px;
+  font-size: 15.5px;
+  font-weight: 900;
+  color: #f8fafc;
+}
+.qvl-d7-cap p {
+  margin: 0;
+  font-size: 11.5px;
+  color: #94a3b8;
+  line-height: 1.4;
+}
+.qvl-d7-bonus {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+.qvl-d7-bonus-lbl {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.qvl-d7-prog {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  overflow: hidden;
-  background:
-    radial-gradient(circle at 50% 24%, color-mix(in srgb, var(--qvl-accent, #38bdf8) 22%, transparent), transparent 64%),
-    linear-gradient(162deg, rgba(22, 31, 52, 0.90) 0%, rgba(10, 15, 30, 0.96) 100%);
-  border: 1px solid color-mix(in srgb, var(--qvl-accent, #38bdf8) 38%, rgba(255, 255, 255, 0.14));
-  box-shadow: 0 8px 22px rgba(2, 6, 23, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16);
-  transition: transform 0.16s ease, border-color 0.16s ease, filter 0.16s ease;
 }
-
-.qvl-card.is-featured {
-  background:
-    radial-gradient(circle at 50% 20%, color-mix(in srgb, var(--qvl-accent, #f472b6) 32%, transparent), transparent 66%),
-    linear-gradient(155deg, rgba(52, 24, 68, 0.78) 0%, rgba(11, 16, 34, 0.96) 100%);
-  border-color: color-mix(in srgb, var(--qvl-accent, #f472b6) 60%, rgba(254, 240, 138, 0.28));
-}
-
-.qvl-card.is-today {
-  cursor: pointer;
-  border-color: rgba(253, 224, 71, 0.92);
-  background:
-    radial-gradient(circle at 50% 22%, rgba(251, 191, 36, 0.34), transparent 64%),
-    linear-gradient(160deg, rgba(72, 46, 14, 0.78) 0%, rgba(13, 18, 36, 0.96) 100%);
-  animation: qvlPulseGlow 2.1s ease-in-out infinite;
-}
-
-.qvl-card.is-today:hover {
-  transform: translateY(-2px);
-  filter: brightness(1.06);
-}
-
-.qvl-card.is-done {
-  background:
-    radial-gradient(circle at 50% 22%, rgba(16, 185, 129, 0.20), transparent 64%),
-    linear-gradient(160deg, rgba(14, 46, 40, 0.72) 0%, rgba(10, 16, 32, 0.92) 100%);
-  border-color: rgba(52, 211, 153, 0.48);
-}
-
-.qvl-card.is-locked {
-  opacity: 0.9;
-}
-
-.qvl-card-top {
+.qvl-d7-prog-row {
   display: flex;
-  align-items: center;
   justify-content: space-between;
-  gap: 4px;
-}
-
-.qvl-day-pill {
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  color: #e2e8f0;
-  font-size: 10px;
-  font-weight: 800;
-}
-
-.qvl-feat-pill {
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, rgba(244, 114, 182, 0.28), rgba(251, 191, 36, 0.28));
-  border: 1px solid rgba(253, 224, 71, 0.56);
-  color: #fef08a;
-  font-size: 9px;
-  font-weight: 900;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-
-.qvl-rar-pill {
-  font-size: 9.5px;
-  font-weight: 900;
-  letter-spacing: 0.05em;
-}
-
-.qvl-visual-stage {
-  position: relative;
-  height: 54px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 1px 0;
-}
-
-.qvl-wrap.is-compact .qvl-visual-stage {
-  height: 48px;
-}
-
-.qvl-visual-halo {
-  position: absolute;
-  width: 52px;
-  height: 52px;
-  border-radius: 999px;
-  background: radial-gradient(circle, color-mix(in srgb, var(--qvl-accent, #38bdf8) 44%, transparent), transparent 72%);
-  pointer-events: none;
-}
-
-.qvl-bait-center,
-.qvl-reel-combo {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.qvl-qty-pill {
-  position: absolute;
-  right: -10px;
-  bottom: -2px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.90);
-  border: 1px solid rgba(251, 191, 36, 0.62);
-  color: #fde68a;
-  font-size: 10px;
-  font-weight: 900;
-}
-
-.qvl-sub-bait {
-  position: absolute;
-  right: -16px;
-  bottom: -3px;
-  display: inline-flex;
-  align-items: center;
-  gap: 1px;
-  padding: 1px 5px 1px 3px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.94);
-  border: 1px solid rgba(251, 113, 133, 0.58);
-}
-
-.qvl-sub-bait b {
-  font-size: 9.5px;
-  color: #fda4af;
-}
-
-.qvl-item-name {
-  text-align: center;
-  font-size: 12px;
-  font-weight: 800;
-  color: #f8fafc;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.qvl-chips {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 4px;
-}
-
-.qvl-chip {
-  padding: 2px 6px;
-  border-radius: 7px;
-  font-size: 10.5px;
-  font-weight: 800;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-.qvl-chip.gold {
-  background: rgba(251, 191, 36, 0.16);
-  border-color: rgba(251, 191, 36, 0.42);
-  color: #fde68a;
-}
-
-.qvl-chip.gem {
-  background: rgba(56, 189, 248, 0.16);
-  border-color: rgba(56, 189, 248, 0.42);
-  color: #bae6fd;
-}
-
-.qvl-chip.fire {
-  background: rgba(244, 63, 94, 0.18);
-  border-color: rgba(251, 113, 133, 0.44);
-  color: #fecdd3;
-}
-
-.qvl-card-foot {
-  margin-top: auto;
-  display: flex;
-  justify-content: center;
-  padding-top: 2px;
-}
-
-.qvl-stamp-done,
-.qvl-stamp-claim,
-.qvl-stamp-lock {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  padding: 5px 8px;
-  border-radius: 9px;
-  font-size: 10.5px;
-  font-weight: 900;
-  letter-spacing: 0.02em;
-}
-
-.qvl-stamp-done {
-  background: rgba(16, 185, 129, 0.22);
-  border: 1px solid rgba(52, 211, 153, 0.52);
-  color: #6ee7b7;
-}
-
-.qvl-stamp-claim {
-  position: relative;
-  overflow: hidden;
-  cursor: pointer;
-  background: linear-gradient(135deg, #fde047 0%, #f59e0b 55%, #f97316 100%);
-  border: 1px solid rgba(254, 249, 195, 0.85);
-  color: #1c1004;
-  box-shadow: 0 5px 16px rgba(245, 158, 11, 0.42);
-}
-
-.qvl-stamp-claim::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 42%;
-  height: 100%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.52), transparent);
-  animation: qvlShimmer 2.4s ease-in-out infinite;
-}
-
-.qvl-stamp-lock {
-  background: rgba(2, 6, 23, 0.54);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #94a3b8;
-}
-
-/* ==================== RIGHT COLUMN (43%): DAY 7 GRAND PRIZE THRONE ==================== */
-.qvl-throne {
-  position: relative;
-  border-radius: 18px;
-  overflow: hidden;
-  border: 1.5px solid rgba(253, 224, 71, 0.72);
-  box-shadow:
-    0 18px 44px rgba(2, 6, 23, 0.62),
-    0 0 32px rgba(245, 158, 11, 0.22),
-    inset 0 1px 0 rgba(254, 249, 195, 0.42);
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.qvl-throne.is-today {
-  animation: qvlPulseGlow 2s ease-in-out infinite;
-}
-
-.qvl-throne.is-done {
-  border-color: rgba(52, 211, 153, 0.68);
-}
-
-.qvl-throne-bg {
-  position: absolute;
-  inset: 0;
-  background: url('/assets/events/stage_fortune_palace.jpg') center / cover no-repeat;
-  transform: scale(1.03);
-}
-
-.qvl-throne-scrim {
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(circle at 50% 34%, rgba(251, 191, 36, 0.24), transparent 56%),
-    radial-gradient(circle at 50% 62%, rgba(244, 114, 182, 0.16), transparent 52%),
-    linear-gradient(
-      180deg,
-      rgba(6, 10, 28, 0.76) 0%,
-      rgba(10, 14, 38, 0.54) 36%,
-      rgba(8, 12, 32, 0.84) 72%,
-      rgba(5, 8, 22, 0.96) 100%
-    );
-}
-
-.qvl-throne-rays {
-  position: absolute;
-  left: 50%;
-  top: 38%;
-  width: 520px;
-  height: 520px;
-  background: repeating-conic-gradient(
-    from 0deg,
-    rgba(253, 224, 71, 0.11) 0deg 10deg,
-    transparent 10deg 26deg,
-    rgba(244, 114, 182, 0.07) 26deg 34deg,
-    transparent 34deg 52deg
-  );
-  pointer-events: none;
-  animation: qvlRayRotate 34s linear infinite;
-}
-
-.qvl-throne-filigree {
-  position: absolute;
-  inset: 5px;
-  border-radius: 13px;
-  border: 1px solid rgba(254, 240, 138, 0.22);
-  pointer-events: none;
-}
-
-.qvl-throne-inner {
-  position: relative;
-  z-index: 1;
-  padding: 13px 14px 13px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 9px;
-  height: 100%;
-}
-
-.qvl-throne-top {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-}
-
-.qvl-throne-ribbon {
-  width: 100%;
-  text-align: center;
-  padding: 5px 10px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #fef08a 0%, #f59e0b 52%, #d97706 100%);
-  color: #1c1004;
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.05em;
-  box-shadow: 0 5px 18px rgba(245, 158, 11, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.65);
-}
-
-.qvl-throne-sub-pills {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.qvl-day7-ssr {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(244, 114, 182, 0.24);
-  border: 1px solid rgba(244, 114, 182, 0.58);
-  color: #fbcfe8;
-  font-size: 9.5px;
-  font-weight: 900;
-  letter-spacing: 0.06em;
-}
-
-.qvl-throne-tag {
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 9.5px;
-  font-weight: 800;
-}
-
-.qvl-throne-tag.done {
-  background: rgba(16, 185, 129, 0.26);
-  border: 1px solid rgba(52, 211, 153, 0.56);
-  color: #6ee7b7;
-}
-
-.qvl-throne-tag.ready {
-  background: rgba(251, 191, 36, 0.28);
-  border: 1px solid rgba(253, 224, 71, 0.72);
-  color: #fef08a;
-}
-
-.qvl-throne-tag.lock {
-  background: rgba(2, 6, 23, 0.66);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 11.5px;
   color: #cbd5e1;
 }
-
-/* Centerpiece Showcase: Rod + Sakura Wings */
-.qvl-throne-stage {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.qvl-throne-rod-pedestal {
-  position: relative;
-  padding: 10px 12px 9px;
-  border-radius: 14px;
-  background:
-    radial-gradient(circle at 50% 42%, rgba(253, 224, 71, 0.24), transparent 68%),
-    rgba(6, 10, 26, 0.74);
-  border: 1px solid rgba(253, 224, 71, 0.50);
-  backdrop-filter: blur(8px);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  box-shadow: inset 0 1px 0 rgba(254, 240, 138, 0.30);
-}
-
-.qvl-throne-spotlight {
-  position: absolute;
-  width: 180px;
-  height: 70px;
-  top: 8px;
-  border-radius: 999px;
-  background: radial-gradient(ellipse, rgba(251, 191, 36, 0.32), transparent 72%);
-  pointer-events: none;
-}
-
-.qvl-throne-rod-cap {
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.qvl-throne-rod-cap b {
-  font-size: 13.5px;
-  font-weight: 900;
-  color: #fffbeb;
-  text-shadow: 0 2px 8px rgba(2, 6, 23, 0.85);
-}
-
-.qvl-throne-wings-row {
-  padding: 8px 11px;
-  border-radius: 13px;
-  background:
-    linear-gradient(135deg, rgba(244, 114, 182, 0.18), rgba(8, 12, 30, 0.80));
-  border: 1px solid rgba(244, 114, 182, 0.48);
-  backdrop-filter: blur(8px);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.qvl-throne-wings-ico {
-  width: 54px;
-  height: 54px;
-  border-radius: 12px;
-  background: radial-gradient(circle, rgba(244, 114, 182, 0.28), rgba(2, 6, 23, 0.65));
-  border: 1px solid rgba(249, 168, 212, 0.44);
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-}
-
-.qvl-wrap.is-compact .qvl-throne-wings-ico {
-  width: 48px;
-  height: 48px;
-}
-
-.qvl-d7-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.qvl-d7-rar {
-  font-size: 9px;
-  font-weight: 900;
-  letter-spacing: 0.08em;
-}
-
-.qvl-d7-rar.ssr {
-  color: #fde047;
-}
-
-.qvl-d7-rar.sr {
-  color: #f9a8d4;
-}
-
-.qvl-d7-meta b {
-  font-size: 13px;
-  font-weight: 900;
-  color: #ffffff;
-  line-height: 1.2;
-}
-
-.qvl-d7-meta small {
-  font-size: 10.5px;
-  color: #e2e8f0;
-  line-height: 1.25;
-}
-
-/* Bold Luxury Reward Strip */
-.qvl-throne-vault {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.qvl-vault-pill {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: 12px;
-  backdrop-filter: blur(8px);
-}
-
-.qvl-vault-pill.gem {
-  background: linear-gradient(135deg, rgba(14, 165, 233, 0.26), rgba(6, 12, 32, 0.84));
-  border: 1px solid rgba(56, 189, 248, 0.56);
-  box-shadow: 0 4px 16px rgba(14, 165, 233, 0.20);
-}
-
-.qvl-vault-pill.gold {
-  background: linear-gradient(135deg, rgba(251, 191, 36, 0.26), rgba(16, 12, 24, 0.84));
-  border: 1px solid rgba(253, 224, 71, 0.56);
-  box-shadow: 0 4px 16px rgba(245, 158, 11, 0.22);
-}
-
-.qvl-vault-ico {
-  font-size: 20px;
-  line-height: 1;
-}
-
-.qvl-vault-pill b {
-  display: block;
-  font-size: 14px;
-  font-weight: 900;
-  color: #ffffff;
-  line-height: 1.1;
-}
-
-.qvl-vault-pill small {
-  display: block;
-  font-size: 10px;
-  color: #cbd5e1;
-  font-weight: 700;
-}
-
-/* Throne Footer: Progress Tracker + Shimmering Golden Claim CTA */
-.qvl-throne-footer {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.qvl-throne-prog-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11px;
-  color: #e2e8f0;
-  font-weight: 700;
-}
-
-.qvl-throne-prog-head b {
-  color: #fde68a;
-}
-
-.qvl-throne-prog-head em {
+.qvl-d7-prog-row em {
   font-style: normal;
   font-weight: 900;
-  color: #fef08a;
+  color: #38bdf8;
 }
-
-.qvl-throne-bar {
+.qvl-d7-bar {
   height: 7px;
   border-radius: 999px;
-  background: rgba(2, 6, 23, 0.72);
-  border: 1px solid rgba(253, 224, 71, 0.28);
+  background: rgba(15, 23, 42, 0.9);
   overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.16);
 }
-
-.qvl-throne-bar > div {
+.qvl-d7-bar > div {
   height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #f59e0b 0%, #fde047 65%, #fef9c3 100%);
-  box-shadow: 0 0 12px rgba(253, 224, 71, 0.65);
-  transition: width 0.35s ease;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #0ea5e9, #38bdf8, #bae6fd);
+  transition: width 0.3s ease;
 }
-
 .qvl-master-btn {
-  position: relative;
-  overflow: hidden;
   width: 100%;
-  padding: 10px 14px;
+  padding: 11px 14px;
   border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  font-size: 12.5px;
+  border: none;
+  font-size: 13px;
   font-weight: 900;
-  letter-spacing: 0.03em;
-  transition: transform 0.15s ease, filter 0.15s ease;
-}
-
-.qvl-master-btn.is-ready {
   cursor: pointer;
-  background: linear-gradient(135deg, #fef08a 0%, #fbbf24 46%, #f97316 100%);
-  border-color: rgba(254, 249, 195, 0.88);
-  color: #1c1004;
-  box-shadow: 0 10px 26px rgba(245, 158, 11, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  transition: transform 0.14s ease, filter 0.16s ease;
 }
-
-.qvl-master-btn.is-ready::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 42%;
-  height: 100%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.52), transparent);
-  animation: qvlShimmer 2.6s ease-in-out infinite;
+.qvl-master-btn.is-ready {
+  background: linear-gradient(135deg, #f59e0b, #fbbf24);
+  color: #1c1917;
+  box-shadow: 0 6px 20px rgba(245, 158, 11, 0.35);
 }
-
-.qvl-master-btn.is-ready:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.06);
-}
-
+.qvl-master-btn.is-ready:hover { transform: translateY(-1px); filter: brightness(1.06); }
 .qvl-master-btn.is-done {
-  background: rgba(16, 185, 129, 0.18);
-  border-color: rgba(52, 211, 153, 0.42);
-  color: #a7f3d0;
+  background: rgba(30, 41, 59, 0.85);
+  color: #94a3b8;
+  border: 1px solid rgba(148, 163, 184, 0.2);
   cursor: default;
 }
-
-@media (max-width: 900px) {
-  .qvl-split {
-    grid-template-columns: 1fr;
-  }
-  .qvl-modal-banner-body {
-    max-width: 100%;
-  }
+.qvl-mythic-note {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  background: linear-gradient(120deg, rgba(236, 72, 153, 0.12), rgba(88, 28, 135, 0.18));
+  border: 1px solid rgba(244, 114, 182, 0.3);
 }
-
-@media (max-width: 560px) {
-  .qvl-grid-6 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: auto;
-  }
-  .qvl-card-top {
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-  .qvl-stamp-claim {
-    min-height: 34px;
-    padding: 6px 10px;
-  }
+.qvl-mythic-note > span { font-size: 18px; flex-shrink: 0; }
+.qvl-mythic-note > div {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
-@media (max-width: 420px) {
-  .qvl-throne-vault {
-    grid-template-columns: 1fr;
-  }
+.qvl-mythic-note b { font-size: 11.5px; color: #fbcfe8; }
+.qvl-mythic-note small { font-size: 10.5px; color: #cbd5e1; line-height: 1.3; }
+.qvl-go-ev {
+  flex-shrink: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(244, 114, 182, 0.5);
+  background: rgba(236, 72, 153, 0.22);
+  color: #fdf2f8;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.qvl-go-ev:hover { background: rgba(236, 72, 153, 0.36); }
+
+@media (max-width: 860px) {
+  .qvl-split { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .qvl-grid-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 `;
 
-// ============================================================================
-// 🎨 STYLES — MAIN QUESTS VIEW (MUSEUM-GRADE ZERO-SCROLL EDITORIAL LUXURY HUB)
-// ============================================================================
-
 const QUESTS_VIEW_CSS = `
-@keyframes qvPulseGold {
-  0%, 100% {
-    box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.58), 0 8px 22px rgba(245, 158, 11, 0.22);
-  }
-  50% {
-    box-shadow: 0 0 0 2px rgba(254, 240, 138, 0.90), 0 12px 28px rgba(251, 191, 36, 0.42);
-  }
-}
-
-@keyframes qvPulseCrimson {
-  0%, 100% {
-    box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.65), 0 8px 24px rgba(225, 29, 72, 0.28);
-  }
-  50% {
-    box-shadow: 0 0 0 2px rgba(253, 224, 71, 0.88), 0 12px 32px rgba(244, 63, 94, 0.44);
-  }
-}
-
-@keyframes qvBlinkDot {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.42; transform: scale(0.78); }
-}
-
 .qv-root {
   display: flex;
   flex-direction: column;
+  gap: 12px;
+  color: #e2e8f0;
+  font-family: var(--font-ui, 'Be Vietnam Pro', sans-serif);
+}
+.qv-root * { box-sizing: border-box; }
+.qv-num { font-variant-numeric: tabular-nums; }
+
+/* HEADER */
+.qv-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: linear-gradient(125deg, rgba(15, 28, 56, 0.95), rgba(8, 15, 32, 0.96));
+  border: 1px solid rgba(250, 204, 21, 0.26);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+}
+.qv-head-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.qv-head-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+  background: linear-gradient(145deg, rgba(251, 191, 36, 0.22), rgba(14, 165, 233, 0.14));
+  border: 1px solid rgba(251, 191, 36, 0.42);
+}
+.qv-head-left h1 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  background: linear-gradient(90deg, #ffffff, #fef08a);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.qv-head-left p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #94a3b8;
+}
+.qv-head-left p b { color: #e2e8f0; }
+.qv-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.qv-wallet {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.qv-wchip {
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  background: rgba(2, 6, 23, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+.qv-wchip.gold { color: #fde047; border-color: rgba(250, 204, 21, 0.32); }
+.qv-wchip.gem { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.32); }
+.qv-wchip.shell { color: #5eead4; border-color: rgba(45, 212, 191, 0.3); }
+.qv-wchip.token { color: #f0abfc; border-color: rgba(217, 70, 239, 0.32); }
+.qv-ev-link {
+  padding: 7px 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.24), rgba(236, 72, 153, 0.2));
+  color: #fef3c7;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.14s ease, filter 0.15s ease;
+}
+.qv-ev-link:hover { transform: translateY(-1px); filter: brightness(1.12); }
+
+/* 5 TABS */
+.qv-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 7px;
+}
+.qv-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(11, 19, 38, 0.85);
+  color: #94a3b8;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.qv-tab:hover {
+  color: #f1f5f9;
+  border-color: rgba(148, 163, 184, 0.35);
+}
+.qv-tab.is-on {
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.2), rgba(14, 165, 233, 0.16));
+  border-color: rgba(250, 204, 21, 0.65);
+  color: #fef9c3;
+  box-shadow: 0 4px 16px rgba(245, 158, 11, 0.18);
+}
+.qv-tab-badge {
+  font-style: normal;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #f97316, #ef4444);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 900;
+  display: inline-grid;
+  place-items: center;
+}
+
+/* BODY & BOX */
+.qv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.qv-box {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 14px 15px;
+  border-radius: 16px;
+  background: linear-gradient(170deg, rgba(12, 21, 42, 0.94), rgba(7, 13, 27, 0.97));
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+.qv-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.qv-box-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.qv-box-title h2 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+.qv-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.qv-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+}
+.qv-pill.gold { background: rgba(251, 191, 36, 0.16); color: #fde047; border: 1px solid rgba(251, 191, 36, 0.42); }
+.qv-pill.cyan { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.4); }
+.qv-pill.violet { background: rgba(167, 139, 250, 0.16); color: #ddd6fe; border: 1px solid rgba(167, 139, 250, 0.42); }
+.qv-pill.mythic { background: rgba(236, 72, 153, 0.2); color: #fbcfe8; border: 1px solid rgba(244, 114, 182, 0.48); }
+.qv-clock {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+  background: rgba(2, 6, 23, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+/* NUDGE */
+.qv-nudge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 13px;
+  background: linear-gradient(110deg, rgba(245, 158, 11, 0.18), rgba(15, 23, 42, 0.92));
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+.qv-nudge-txt {
+  display: flex;
+  align-items: center;
   gap: 9px;
 }
+.qv-nudge-txt > span { font-size: 20px; }
+.qv-nudge-txt b { display: block; font-size: 12.5px; color: #fef08a; }
+.qv-nudge-txt small { font-size: 11.5px; color: #cbd5e1; }
 
-.qv-num {
-  font-variant-numeric: tabular-nums;
-}
-
-/* ==================== 1. SLEEK COMPACT ILLUSTRATED TOP HERO (~114px) ==================== */
-.qv-hero {
-  position: relative;
-  min-height: 112px;
-  border-radius: 18px;
+/* PROGRESS */
+.qv-prog-track {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.16);
   overflow: hidden;
-  border: 1.5px solid rgba(234, 179, 8, 0.52);
-  box-shadow:
-    0 14px 36px rgba(2, 6, 23, 0.52),
-    0 0 26px rgba(245, 158, 11, 0.12),
-    inset 0 1px 0 rgba(254, 249, 195, 0.32);
+}
+.qv-prog-fill {
+  height: 100%;
+  border-radius: inherit;
+  transition: width 0.3s ease;
+}
+.qv-prog-fill.gold { background: linear-gradient(90deg, #f59e0b, #fde047); }
+.qv-prog-fill.violet { background: linear-gradient(90deg, #8b5cf6, #38bdf8); }
+
+/* CHEST STRIP */
+.qv-chests-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+}
+.qv-chests-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.qv-chest-card {
   display: flex;
-  align-items: stretch;
-}
-
-.qv-hero-art {
-  position: absolute;
-  inset: 0;
-  background: url('/assets/events/banner_quests.jpg') right center / cover no-repeat;
-  transform: scale(1.02);
-}
-
-.qv-hero-scrim {
-  position: absolute;
-  inset: 0;
-  background:
-    linear-gradient(
-      96deg,
-      rgba(5, 10, 28, 0.96) 0%,
-      rgba(9, 19, 44, 0.86) 44%,
-      rgba(10, 21, 46, 0.34) 76%,
-      rgba(6, 12, 28, 0.24) 100%
-    ),
-    linear-gradient(180deg, rgba(251, 191, 36, 0.10) 0%, transparent 42%, rgba(2, 6, 23, 0.52) 100%);
-}
-
-.qv-hero-filigree {
-  position: absolute;
-  inset: 4px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
   border-radius: 13px;
-  border: 1px solid rgba(254, 240, 138, 0.18);
-  pointer-events: none;
+  background: rgba(7, 13, 28, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+.qv-chest-card.is-final {
+  border-color: rgba(251, 191, 36, 0.36);
+  background: linear-gradient(155deg, rgba(251, 191, 36, 0.08), rgba(7, 13, 28, 0.94));
+}
+.qv-chest-card.is-ready {
+  border-color: #fbbf24;
+  box-shadow: 0 0 18px rgba(251, 191, 36, 0.22);
+}
+.qv-chest-card.is-claimed { opacity: 0.56; }
+.qv-ch-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.qv-ch-pts {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.14);
+  color: #fde047;
+  font-size: 11px;
+  font-weight: 900;
+}
+.qv-ch-name {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #cbd5e1;
+}
+.qv-ch-foot { margin-top: auto; }
+
+/* REWARD PILLS */
+.qv-rw-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.qv-rw-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 7px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 800;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #e2e8f0;
+  white-space: nowrap;
+}
+.qv-rw-pills.is-compact .qv-rw-chip {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+.qv-rw-chip i { font-style: normal; font-size: 12px; line-height: 1; }
+.qv-rw-chip b { font-weight: 800; }
+.qv-rw-chip.tone-gold { color: #fde047; border-color: rgba(250, 204, 21, 0.34); background: rgba(250, 204, 21, 0.1); }
+.qv-rw-chip.tone-gem { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.34); background: rgba(56, 189, 248, 0.1); }
+.qv-rw-chip.tone-mat { color: #fed7aa; border-color: rgba(251, 146, 60, 0.34); background: rgba(251, 146, 60, 0.1); }
+.qv-rw-chip.tone-shell { color: #5eead4; border-color: rgba(45, 212, 191, 0.34); background: rgba(45, 212, 191, 0.1); }
+.qv-rw-chip.tone-token { color: #f0abfc; border-color: rgba(217, 70, 239, 0.34); background: rgba(217, 70, 239, 0.1); }
+.qv-rw-chip.tone-relic { color: #ddd6fe; border-color: rgba(167, 139, 250, 0.38); background: rgba(167, 139, 250, 0.12); }
+.qv-rw-chip.tone-gear { color: #bae6fd; border-color: rgba(56, 189, 248, 0.45); background: rgba(14, 165, 233, 0.16); }
+.qv-rw-chip.tone-bait { color: #a7f3d0; border-color: rgba(52, 211, 153, 0.32); background: rgba(16, 185, 129, 0.1); }
+
+/* QUEST CARDS (2-COL GRID) */
+.qv-quest-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.qv-qcard {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 13px;
+  border-radius: 14px;
+  background: rgba(8, 15, 31, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  transition: border-color 0.15s ease, transform 0.14s ease;
+}
+.qv-qcard.is-ready {
+  border-color: rgba(251, 191, 36, 0.72);
+  background: linear-gradient(150deg, rgba(251, 191, 36, 0.12), rgba(8, 15, 31, 0.94));
+  box-shadow: 0 6px 20px rgba(245, 158, 11, 0.16);
+}
+.qv-qcard.is-claimed { opacity: 0.54; }
+.qv-q-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.qv-q-ico {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  font-size: 19px;
+  flex-shrink: 0;
+  background: rgba(15, 23, 42, 0.95);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+.qv-q-main { flex: 1; min-width: 0; }
+.qv-q-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+.qv-q-cat {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 900;
+}
+.qv-q-pts {
+  font-size: 11px;
+  font-weight: 900;
+  color: #fde047;
+}
+.qv-q-wk-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #a78bfa;
+}
+.qv-q-main h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #f8fafc;
+  line-height: 1.3;
+}
+.qv-q-hint {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: #94a3b8;
+  line-height: 1.3;
+}
+.qv-q-prog-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.qv-mini-bar {
+  flex: 0 0 auto;
+  width: 100%;
+  height: 6px;
+  min-height: 6px;
+  max-height: 6px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.9);
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+.qv-q-prog-row .qv-mini-bar {
+  flex: 1;
+  width: auto;
+}
+.qv-mini-fill {
+  height: 100%;
+  border-radius: inherit;
+  transition: width 0.25s ease;
+}
+.qv-mini-fill.cyan { background: linear-gradient(90deg, #0ea5e9, #38bdf8); }
+.qv-mini-fill.gold { background: linear-gradient(90deg, #f59e0b, #fde047); }
+.qv-mini-fill.violet { background: linear-gradient(90deg, #8b5cf6, #c084fc); }
+.qv-mini-fill.green { background: linear-gradient(90deg, #10b981, #34d399); }
+.qv-q-count {
+  font-size: 11.5px;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+.qv-q-foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(148, 163, 184, 0.1);
+}
+.qv-q-reward-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+.qv-rw-label {
+  font-size: 11px;
+  font-weight: 800;
+  color: #64748b;
+}
+.qv-q-act { flex-shrink: 0; }
+
+/* BUTTONS & STATUS */
+.qv-btn-gold,
+.qv-btn-violet,
+.qv-btn-ghost {
+  border-radius: 10px;
+  font-weight: 900;
+  cursor: pointer;
+  transition: transform 0.13s ease, filter 0.14s ease;
+  white-space: nowrap;
+}
+.qv-btn-gold {
+  border: none;
+  background: linear-gradient(135deg, #f59e0b, #fbbf24);
+  color: #1c1917;
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.28);
+}
+.qv-btn-gold.is-crimson {
+  background: linear-gradient(135deg, #f59e0b, #ec4899);
+  color: #ffffff;
+}
+.qv-btn-violet {
+  border: 1px solid rgba(192, 132, 252, 0.5);
+  background: linear-gradient(135deg, #7c3aed, #db2777);
+  color: #ffffff;
+}
+.qv-btn-ghost {
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.8);
+  color: #cbd5e1;
+}
+.qv-btn-gold:hover,
+.qv-btn-violet:hover,
+.qv-btn-ghost:hover { transform: translateY(-1px); filter: brightness(1.08); }
+.is-sm { padding: 7px 12px; font-size: 12px; }
+.is-xs { padding: 5px 10px; font-size: 11px; }
+.is-full { width: 100%; }
+
+.qv-status {
+  display: inline-block;
+  text-align: center;
+  padding: 5px 9px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 800;
+}
+.qv-status.done {
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.3);
+}
+.qv-status.lock {
+  background: rgba(15, 23, 42, 0.75);
+  color: #64748b;
+  border: 1px solid rgba(148, 163, 184, 0.15);
 }
 
-.qv-hero-content {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  padding: 12px 18px;
+/* ACHIEVEMENTS & PASSPORT */
+.qv-subbar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.qv-subbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(12, 20, 40, 0.85);
+  color: #94a3b8;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.qv-subbtn.on {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
+}
+.qva-stars { display: flex; gap: 3px; }
+.qva-star { opacity: 0.26; font-size: 13px; }
+.qva-star.on { opacity: 1; }
+.qva-star.next { opacity: 0.9; filter: drop-shadow(0 0 6px #fbbf24); }
+
+.qvp-stack { display: flex; flex-direction: column; gap: 12px; }
+.qvp-worlds-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.qvp-wcard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: rgba(7, 13, 28, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+.qvp-w-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.qvp-w-top em { font-style: normal; font-weight: 800; color: var(--wc, #38bdf8); }
+.qvp-miles-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.qvp-mcard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: rgba(7, 13, 28, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+.qvp-mcard.is-ready { border-color: #fbbf24; box-shadow: 0 0 18px rgba(251, 191, 36, 0.2); }
+.qvp-mcard.is-claimed { opacity: 0.56; }
+.qvp-m-top { display: flex; align-items: center; gap: 8px; }
+.qvp-m-badge { font-size: 20px; }
+.qvp-m-title { flex: 1; min-width: 0; }
+.qvp-m-title b { display: block; font-size: 12.5px; color: #f8fafc; }
+.qvp-m-title small { font-size: 10.5px; color: #94a3b8; }
+.qvp-m-req {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  font-size: 11px;
+  font-weight: 900;
+}
+.qvp-m-vis {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #fde68a;
+}
+
+/* ONLINE GIFTS */
+.qvo-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.qvo-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border-radius: 14px;
+  background: rgba(7, 13, 28, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+.qvo-card.is-ready {
+  border-color: #fbbf24;
+  background: linear-gradient(155deg, rgba(251, 191, 36, 0.14), rgba(7, 13, 28, 0.94));
+}
+.qvo-card.is-claimed { opacity: 0.56; }
+.qvo-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.qvo-min { font-size: 13px; font-weight: 900; color: #fde047; }
+.qvo-lbl { font-size: 11px; font-weight: 700; color: #94a3b8; }
+.qvo-foot { margin-top: auto; }
+.qvo-promo {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
   flex-wrap: wrap;
-}
-
-.qv-hero-left {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-  flex: 1;
-}
-
-.qv-hero-pills {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-
-.qv-frenzy-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: rgba(14, 165, 233, 0.24);
-  border: 1px solid rgba(56, 189, 248, 0.56);
-  backdrop-filter: blur(8px);
-  color: #e0f2fe;
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  font-variant-numeric: tabular-nums;
-}
-
-.qv-frenzy-pill.is-live {
-  background: rgba(245, 158, 11, 0.28);
-  border-color: rgba(253, 224, 71, 0.78);
-  color: #fef08a;
-}
-
-.qv-pulse-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: currentColor;
-  box-shadow: 0 0 10px currentColor;
-  animation: qvBlinkDot 1.35s ease-in-out infinite;
-}
-
-.qv-season-pill {
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.72);
-  border: 1px solid rgba(251, 191, 36, 0.38);
-  color: #fde68a;
-  font-size: 9.5px;
-  font-weight: 900;
-  letter-spacing: 0.08em;
-}
-
-.qv-hero-title {
-  margin: 0;
-  font-size: clamp(18px, 2.2vw, 23px);
-  font-weight: 900;
-  letter-spacing: 0.015em;
-  line-height: 1.12;
-  background: linear-gradient(180deg, #ffffff 0%, #fef3c7 52%, #f59e0b 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  filter: drop-shadow(0 2px 10px rgba(2, 6, 23, 0.85));
-}
-
-.qv-hero-sub {
-  margin: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
-  color: #e2e8f0;
-  text-shadow: 0 1px 6px rgba(2, 6, 23, 0.85);
-}
-
-.qv-hero-sub b {
-  color: #fde68a;
-}
-
-.qv-hero-sub i {
-  font-style: normal;
-  color: rgba(148, 163, 184, 0.65);
-}
-
-.qv-hero-right {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 7px;
-  flex-shrink: 0;
-}
-
-.qv-wallet-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.qv-wallet-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  backdrop-filter: blur(12px);
-  font-size: 12px;
-  font-weight: 800;
-  box-shadow: 0 5px 16px rgba(2, 6, 23, 0.45);
-}
-
-.qv-wallet-chip.gold {
-  background: rgba(12, 18, 36, 0.82);
-  border: 1px solid rgba(251, 191, 36, 0.58);
-  color: #fde68a;
-}
-
-.qv-wallet-chip.gem {
-  background: rgba(12, 18, 36, 0.82);
-  border: 1px solid rgba(56, 189, 248, 0.58);
-  color: #bae6fd;
-}
-
-.qv-festival-cta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
-  border-radius: 11px;
-  border: 1px solid rgba(254, 249, 195, 0.78);
-  background: linear-gradient(135deg, #fef08a 0%, #f59e0b 52%, #f97316 100%);
-  color: #1c1004;
-  font-size: 12.5px;
-  font-weight: 900;
-  cursor: pointer;
-  white-space: nowrap;
-  box-shadow: 0 8px 22px rgba(249, 115, 22, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.6);
-  transition: transform 0.14s ease, filter 0.14s ease;
-}
-
-.qv-festival-cta em {
-  font-style: normal;
-  font-size: 14px;
-}
-
-.qv-festival-cta:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.07);
-}
-
-/* ==================== 2. SLEEK GILDED 5-TAB BAR ==================== */
-.qv-nav {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
-  padding: 4px;
-  border-radius: 14px;
-  background: rgba(6, 11, 26, 0.82);
-  border: 1px solid rgba(234, 179, 8, 0.24);
-  box-shadow: 0 8px 22px rgba(2, 6, 23, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-
-.qv-nav-btn {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 8px 8px;
-  border-radius: 10px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: #94a3b8;
-  font-size: 12px;
-  font-weight: 800;
-  cursor: pointer;
-  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
-  min-width: 0;
-}
-
-.qv-nav-btn:hover {
-  background: rgba(30, 41, 59, 0.62);
-  color: #f1f5f9;
-}
-
-.qv-nav-btn.on {
-  background: linear-gradient(135deg, rgba(251, 191, 36, 0.22) 0%, rgba(14, 165, 233, 0.24) 100%);
-  border-color: rgba(253, 224, 71, 0.62);
-  color: #fffbeb;
-  box-shadow: 0 5px 16px rgba(245, 158, 11, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.26);
-}
-
-.qv-nav-ico {
-  font-size: 13.5px;
-  flex-shrink: 0;
-}
-
-.qv-nav-lbl {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.qv-nav-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, #f43f5e 0%, #f59e0b 100%);
-  border: 1px solid rgba(254, 240, 138, 0.78);
-  color: #ffffff;
-  font-size: 10px;
-  font-weight: 900;
-  box-shadow: 0 2px 10px rgba(244, 63, 94, 0.58);
-  flex-shrink: 0;
-}
-
-/* ==================== SHARED STAGE & GILDED OBSIDIAN CARDS ==================== */
-.qv-stage {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.qv-card {
-  padding: 12px 14px;
+  padding: 15px 18px;
   border-radius: 16px;
-  background: linear-gradient(160deg, rgba(12, 19, 38, 0.88) 0%, rgba(9, 14, 30, 0.80) 100%);
-  border: 1px solid rgba(234, 179, 8, 0.22);
-  box-shadow: 0 10px 28px rgba(2, 6, 23, 0.34), inset 0 1px 0 rgba(254, 249, 195, 0.12);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
-.qv-checkin-shell {
-  padding: 13px 14px;
-  background:
-    radial-gradient(circle at 86% 14%, rgba(251, 191, 36, 0.14), transparent 44%),
-    linear-gradient(160deg, rgba(13, 20, 40, 0.90) 0%, rgba(8, 13, 28, 0.86) 100%);
-  border-color: rgba(251, 191, 36, 0.34);
-}
-
-.qv-sec-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.qv-sec-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.qv-sec-title h2 {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 900;
-  color: #fef9e7;
-  line-height: 1.2;
-}
-
-.qv-sec-title p {
-  margin: 1px 0 0;
-  font-size: 11px;
-  color: #94a3b8;
-  line-height: 1.25;
-}
-
-.qv-sec-badge {
-  padding: 3px 8px;
-  border-radius: 8px;
-  font-size: 9.5px;
-  font-weight: 900;
-  letter-spacing: 0.06em;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.qv-sec-badge.gold {
-  background: rgba(251, 191, 36, 0.18);
-  border: 1px solid rgba(251, 191, 36, 0.50);
-  color: #fde68a;
-}
-
-.qv-sec-badge.cyan {
-  background: rgba(14, 165, 233, 0.18);
-  border: 1px solid rgba(56, 189, 248, 0.50);
-  color: #bae6fd;
-}
-
-.qv-head-pills {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.qv-pts-pill {
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(251, 191, 36, 0.16);
-  border: 1px solid rgba(251, 191, 36, 0.48);
-  color: #fde68a;
-  font-size: 11.5px;
-  font-weight: 800;
-  white-space: nowrap;
-}
-
-.qv-pts-pill b {
-  color: #ffffff;
-  font-weight: 900;
-}
-
-.qv-timer-pill {
-  padding: 4px 9px;
-  border-radius: 999px;
-  background: rgba(22, 31, 52, 0.80);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #bae6fd;
-  font-size: 11px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.qv-loot-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2px 7px;
-  border-radius: 7px;
-  font-size: 11px;
-  font-weight: 800;
-  white-space: nowrap;
-}
-
-.qv-loot-chip.gold {
-  background: rgba(251, 191, 36, 0.16);
-  border: 1px solid rgba(251, 191, 36, 0.40);
-  color: #fde68a;
-}
-
-.qv-loot-chip.gem {
-  background: rgba(56, 189, 248, 0.16);
-  border: 1px solid rgba(56, 189, 248, 0.40);
-  color: #bae6fd;
-}
-
-/* Compact 1-Line Check-In Reminder Banner */
-.qv-checkin-nudge {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 12px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, rgba(251, 191, 36, 0.22) 0%, rgba(244, 114, 182, 0.14) 55%, rgba(12, 18, 36, 0.88) 100%);
-  border: 1px solid rgba(253, 224, 71, 0.56);
-  box-shadow: 0 6px 18px rgba(245, 158, 11, 0.16);
-}
-
-.qv-nudge-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-
-.qv-nudge-ico {
-  font-size: 16px;
-  flex-shrink: 0;
-}
-
-.qv-nudge-inline {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.qv-nudge-inline b {
-  font-size: 12px;
-  color: #fef08a;
-  flex-shrink: 0;
-}
-
-.qv-nudge-inline small {
-  font-size: 11.5px;
-  color: #e2e8f0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.qv-nudge-btn {
-  padding: 5px 12px;
-  border-radius: 9px;
-  border: 1px solid rgba(254, 249, 195, 0.78);
-  background: linear-gradient(135deg, #fde047 0%, #f59e0b 100%);
-  color: #1c1004;
-  font-size: 11.5px;
-  font-weight: 900;
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-/* ==================== TAB 1: 2-COLUMN BATTLE-PASS SPLIT (48% / 52%) ==================== */
-.qvd-split {
-  display: grid;
-  grid-template-columns: 48fr 52fr;
-  gap: 12px;
-  align-items: stretch;
-}
-
-.qvd-left-col,
-.qvd-right-col {
-  height: 100%;
-}
-
-.qv-bp-card {
-  background:
-    radial-gradient(circle at 88% 14%, rgba(251, 191, 36, 0.16), transparent 46%),
-    linear-gradient(160deg, rgba(13, 20, 40, 0.90) 0%, rgba(9, 14, 30, 0.84) 100%);
-  border-color: rgba(251, 191, 36, 0.34);
-}
-
-/* Left Column: Daily Quest Stack */
-.qvd-quest-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  flex: 1;
-  justify-content: space-between;
-}
-
-.qvd-quest-card {
-  padding: 10px 12px;
-  border-radius: 13px;
-  background: linear-gradient(155deg, rgba(17, 24, 46, 0.88) 0%, rgba(10, 15, 30, 0.94) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.10);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  flex: 1;
-  justify-content: center;
-}
-
-.qvd-quest-card.is-ready {
-  background: linear-gradient(155deg, rgba(251, 191, 36, 0.18), rgba(16, 23, 44, 0.92));
-  border-color: rgba(253, 224, 71, 0.68);
-  animation: qvPulseGold 2.2s ease-in-out infinite;
-}
-
-.qvd-quest-card.is-claimed {
-  background: linear-gradient(155deg, rgba(16, 185, 129, 0.14), rgba(10, 16, 32, 0.82));
-  border-color: rgba(52, 211, 153, 0.38);
-  opacity: 0.86;
-}
-
-.qvd-q-top {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.qvd-q-ico {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  display: grid;
-  place-items: center;
-  font-size: 17px;
-  background: rgba(2, 6, 23, 0.72);
-  border: 1px solid rgba(251, 191, 36, 0.22);
-  flex-shrink: 0;
-}
-
-.qvd-q-info {
-  min-width: 0;
-  flex: 1;
-}
-
-.qvd-q-info h3 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 800;
-  color: #f8fafc;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.qvd-q-badges {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-}
-
-.qvd-gold-tag {
-  padding: 2px 7px;
-  border-radius: 7px;
-  background: rgba(251, 191, 36, 0.16);
-  border: 1px solid rgba(251, 191, 36, 0.42);
-  color: #fde68a;
-  font-size: 10.5px;
-  font-weight: 800;
-  white-space: nowrap;
-}
-
-.qvd-pts-tag {
-  padding: 2px 7px;
-  border-radius: 7px;
-  background: rgba(14, 165, 233, 0.18);
-  border: 1px solid rgba(56, 189, 248, 0.44);
-  color: #bae6fd;
-  font-size: 10.5px;
-  font-weight: 800;
-  white-space: nowrap;
-}
-
-.qvd-q-bottom {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.qvd-q-prog {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.qvd-q-action {
-  flex-shrink: 0;
-  min-width: 118px;
-}
-
-/* Right Column: Glowing Segmented Progress Rail (0 -> 100 ⚡) */
-.qvd-seg-rail {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 7px;
-  padding: 6px 8px;
-  border-radius: 12px;
-  background: rgba(4, 8, 22, 0.68);
-  border: 1px solid rgba(251, 191, 36, 0.20);
-}
-
-.qvd-seg-unit {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.qvd-seg-track {
-  flex: 1;
-  height: 8px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.90);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  overflow: hidden;
-  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.55);
-}
-
-.qvd-seg-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #0ea5e9 0%, #2dd4bf 55%, #fbbf24 100%);
-  box-shadow: 0 0 12px rgba(56, 189, 248, 0.52);
-  transition: width 0.38s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.qvd-seg-fill.final {
-  background: linear-gradient(90deg, #f59e0b 0%, #f43f5e 60%, #fde047 100%);
-  box-shadow: 0 0 14px rgba(244, 63, 94, 0.58);
-}
-
-.qvd-seg-node {
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  color: #64748b;
-  font-size: 9.5px;
-  font-weight: 900;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.qvd-seg-node.reached {
-  border-color: rgba(251, 191, 36, 0.55);
-  color: #fde68a;
-}
-
-.qvd-seg-node.ready {
-  background: linear-gradient(135deg, #fde047, #f59e0b);
-  border-color: #fef9c3;
-  color: #1c1004;
-  box-shadow: 0 0 12px rgba(251, 191, 36, 0.65);
-}
-
-.qvd-seg-node.claimed {
-  background: rgba(16, 185, 129, 0.24);
-  border-color: rgba(52, 211, 153, 0.55);
-  color: #6ee7b7;
-}
-
-.qvd-seg-node.final:not(.claimed):not(.ready) {
-  border-color: rgba(251, 113, 133, 0.45);
-  color: #fda4af;
-}
-
-/* 2×2 Activity Chests Grid */
-.qvd-chests-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: repeat(2, minmax(0, 1fr));
-  gap: 9px;
-  flex: 1;
-}
-
-.qvd-chest-node {
-  padding: 10px 11px;
-  border-radius: 14px;
-  background: linear-gradient(160deg, rgba(18, 26, 48, 0.88) 0%, rgba(10, 15, 30, 0.94) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
-  transition: transform 0.15s ease, border-color 0.15s ease;
-}
-
-/* Mốc 100 ⚡ ĐẠI RƯƠNG — Glowing Crimson-Gold Royal Frame */
-.qvd-chest-node.is-final {
-  background:
-    radial-gradient(circle at 86% 16%, rgba(244, 63, 94, 0.30), transparent 56%),
-    radial-gradient(circle at 14% 84%, rgba(251, 191, 36, 0.22), transparent 56%),
-    linear-gradient(155deg, rgba(64, 16, 36, 0.90) 0%, rgba(16, 13, 34, 0.96) 100%);
-  border: 1.5px solid rgba(251, 113, 133, 0.65);
-  box-shadow: 0 8px 24px rgba(225, 29, 72, 0.22), inset 0 1px 0 rgba(254, 240, 138, 0.34);
-}
-
-.qvd-chest-node.is-ready {
-  border-color: rgba(253, 224, 71, 0.88);
-  background:
-    radial-gradient(circle at 50% 20%, rgba(251, 191, 36, 0.26), transparent 65%),
-    linear-gradient(160deg, rgba(64, 40, 12, 0.78) 0%, rgba(14, 20, 38, 0.94) 100%);
-  animation: qvPulseGold 2s ease-in-out infinite;
-}
-
-.qvd-chest-node.is-final.is-ready {
-  animation: qvPulseCrimson 1.9s ease-in-out infinite;
-}
-
-.qvd-chest-node.is-claimed {
-  border-color: rgba(52, 211, 153, 0.44);
-  background: linear-gradient(160deg, rgba(14, 54, 46, 0.56) 0%, rgba(10, 16, 32, 0.88) 100%);
-}
-
-.qvd-chest-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.qvd-chest-pts {
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.65);
-  border: 1px solid rgba(251, 191, 36, 0.30);
-  color: #fde68a;
-  font-size: 10px;
-  font-weight: 800;
-}
-
-.qvd-chest-pts.final {
-  background: rgba(225, 29, 72, 0.30);
-  border-color: rgba(253, 224, 71, 0.58);
-  color: #fef08a;
-}
-
-.qvd-chest-tier {
-  font-size: 10px;
-  font-weight: 800;
-  color: #94a3b8;
-}
-
-.qvd-chest-tier.mythic {
-  color: #fde047;
-  text-shadow: 0 0 10px rgba(244, 63, 94, 0.65);
-}
-
-.qvd-chest-stage {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.qvd-chest-orb {
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
-  display: grid;
-  place-items: center;
-  font-size: 21px;
-  background: rgba(2, 6, 23, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  flex-shrink: 0;
-}
-
-.qvd-chest-orb.final {
-  background: linear-gradient(135deg, rgba(225, 29, 72, 0.34), rgba(245, 158, 11, 0.28));
-  border-color: rgba(253, 224, 71, 0.58);
-  box-shadow: 0 0 14px rgba(244, 63, 94, 0.36);
-}
-
-.qvd-chest-orb.pulse {
-  border-color: rgba(253, 224, 71, 0.80);
-  box-shadow: 0 0 16px rgba(251, 191, 36, 0.50);
-}
-
-.qvd-chest-loot-col {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.qvd-chest-loot {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.qvd-chest-baits {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.qvd-mini-bait {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: rgba(2, 6, 23, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-.qvd-mini-bait b {
-  position: absolute;
-  right: -5px;
-  bottom: -4px;
-  padding: 0 4px;
-  border-radius: 6px;
-  background: #0f172a;
-  border: 1px solid rgba(251, 191, 36, 0.56);
-  color: #fde68a;
-  font-size: 8.5px;
-  font-weight: 900;
-}
-
-.qvd-chest-bait-label {
-  font-size: 10.5px;
-  color: #e2e8f0;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.qvd-chest-foot {
-  margin-top: auto;
-}
-
-/* Shared Progress Bar & Action Controls */
-.qvd-bar {
-  height: 6.5px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  overflow: hidden;
-}
-
-.qvd-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  transition: width 0.35s ease;
-}
-
-.qvd-bar-fill.aqua-gold {
-  background: linear-gradient(90deg, #0ea5e9 0%, #2dd4bf 58%, #fbbf24 100%);
-  box-shadow: 0 0 8px rgba(45, 212, 191, 0.35);
-}
-
-.qvd-bar-fill.gold {
-  background: linear-gradient(90deg, #f59e0b, #fbbf24, #fde047);
-  box-shadow: 0 0 10px rgba(251, 191, 36, 0.50);
-}
-
-.qvd-bar-fill.green {
-  background: linear-gradient(90deg, #059669, #10b981, #34d399);
-}
-
-.qvd-q-prog-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 10.5px;
-  color: #94a3b8;
-}
-
-.qvd-q-prog-meta b {
-  color: #f1f5f9;
-  font-weight: 800;
-}
-
-.qvd-claim-btn {
-  width: 100%;
-  padding: 7px 10px;
-  border-radius: 10px;
-  border: 1px solid rgba(254, 249, 195, 0.78);
-  background: linear-gradient(135deg, #fde047 0%, #f59e0b 55%, #f97316 100%);
-  color: #1c1004;
-  font-size: 11.5px;
-  font-weight: 900;
-  cursor: pointer;
-  white-space: nowrap;
-  box-shadow: 0 6px 18px rgba(245, 158, 11, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.55);
-  transition: transform 0.14s ease, filter 0.14s ease;
-}
-
-.qvd-claim-btn.compact {
-  padding: 6px 9px;
-  font-size: 11px;
-}
-
-.qvd-claim-btn.crimson {
-  background: linear-gradient(135deg, #fde047 0%, #f43f5e 62%, #be123c 100%);
-  color: #ffffff;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
-  box-shadow: 0 8px 22px rgba(225, 29, 72, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.45);
-}
-
-.qvd-claim-btn:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.07);
-}
-
-.qvd-state-pill {
-  display: block;
-  width: 100%;
-  text-align: center;
-  padding: 6px 8px;
-  border-radius: 9px;
-  font-size: 11px;
-  font-weight: 800;
-  white-space: nowrap;
-}
-
-.qvd-state-pill.compact {
-  padding: 5.5px 8px;
-  font-size: 10.5px;
-}
-
-.qvd-state-pill.claimed {
-  background: rgba(16, 185, 129, 0.20);
-  border: 1px solid rgba(52, 211, 153, 0.48);
-  color: #6ee7b7;
-}
-
-.qvd-state-pill.locked {
-  background: rgba(2, 6, 23, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #94a3b8;
-}
-
-/* ==================== TAB 3: 2-COLUMN PASSPORT BOOK SPLIT (42% / 58%) ==================== */
-.qvp-split {
-  display: grid;
-  grid-template-columns: 42fr 58fr;
-  gap: 12px;
-  align-items: stretch;
-}
-
-.qvp-book-col,
-.qvp-miles-col {
-  height: 100%;
-}
-
-.qvp-cover {
-  padding: 10px 12px;
-  border-radius: 13px;
-  background:
-    radial-gradient(circle at 92% 16%, rgba(56, 189, 248, 0.22), transparent 50%),
-    radial-gradient(circle at 12% 92%, rgba(251, 191, 36, 0.16), transparent 48%),
-    linear-gradient(135deg, rgba(14, 23, 44, 0.94) 0%, rgba(14, 34, 52, 0.88) 100%);
-  border: 1px solid rgba(251, 191, 36, 0.34);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.qvp-cover-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.qvp-cover-left {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.qvp-pill-row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-
-.qvp-stamp-pill {
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(14, 165, 233, 0.22);
-  border: 1px solid rgba(56, 189, 248, 0.48);
-  color: #bae6fd;
-  font-size: 9.5px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-}
-
-.qvp-rank-pill {
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(251, 191, 36, 0.18);
-  border: 1px solid rgba(251, 191, 36, 0.46);
-  color: #fde68a;
-  font-size: 9.5px;
-  font-weight: 800;
-}
-
-.qvp-cover-left h2 {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 900;
-  color: #fef9e7;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.qvp-cover-stat {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  flex-shrink: 0;
-}
-
-.qvp-cover-stat b {
-  font-size: 19px;
-  line-height: 1.05;
-  font-weight: 900;
-  color: #ffffff;
-}
-
-.qvp-cover-stat b span {
-  font-size: 11.5px;
-  color: #94a3b8;
-  font-weight: 700;
-}
-
-.qvp-cover-stat em {
-  font-style: normal;
-  font-size: 10px;
-  font-weight: 800;
-  color: #2dd4bf;
-}
-
-.qvp-cover-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.qvp-meta-note {
-  font-size: 11px;
-  color: #cbd5e1;
-  font-weight: 600;
-}
-
-.qvp-meta-note b {
-  color: #f8fafc;
-}
-
-.qvp-ready-hl {
-  font-style: normal;
-  font-weight: 900;
-  color: #fde047;
-}
-
-.qvp-btn-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.qvp-ghost-btn,
-.qvp-nav-btn {
-  padding: 5px 10px;
-  border-radius: 9px;
-  font-size: 11px;
-  font-weight: 800;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: transform 0.14s ease, filter 0.14s ease;
-}
-
-.qvp-ghost-btn {
-  background: rgba(30, 41, 59, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: #e2e8f0;
-}
-
-.qvp-nav-btn {
-  background: linear-gradient(135deg, #0ea5e9 0%, #14b8a6 100%);
-  border: 1px solid rgba(125, 211, 252, 0.55);
-  color: #031521;
-}
-
-.qvp-ghost-btn:hover,
-.qvp-nav-btn:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.07);
-}
-
-/* 4-World Compact Stack */
-.qvp-worlds-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  flex: 1;
-  justify-content: space-between;
-}
-
-.qvp-world-card {
-  padding: 8px 10px;
-  border-radius: 12px;
-  background:
-    radial-gradient(circle at 96% 14%, color-mix(in srgb, var(--qvp-accent2, #fbbf24) 18%, transparent), transparent 48%),
-    linear-gradient(145deg, color-mix(in srgb, var(--qvp-accent, #38bdf8) 18%, rgba(14, 21, 40, 0.90)), rgba(10, 15, 30, 0.86));
-  border: 1px solid color-mix(in srgb, var(--qvp-accent, #38bdf8) 42%, rgba(255, 255, 255, 0.12));
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.qvp-world-card.is-complete {
-  border-color: rgba(52, 211, 153, 0.64);
-}
-
-.qvp-world-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.qvp-world-id {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.qvp-world-ico {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  display: grid;
-  place-items: center;
-  font-size: 15px;
-  background: rgba(2, 6, 23, 0.62);
-  border: 1px solid color-mix(in srgb, var(--qvp-accent, #38bdf8) 46%, rgba(255, 255, 255, 0.16));
-  flex-shrink: 0;
-}
-
-.qvp-world-txt {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.qvp-world-txt b {
-  font-size: 12.5px;
-  font-weight: 800;
-  color: #f8fafc;
-  white-space: nowrap;
-}
-
-.qvp-world-tag {
-  font-size: 9.5px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  color: var(--qvp-accent, #38bdf8);
-  white-space: nowrap;
-}
-
-.qvp-world-score {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.qvp-world-score b {
-  font-size: 12.5px;
-  color: #ffffff;
-}
-
-.qvp-world-score b span {
-  font-size: 10.5px;
-  color: #94a3b8;
-}
-
-.qvp-world-stamp {
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.60);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #bae6fd;
-  font-size: 9.5px;
-  font-weight: 800;
-  white-space: nowrap;
-}
-
-.qvp-world-stamp.done {
-  background: rgba(16, 185, 129, 0.24);
-  border-color: rgba(52, 211, 153, 0.52);
-  color: #6ee7b7;
-}
-
-.qvp-world-bar {
-  height: 4.5px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.62);
-  overflow: hidden;
-}
-
-.qvp-world-bar > div {
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--qvp-accent, #38bdf8), var(--qvp-accent2, #fbbf24));
-  transition: width 0.35s ease;
-}
-
-.qvp-zone-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.qvp-zone-chip {
-  padding: 1.5px 6px;
-  border-radius: 6px;
-  background: rgba(2, 6, 23, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #94a3b8;
-  font-size: 9.5px;
-  font-weight: 700;
-}
-
-.qvp-zone-chip.started {
-  color: #e0f2fe;
-  border-color: rgba(56, 189, 248, 0.40);
-}
-
-.qvp-zone-chip.done {
-  background: rgba(16, 185, 129, 0.20);
-  border-color: rgba(52, 211, 153, 0.48);
-  color: #6ee7b7;
-}
-
-.qvp-season-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 6px 9px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, rgba(232, 121, 249, 0.14), rgba(12, 18, 36, 0.84));
-  border: 1px solid rgba(232, 121, 249, 0.34);
-  flex-wrap: wrap;
-}
-
-.qvp-season-title {
-  font-size: 10.5px;
-  font-weight: 800;
-  color: #f5d0fe;
-  white-space: nowrap;
-}
-
-/* Right Column: 6 Passport Milestones (Sleek 2×3 Grid = 3 cols × 2 rows) */
-.qvp-milestones-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  grid-template-rows: repeat(2, minmax(0, 1fr));
-  gap: 9px;
-  flex: 1;
-}
-
-.qvp-mile-card {
-  padding: 9px 10px;
-  border-radius: 14px;
-  background: linear-gradient(160deg, rgba(20, 29, 50, 0.88) 0%, rgba(10, 15, 30, 0.94) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 8px 20px rgba(2, 6, 23, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.11);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-}
-
-.qvp-mile-card.tier-ssr {
-  background:
-    radial-gradient(circle at 50% 18%, rgba(251, 191, 36, 0.18), transparent 62%),
-    linear-gradient(160deg, rgba(36, 32, 58, 0.86) 0%, rgba(12, 16, 34, 0.94) 100%);
-  border-color: rgba(251, 191, 36, 0.44);
-}
-
-.qvp-mile-card.tier-mythic {
-  background:
-    radial-gradient(circle at 20% 25%, rgba(251, 191, 36, 0.22), transparent 56%),
-    radial-gradient(circle at 84% 26%, rgba(244, 114, 182, 0.24), transparent 56%),
-    linear-gradient(155deg, rgba(54, 20, 62, 0.90) 0%, rgba(12, 16, 34, 0.96) 100%);
-  border-color: rgba(244, 114, 182, 0.62);
-}
-
-.qvp-mile-card.is-ready {
-  border-color: rgba(253, 224, 71, 0.88);
-  animation: qvPulseGold 2.1s ease-in-out infinite;
-}
-
-.qvp-mile-card.is-claimed {
-  background: linear-gradient(155deg, rgba(16, 185, 129, 0.16), rgba(10, 16, 32, 0.84));
-  border-color: rgba(52, 211, 153, 0.46);
-}
-
-.qvp-mile-top {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.qvp-mile-meta-row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.qvp-mile-badge {
-  width: 22px;
-  height: 22px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  font-size: 12px;
-  background: rgba(2, 6, 23, 0.68);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  flex-shrink: 0;
-}
-
-.qvp-mile-title {
-  min-width: 0;
-}
-
-.qvp-mile-title b {
-  display: block;
-  font-size: 11.5px;
-  font-weight: 800;
-  color: #f8fafc;
-  line-height: 1.2;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.qvp-mile-tier {
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid;
-  background: rgba(2, 6, 23, 0.62);
-  font-size: 8.5px;
-  font-weight: 900;
-  flex-shrink: 0;
-}
-
-.qvp-mile-target {
-  margin-left: auto;
-  padding: 1.5px 6px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.64);
-  border: 1px solid rgba(56, 189, 248, 0.38);
-  color: #bae6fd;
-  font-size: 9.5px;
-  font-weight: 800;
-  flex-shrink: 0;
-}
-
-.qvp-mile-visual {
-  min-height: 54px;
-  padding: 5px 6px;
-  border-radius: 10px;
-  background: rgba(2, 6, 23, 0.58);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-}
-
-.qvp-vis-item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.qvp-vis-item.bait em {
-  position: absolute;
-  right: -7px;
-  bottom: -2px;
-  font-style: normal;
-  padding: 0.5px 4px;
-  border-radius: 999px;
-  background: #0f172a;
-  border: 1px solid rgba(251, 191, 36, 0.56);
-  color: #fde68a;
-  font-size: 9px;
-  font-weight: 900;
-}
-
-.qvp-mile-featured {
-  text-align: center;
-  font-size: 10.5px;
-  font-weight: 800;
-  color: #fde68a;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.qvp-mile-chips {
-  display: flex;
-  justify-content: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-
-.qvp-mile-prog {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin-top: auto;
-}
-
-/* ==================== TAB 4: THÀNH TỰU (CRISP 2-COLUMN GILDED GLASS) ==================== */
-.qva-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 9px;
-}
-
-.qva-card {
-  padding: 10px 12px;
-  border-radius: 14px;
-  background: linear-gradient(155deg, rgba(18, 26, 48, 0.86) 0%, rgba(10, 15, 30, 0.92) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
-}
-
-.qva-card.is-ready {
-  background: linear-gradient(155deg, rgba(251, 191, 36, 0.18), rgba(18, 26, 48, 0.92));
-  border-color: rgba(253, 224, 71, 0.72);
-  animation: qvPulseGold 2.2s ease-in-out infinite;
-}
-
-.qva-card.is-done {
-  background: linear-gradient(155deg, rgba(16, 185, 129, 0.15), rgba(10, 16, 32, 0.86));
-  border-color: rgba(52, 211, 153, 0.44);
-}
-
-.qva-summary-card {
-  background:
-    radial-gradient(circle at 86% 18%, rgba(251, 191, 36, 0.22), transparent 55%),
-    linear-gradient(155deg, rgba(44, 30, 56, 0.84), rgba(12, 18, 36, 0.94));
-  border-color: rgba(251, 191, 36, 0.44);
-}
-
-.qva-top {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.qva-ico {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  display: grid;
-  place-items: center;
-  font-size: 18px;
-  background: rgba(2, 6, 23, 0.66);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  flex-shrink: 0;
-}
-
-.qva-ico.crown {
-  background: linear-gradient(135deg, rgba(251, 191, 36, 0.28), rgba(244, 114, 182, 0.22));
-  border-color: rgba(253, 224, 71, 0.56);
-}
-
-.qva-meta {
-  min-width: 0;
-  flex: 1;
-}
-
-.qva-title-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.qva-title-row h3 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 800;
-  color: #f8fafc;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.qva-sum-pct {
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(251, 191, 36, 0.22);
-  border: 1px solid rgba(253, 224, 71, 0.52);
-  color: #fde68a;
-  font-size: 10.5px;
-  font-weight: 900;
-}
-
-.qva-stars {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.qva-star {
-  font-size: 13px;
-  opacity: 0.26;
-  filter: grayscale(0.8);
-}
-
-.qva-star.on {
-  opacity: 1;
-  filter: none;
-}
-
-.qva-star.next {
-  opacity: 0.94;
-  filter: drop-shadow(0 0 6px #fbbf24);
-  transform: scale(1.1);
-}
-
-.qva-desc {
-  margin: 2px 0 0;
-  font-size: 11px;
-  color: #cbd5e1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.qva-desc b {
-  color: #fde68a;
-}
-
-.qva-bottom {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.qva-prog {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.qva-title-hint {
-  color: #a5b4fc;
-  font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.qva-action {
-  flex-shrink: 0;
-  min-width: 118px;
-}
-
-.qva-profile-btn {
-  width: 100%;
-  text-align: center;
-}
-
-/* ==================== TAB 5: QUÀ ONLINE & VÒNG QUAY (CRISP 2-COLUMN SPLIT) ==================== */
-.qvg-split {
-  display: grid;
-  grid-template-columns: 46fr 54fr;
-  gap: 12px;
-  align-items: stretch;
-}
-
-.qvg-online-col,
-.qvg-wheel-card {
-  height: 100%;
-}
-
-.qvg-timeline {
-  margin-top: -2px;
-}
-
-.qvg-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: repeat(2, minmax(0, 1fr));
-  gap: 9px;
-  flex: 1;
-}
-
-.qvg-card {
-  padding: 10px 11px;
-  border-radius: 14px;
-  background: linear-gradient(155deg, rgba(18, 26, 48, 0.88) 0%, rgba(10, 15, 30, 0.94) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
-}
-
-.qvg-card.is-grand {
-  background:
-    radial-gradient(circle at 86% 18%, rgba(244, 114, 182, 0.24), transparent 56%),
-    linear-gradient(155deg, rgba(50, 20, 62, 0.86), rgba(12, 16, 34, 0.96));
-  border-color: rgba(244, 114, 182, 0.52);
-}
-
-.qvg-card.is-ready {
-  background: linear-gradient(155deg, rgba(251, 191, 36, 0.20), rgba(18, 26, 48, 0.92));
-  border-color: rgba(253, 224, 71, 0.78);
-  animation: qvPulseGold 2s ease-in-out infinite;
-}
-
-.qvg-card.is-claimed {
-  background: linear-gradient(155deg, rgba(16, 185, 129, 0.15), rgba(10, 16, 32, 0.84));
-  border-color: rgba(52, 211, 153, 0.44);
-}
-
-.qvg-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.qvg-time-badge {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.qvg-time-badge > span {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  display: grid;
-  place-items: center;
-  font-size: 16px;
-  background: rgba(2, 6, 23, 0.64);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  flex-shrink: 0;
-}
-
-.qvg-time-badge b {
-  display: block;
-  font-size: 12.5px;
-  font-weight: 800;
-  color: #f8fafc;
-  line-height: 1.15;
-}
-
-.qvg-time-badge small {
-  display: block;
-  font-size: 10px;
-  color: #94a3b8;
-}
-
-.qvg-pct-pill {
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #cbd5e1;
-  font-size: 10px;
-  font-weight: 800;
-  white-space: nowrap;
-}
-
-.qvg-pct-pill.ready {
-  background: rgba(251, 191, 36, 0.24);
-  border-color: rgba(251, 191, 36, 0.62);
-  color: #fef08a;
-}
-
-.qvg-pct-pill.done {
-  background: rgba(16, 185, 129, 0.22);
-  border-color: rgba(52, 211, 153, 0.48);
-  color: #6ee7b7;
-}
-
-.qvg-loot-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 6px 8px;
-  border-radius: 10px;
-  background: rgba(2, 6, 23, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.qvg-baits {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.qvg-bait-pill {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  background: rgba(15, 23, 42, 0.84);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-.qvg-bait-pill b {
-  position: absolute;
-  right: -5px;
-  bottom: -4px;
-  padding: 0 4px;
-  border-radius: 6px;
-  background: #0f172a;
-  border: 1px solid rgba(251, 191, 36, 0.56);
-  color: #fde68a;
-  font-size: 9px;
-  font-weight: 900;
-}
-
-.qvg-currencies {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 3px;
-}
-
-.qvg-bait-caption {
-  font-size: 10.5px;
-  color: #cbd5e1;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.qvg-foot {
-  margin-top: auto;
-}
-
-/* Scoped Compact Tuning for LuckyWheel inside Right Column (Zero Clipping) */
-.qvg-wheel-card {
-  background:
-    radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.15), transparent 52%),
-    linear-gradient(160deg, rgba(13, 20, 40, 0.90) 0%, rgba(9, 14, 30, 0.84) 100%);
-  border-color: rgba(251, 191, 36, 0.30);
-  justify-content: center;
-}
-
-.qvg-wheel-card .lw-studio {
-  gap: 9px;
-}
-
-.qvg-wheel-card .lw-title-group h2 {
-  font-size: 15px;
-}
-
-.qvg-wheel-card .lw-grid {
-  grid-template-columns: 218px minmax(0, 1fr);
-  gap: 12px;
-  align-items: center;
-}
-
-.qvg-wheel-card .lw-wheel-wrap {
-  width: min(214px, 68vw);
-  height: min(214px, 68vw);
-}
-
-.qvg-wheel-card .lw-hub-btn {
-  width: 54px;
-  height: 54px;
-}
-
-.qvg-wheel-card .lw-hub-ico {
-  font-size: 16px;
-}
-
-.qvg-wheel-card .lw-spin-cta {
-  padding: 8px 10px;
-  border-radius: 12px;
-}
-
-.qvg-wheel-card .lw-spin-main {
-  font-size: 12px;
-}
-
-.qvg-wheel-card .lw-spin-sub {
-  font-size: 9.5px;
-}
-
-.qvg-wheel-card .lw-jackpot-inner {
-  padding: 8px 10px;
-  gap: 6px;
-}
-
-.qvg-wheel-card .lw-legend-box {
-  padding: 8px 9px;
-}
-
-.qvg-wheel-card .lw-legend-grid {
-  gap: 5px;
-}
-
-.qvg-wheel-card .lw-legend-item {
-  padding: 4px 6px;
-}
-
-/* ==================== RESPONSIVE BREAKPOINTS ==================== */
-@media (max-width: 1080px) {
-  .qvd-split,
-  .qvp-split,
-  .qvg-split {
-    grid-template-columns: 1fr;
-  }
-  .qvp-milestones-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 820px) {
-  .qv-nav {
-    display: flex;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    touch-action: pan-x;
-    gap: 6px;
-  }
-  .qv-nav::-webkit-scrollbar { display: none; }
-  .qv-nav > * { flex: 0 0 auto; white-space: nowrap; min-height: 38px; }
-  .qvp-milestones-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: auto;
-  }
-  .qvg-wheel-card .lw-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 680px) {
-  .qv-hero { min-height: 0; }
-  .qv-hero-content {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-  }
-  .qv-hero-right {
-    align-items: stretch;
-  }
-  .qv-festival-cta {
-    justify-content: center;
-  }
-  .qvd-chests-grid,
-  .qva-grid,
-  .qvg-grid,
-  .qvp-milestones-grid {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto;
-  }
-  .qv-checkin-nudge {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .qv-nudge-inline {
-    white-space: normal;
-  }
-  .qvp-cover-foot,
-  .qvp-world-head,
-  .qvd-q-top,
-  .qvd-q-bottom,
-  .qva-bottom {
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .qvp-world-txt b,
-  .qvp-world-tag,
-  .qva-desc {
-    white-space: normal;
-  }
-  .qv-nudge-btn,
-  .qvd-claim-btn.compact,
-  .qvp-ghost-btn,
-  .qvp-nav-btn {
-    min-height: 34px;
-    padding: 6px 11px;
-  }
-}
-
-@media (max-width: 520px) {
-  .qvd-seg-rail {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .qvg-wheel-card {
-    padding: 8px;
-  }
-}
-
-@media (max-height: 500px) {
-  .qv-hero { min-height: 0; padding: 8px 12px; }
-  .qv-nav {
-    display: flex;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .qv-nav::-webkit-scrollbar { display: none; }
-  .qv-nav > * { flex: 0 0 auto; }
+  background: linear-gradient(125deg, rgba(88, 28, 135, 0.36), rgba(15, 23, 42, 0.96), rgba(219, 39, 119, 0.24));
+  border: 1px solid rgba(244, 114, 182, 0.42);
+}
+.qvo-promo-copy { flex: 1; min-width: 240px; }
+.qvo-promo-copy h3 { margin: 6px 0 3px; font-size: 15px; font-weight: 900; color: #fdf2f8; }
+.qvo-promo-copy p { margin: 0; font-size: 12px; color: #cbd5e1; }
+.qvo-promo-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+
+@media (max-width: 900px) {
+  .qv-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .qv-chests-4, .qvo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .qv-quest-grid, .qvp-worlds-grid, .qvp-miles-grid, .qv-chests-3 { grid-template-columns: 1fr; }
+}
+@media (max-width: 540px) {
+  .qv-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .qv-chests-4, .qvo-grid { grid-template-columns: 1fr; }
 }
 `;

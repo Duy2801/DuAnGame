@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { mulberry32 } from '../game/utils';
-import { AVATAR_KEYS, AVATAR_RES, FRAME_H, FRAME_W, NPC_LOOKS, avatarFrames, drawAvatarSheet, type AvatarLook } from '../art/avatar';
+import { AVATAR_KEYS, FRAME_H, FRAME_W, avatarFrames, drawAvatarSheet, type AvatarLook } from '../art/avatar';
 import { ANIM2_KEYS, drawWorld2 } from './textures2';
 import { drawLake } from './lakeArt';
 import { registerBoatFxTextures } from './boatFxTextures';
@@ -858,9 +858,11 @@ function drawTiles(scene: Phaser.Scene) {
 
 // ---------------------------------------------------------------- Nhân vật (giữ nguyên chuẩn AVATAR_RES từ src/art/avatar.ts)
 
+const FALLBACK_HERO_RES = 2;
+
 function avatarTexture(scene: Phaser.Scene, key: string, look: AvatarLook) {
   if (scene.textures.exists(key)) return;
-  const res = AVATAR_RES;
+  const res = FALLBACK_HERO_RES;
   const tex = scene.textures.createCanvas(key, FRAME_W * 9 * res, FRAME_H * res)!;
   drawAvatarSheet(tex.getContext(), look, res);
   const canvasMode = scene.sys.renderer.type === Phaser.CANVAS;
@@ -872,14 +874,14 @@ function avatarTexture(scene: Phaser.Scene, key: string, look: AvatarLook) {
   tex.refresh();
 }
 
-/** Vẽ lại nhân vật người chơi khi đổi trang phục */
+/** Vẽ lại texture dự phòng 'hero' (nhẹ 2×) chỉ dùng trước khi spritesheet Chibi tải xong */
 export function renderHero(scene: Phaser.Scene, look: AvatarLook) {
   if (!scene.textures.exists('hero')) {
     avatarTexture(scene, 'hero', look);
     return;
   }
   const tex = scene.textures.get('hero') as Phaser.Textures.CanvasTexture;
-  drawAvatarSheet(tex.getContext(), look, AVATAR_RES);
+  drawAvatarSheet(tex.getContext(), look, FALLBACK_HERO_RES);
   tex.refresh();
 }
 
@@ -1796,6 +1798,147 @@ function drawBuildings(scene: Phaser.Scene) {
     softCircle(c, 57.8, 43.2, 1.1, '#ffe478');
   });
 
+  // 3b. Quầy Hộp Báu & Đổi Sò (b_gacha — gian hàng kho báu mái vòm vàng-tím & rương báu lung linh)
+  hdCanvas(scene, 'b_gacha', 64, 58, 2, (c) => {
+    softEllipse(c, 32, 55.2, 29.5, 3.6, 'rgba(72,46,28,0.24)');
+    // Bệ đá sa thạch kem ấm
+    fillRoundRect(c, 4, 48.5, 56, 6.2, 2.8, '#efe3c9', '#8f7252', 0.85);
+    // 2 trụ gỗ mật ong viền vàng đồng
+    fillRoundRect(c, 7, 17, 3.8, 33, 1.1, '#c98e4e', INK, 0.85);
+    fillRoundRect(c, 53.2, 17, 3.8, 33, 1.1, '#c98e4e', INK, 0.85);
+    // Thân quầy gỗ sang trọng viền vàng hoàng kim
+    const bodyG = linGrad(c, 6, 34, 6, 50, [[0, '#7c5aa8'], [1, '#4e3574']]);
+    fillRoundRect(c, 6, 34.5, 52, 15.5, 2.4, bodyG, INK, 0.9);
+    fillRoundRect(c, 8.5, 37, 47, 10.5, 1.6, '#5c3f88', '#f5c758', 0.8);
+    // Biểu tượng vỏ sò ngọc trai chính giữa mặt quầy
+    softEllipse(c, 32, 42.2, 5.5, 4.0, '#fdf2d0', '#b88332', 0.75);
+    softCircle(c, 32, 42.2, 1.9, '#7dd3fc', '#3b82f6', 0.55);
+    // Mặt bàn trưng bày kem vàng
+    fillRoundRect(c, 4, 32, 56, 3.8, 1.5, '#f5d292', INK, 0.85);
+    // 3 Rương Kho Báu mini (Gỗ · Bạc · Vàng Mythic) trưng trên quầy
+    fillRoundRect(c, 11, 25.5, 10.5, 7.0, 1.6, '#d99a56', INK, 0.75);
+    fillRoundRect(c, 14.5, 28.0, 3.5, 2.0, 0.5, '#fde047');
+    fillRoundRect(c, 25.5, 23.0, 13.0, 9.5, 2.0, '#f7c948', INK, 0.85);
+    fillRoundRect(c, 26.5, 23.8, 11.0, 3.0, 1.0, '#fff3b0');
+    softCircle(c, 32, 28.0, 1.8, '#38bdf8', INK, 0.55);
+    fillRoundRect(c, 42.5, 25.5, 10.5, 7.0, 1.6, '#c7d2fe', INK, 0.75);
+    fillRoundRect(c, 46.0, 28.0, 3.5, 2.0, 0.5, '#f472b6');
+    // Mái vòm hoàng gia tím-vàng lượn sóng + chóp sao vàng
+    c.beginPath();
+    c.moveTo(2, 18.5);
+    c.quadraticCurveTo(32, 3.5, 62, 18.5);
+    c.lineTo(62, 21.2);
+    c.lineTo(2, 21.2);
+    c.closePath();
+    c.fillStyle = '#fef3c7';
+    c.fill();
+    for (let i = 0; i < 8; i++) {
+      const x = 2 + i * 7.5;
+      const col = i % 2 === 0 ? '#7e5bef' : '#fcd34d';
+      const topY = 10.0 + Math.pow((i - 3.5) / 3.8, 2) * 6.0;
+      c.fillStyle = col;
+      c.fillRect(x, topY, 7.6, 21.2 - topY);
+      softCircle(c, x + 3.8, 21.2, 3.8, col, '#6d4b2d', 0.55);
+    }
+    c.strokeStyle = INK;
+    c.lineWidth = 0.95;
+    c.beginPath();
+    c.moveTo(2, 18.5);
+    c.quadraticCurveTo(32, 3.5, 62, 18.5);
+    c.stroke();
+    // Chóp vương miện / sao vàng trên đỉnh mái
+    softCircle(c, 32, 7.0, 4.2, '#fde047', INK, 0.8);
+    softCircle(c, 32, 7.0, 2.0, '#fffbeb');
+  });
+
+  // 3c. Đài Phù Phép & Vật Tổ (b_enchant — đền đá cổ ngữ & tinh thể pha lê tím-lam lơ lửng)
+  hdCanvas(scene, 'b_enchant', 64, 58, 2, (c) => {
+    softEllipse(c, 32, 54.5, 27.5, 4.2, 'rgba(67,56,202,0.24)');
+    // Bậc thềm đá cổ ngữ tròn 2 tầng
+    softEllipse(c, 32, 50.0, 26, 6.2, '#ddd6c7', '#7b6d5c', 0.9);
+    softEllipse(c, 32, 46.8, 21.5, 5.2, '#efe9dc', '#8b7d6b', 0.85);
+    // Vòng ma pháp phát sáng xanh lam trên mặt bệ
+    softEllipse(c, 32, 46.2, 16.5, 3.4, 'rgba(139,92,246,0.22)', '#a78bfa', 0.85);
+    // Hai trụ đá cổ ngữ hai bên vòm
+    for (const px of [12, 45.5]) {
+      fillRoundRect(c, px, 19, 6.5, 28, 1.6, '#e7e0d2', INK, 0.85);
+      fillRoundRect(c, px - 1.2, 17, 8.9, 3.4, 1.0, '#f5efe2', INK, 0.75);
+      // Ký tự cổ ngữ phát sáng trên thân trụ
+      fillRoundRect(c, px + 2.1, 24, 2.3, 6.5, 0.9, '#38bdf8');
+      fillRoundRect(c, px + 2.1, 33, 2.3, 5.5, 0.9, '#c084fc');
+    }
+    // Vòm đá cổng thần bí phía trên
+    c.beginPath();
+    c.arc(32, 21, 18.5, Math.PI, 0, false);
+    c.lineWidth = 5.4;
+    c.strokeStyle = '#ece6d8';
+    c.stroke();
+    c.lineWidth = 1.0;
+    c.strokeStyle = INK;
+    c.beginPath();
+    c.arc(32, 21, 21.2, Math.PI, 0, false);
+    c.stroke();
+    c.beginPath();
+    c.arc(32, 21, 15.8, Math.PI, 0, false);
+    c.stroke();
+    // Bệ thờ nhỏ ở chính giữa
+    fillRoundRect(c, 25, 38.5, 14, 8.2, 1.8, '#d6cfc2', INK, 0.8);
+    fillRoundRect(c, 23.5, 36.8, 17, 2.8, 1.0, '#f2ece0', INK, 0.75);
+    // Quầng sáng pha lê huyền ảo
+    const glow = c.createRadialGradient(32, 25.5, 1.5, 32, 25.5, 13);
+    glow.addColorStop(0, 'rgba(192,132,252,0.72)');
+    glow.addColorStop(0.55, 'rgba(56,189,248,0.34)');
+    glow.addColorStop(1, 'rgba(56,189,248,0)');
+    c.fillStyle = glow;
+    c.beginPath();
+    c.arc(32, 25.5, 13, 0, Math.PI * 2);
+    c.fill();
+    // Tinh thể Pha Lê Phù Phép lơ lửng giữa đền
+    c.beginPath();
+    c.moveTo(32, 13.5);
+    c.lineTo(38.5, 24.5);
+    c.lineTo(32, 35.5);
+    c.lineTo(25.5, 24.5);
+    c.closePath();
+    c.fillStyle = linGrad(c, 26, 14, 38, 35, [[0, '#f5d0fe'], [0.45, '#a855f7'], [1, '#38bdf8']]);
+    c.fill();
+    c.strokeStyle = '#3b0764';
+    c.lineWidth = 0.9;
+    c.stroke();
+    softCircle(c, 30.2, 21.5, 1.8, '#ffffff');
+    // 2 viên tinh thể vệ tinh nhỏ
+    softCircle(c, 22, 26.5, 1.7, '#7dd3fc', '#1d4ed8', 0.45);
+    softCircle(c, 42, 26.5, 1.7, '#e879f9', '#7e22ce', 0.45);
+  });
+
+  // 3d. Xưởng Luyện Cần & Vật Liệu (b_workshop — nhà gỗ mái ngói đỏ gạch có ống khói lò rèn & đe sắt)
+  hdCanvas(scene, 'b_workshop', 64, 62, 2, (c) => {
+    // Ống khói đá phía góc phải mái
+    fillRoundRect(c, 45, 3, 7.5, 18, 1.4, '#b8a998', INK, 0.85);
+    fillRoundRect(c, 43.8, 2, 9.9, 2.8, 1.0, '#d6c9b8', INK, 0.75);
+    softCircle(c, 49.5, 0.8, 2.4, 'rgba(255,250,240,0.68)');
+    const roofH = drawCozyLakesideBuilding(c, 64, 62, {
+      wallTop: '#f8efe0',
+      wallBot: '#e7d5bc',
+      roofTop: '#d97757',
+      roofBot: '#a94c32',
+      trim: '#8f5832',
+      door: '#7c4d2c',
+      awnA: '#f59e0b',
+      awnB: '#fff7ed',
+    });
+    // Biển hiệu Búa & Đe rèn nổi bật trên mái
+    fillRoundRect(c, 21, roofH - 18, 22, 14, 2.8, '#f5e1b8', INK, 1.0);
+    // Hình búa rèn
+    fillRoundRect(c, 27, roofH - 14.5, 10, 4.0, 1.0, '#64748b', INK, 0.7);
+    fillRoundRect(c, 31, roofH - 10.5, 2.2, 5.2, 0.6, '#b45309', INK, 0.55);
+    // Đe rèn nhỏ bên hiên trái
+    fillRoundRect(c, 8.5, 51, 8.5, 4.2, 1.2, '#475569', INK, 0.75);
+    fillRoundRect(c, 10.5, 54.5, 4.5, 2.6, 0.6, '#334155', INK, 0.65);
+    // Ánh lửa lò rèn ấm hắt qua ô cửa
+    softCircle(c, 32, 49, 2.2, 'rgba(251,146,60,0.45)');
+  });
+
   // 4. Bảng Top Câu Cá (b_board — đồng bộ prop_board.png)
   hdCanvas(scene, 'b_board', 32, 32, 2, (c) => {
     softEllipse(c, 16, 30.5, 13, 2, 'rgba(76,50,28,0.22)');
@@ -2538,11 +2681,8 @@ function drawPhase8MythicWingTextures(scene: Phaser.Scene) {
 }
 
 export function generateTextures(scene: Phaser.Scene, heroLook: AvatarLook) {
+  // Chỉ tạo 1 texture dự phòng 'hero' (2× ~0.4MB) — KHÔNG nướng 25 NPC vector cũ (~85MB không dùng đến!)
   renderHero(scene, heroLook);
-  for (const [key, look] of Object.entries(NPC_LOOKS)) {
-    if (SKIP_MONSTER_AVATARS.has(key)) continue;
-    avatarTexture(scene, key, look);
-  }
   drawTiles(scene);
   drawNatureAndProps(scene);
   drawBuildings(scene);

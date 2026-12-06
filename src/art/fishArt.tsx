@@ -477,7 +477,7 @@ interface FishVisualProps {
  * - Độ bóng ướt ánh kim (wet sheen), vây rung nhẹ, bọt nước & hào quang lấp lánh
  * - Chế độ chưa bắt (uncaught/silhouette) hiển thị đúng bóng dáng thật của loài đó!
  */
-export function FishVisual({
+export const FishVisual = React.memo(function FishVisual({
   fish,
   size,
   width,
@@ -1327,4 +1327,18 @@ export function FishVisual({
       )}
     </svg>
   );
-}
+}, (prev, next) => {
+  const pf = typeof prev.fish === 'string' ? prev.fish : `${prev.fish.id}|${prev.fish.mutation ?? ''}|${prev.fish.rarity ?? ''}`;
+  const nf = typeof next.fish === 'string' ? next.fish : `${next.fish.id}|${next.fish.mutation ?? ''}|${next.fish.rarity ?? ''}`;
+  return (
+    pf === nf &&
+    prev.size === next.size &&
+    prev.width === next.width &&
+    prev.height === next.height &&
+    prev.animated === next.animated &&
+    prev.uncaught === next.uncaught &&
+    prev.silhouette === next.silhouette &&
+    prev.caught === next.caught &&
+    prev.className === next.className
+  );
+});

@@ -458,39 +458,47 @@ export function MinimapWidget() {
 
       const gState = useGame.getState().game;
 
-      // 2B. Live Water Hotspots (worldInfo.hotspots): cyan/gold pulsing radar rings
+      // 2B. Live Water Hotspots (worldInfo.hotspots): shore spots (cyan/gold) & deep boat rare-fish pools (gold/violet)
       const hotspots = worldInfo.hotspots ?? [];
       for (let i = 0; i < hotspots.length; i++) {
         const hs = hotspots[i];
         const hx = toX(hs.tx);
         const hy = toY(hs.ty);
-        const hp = (tSec * 0.92 + i * 0.27) % 1;
-        const hRad = 2.4 + hp * 6.2;
+        const hp = (tSec * (hs.deep ? 0.85 : 0.92) + i * 0.27) % 1;
+        const hRad = (hs.deep ? 3.2 : 2.4) + hp * (hs.deep ? 7.6 : 6.2);
 
-        const hGlow = ctx.createRadialGradient(hx, hy, 0.5, hx, hy, 6.2);
-        hGlow.addColorStop(0, 'rgba(253, 224, 71, 0.58)');
-        hGlow.addColorStop(0.55, 'rgba(34, 211, 238, 0.26)');
-        hGlow.addColorStop(1, 'rgba(34, 211, 238, 0)');
+        const glowR = hs.deep ? 7.6 : 6.2;
+        const hGlow = ctx.createRadialGradient(hx, hy, 0.5, hx, hy, glowR);
+        if (hs.deep) {
+          hGlow.addColorStop(0, 'rgba(253, 224, 71, 0.72)');
+          hGlow.addColorStop(0.55, 'rgba(192, 132, 252, 0.38)');
+          hGlow.addColorStop(1, 'rgba(192, 132, 252, 0)');
+        } else {
+          hGlow.addColorStop(0, 'rgba(253, 224, 71, 0.58)');
+          hGlow.addColorStop(0.55, 'rgba(34, 211, 238, 0.26)');
+          hGlow.addColorStop(1, 'rgba(34, 211, 238, 0)');
+        }
         ctx.fillStyle = hGlow;
         ctx.beginPath();
-        ctx.arc(hx, hy, 6.2, 0, Math.PI * 2);
+        ctx.arc(hx, hy, glowR, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.beginPath();
         ctx.arc(hx, hy, hRad, 0, Math.PI * 2);
-        ctx.strokeStyle =
-          i % 2 === 0
+        ctx.strokeStyle = hs.deep
+          ? `rgba(232, 121, 249, ${(1 - hp) * 0.92})`
+          : i % 2 === 0
             ? `rgba(34, 211, 238, ${(1 - hp) * 0.85})`
             : `rgba(253, 224, 71, ${(1 - hp) * 0.85})`;
-        ctx.lineWidth = 1.1;
+        ctx.lineWidth = hs.deep ? 1.35 : 1.1;
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(hx, hy, 1.85, 0, Math.PI * 2);
-        ctx.fillStyle = '#fef08a';
+        ctx.arc(hx, hy, hs.deep ? 2.3 : 1.85, 0, Math.PI * 2);
+        ctx.fillStyle = hs.deep ? '#fde047' : '#fef08a';
         ctx.fill();
-        ctx.lineWidth = 0.75;
-        ctx.strokeStyle = 'rgba(8, 51, 68, 0.9)';
+        ctx.lineWidth = 0.85;
+        ctx.strokeStyle = hs.deep ? 'rgba(88, 28, 135, 0.95)' : 'rgba(8, 51, 68, 0.9)';
         ctx.stroke();
       }
 
@@ -729,9 +737,63 @@ export function MinimapWidget() {
         ctx.fill();
       }
 
-      // 5. Live glowing Player Dot + cyan radar pulse
+      // 4D. Live Shortest-Path (A*) Route Preview on Minimap
       const px = clamp((pxTile / mapW) * CANVAS_W, 5, CANVAS_W - 5);
       const py = clamp((pyTile / mapH) * CANVAS_H, 5, CANVAS_H - 5);
+
+      const walkRoute = worldInfo.walkPath;
+      if (walkRoute && walkRoute.length > 0) {
+        const destPt = walkRoute[walkRoute.length - 1];
+        const dxEnd = clamp((destPt.x / mapW) * CANVAS_W, 5, CANVAS_W - 5);
+        const dyEnd = clamp((destPt.y / mapH) * CANVAS_H, 5, CANVAS_H - 5);
+
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        for (let i = 0; i < walkRoute.length; i++) {
+          ctx.lineTo(
+            clamp((walkRoute[i].x / mapW) * CANVAS_W, 5, CANVAS_W - 5),
+            clamp((walkRoute[i].y / mapH) * CANVAS_H, 5, CANVAS_H - 5),
+          );
+        }
+        ctx.strokeStyle = 'rgba(2, 6, 23, 0.72)';
+        ctx.lineWidth = 2.8;
+        ctx.stroke();
+
+        ctx.setLineDash([3.4, 2.4]);
+        ctx.lineDashOffset = -tSec * 14;
+        ctx.strokeStyle = worldInfo.walkPathExact === false ? '#fde047' : '#67e8f9';
+        ctx.lineWidth = 1.45;
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Pulsing destination pin on minimap
+        const dWave = (tSec * 1.4) % 1;
+        ctx.beginPath();
+        ctx.arc(dxEnd, dyEnd, 2.5 + dWave * 5.2, 0, Math.PI * 2);
+        ctx.strokeStyle =
+          worldInfo.walkPathExact === false
+            ? `rgba(253, 224, 71, ${(1 - dWave) * 0.9})`
+            : `rgba(103, 232, 249, ${(1 - dWave) * 0.9})`;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(dxEnd, dyEnd, 2.9, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.9)';
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(dxEnd, dyEnd, 1.9, 0, Math.PI * 2);
+        ctx.fillStyle = '#fef08a';
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 5. Live glowing Player Dot + cyan radar pulse
 
       const pWave = (tSec * 1.1) % 1;
       const pWaveR = 4.2 + pWave * 10.5;
@@ -776,7 +838,7 @@ export function MinimapWidget() {
 
     const tick = (ts: number) => {
       if (!alive) return;
-      if (ts - lastDraw >= FRAME_INTERVAL_MS) {
+      if (!document.hidden && ts - lastDraw >= FRAME_INTERVAL_MS) {
         lastDraw = ts;
         render(ts);
       }
@@ -794,6 +856,21 @@ export function MinimapWidget() {
   const openFullMap = () => {
     sfx.open();
     bus.emit('panel', 'map');
+  };
+
+  const handleMinimapRightClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const mapData = getCachedMap(resolveActiveMap());
+    const mapW = Math.max(1, worldInfo.mapW > 1 ? worldInfo.mapW : mapData.info.w || 72);
+    const mapH = Math.max(1, worldInfo.mapH > 1 ? worldInfo.mapH : mapData.info.h || 52);
+    const nx = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+    const ny = clamp((e.clientY - rect.top) / rect.height, 0, 1);
+    const tx = clamp(Math.floor(nx * mapW), 1, mapW - 2);
+    const ty = clamp(Math.floor(ny * mapH), 1, mapH - 2);
+    bus.emit('walk_to', { tx, ty, sprint: e.shiftKey });
   };
 
   const timedStatus = isTimedMap(activeMap) ? getTimedMapStatus(activeMap, storeNow, mapPasses) : null;
@@ -818,11 +895,11 @@ export function MinimapWidget() {
                     : ''
         }`}
         onClick={openFullMap}
-        title={`${mapTitle} · Bấm mở Hải Đồ (M)`}
-        aria-label={`Bản đồ ${mapTitle}: Vùng ${zone.id} ${zone.name}. Bấm để mở Hải Đồ`}
+        title={`${mapTitle} · Hải Đồ (M)`}
+        aria-label={`Hải đồ ${mapTitle}: Vùng ${zone.id} ${zone.name}`}
       >
         <div className="mm-stage">
-          <canvas ref={canvasRef} className="mm-canvas" />
+          <canvas ref={canvasRef} className="mm-canvas" onContextMenu={handleMinimapRightClick} />
           {timedStatus && timedStatus.open && (
             <div className="mm-top-bar is-timed-only">
               <span
@@ -1027,6 +1104,8 @@ const MINIMAP_CSS = `
   }
   .mm-canvas {
     border-radius: 7px;
+    object-fit: cover;
+    object-position: center;
   }
   .mm-top-bar {
     top: 3px;
@@ -1057,6 +1136,8 @@ const MINIMAP_CSS = `
   }
   .mm-canvas {
     border-radius: 6px;
+    object-fit: cover;
+    object-position: center;
   }
   .mm-zone-name {
     font-size: 8.8px;

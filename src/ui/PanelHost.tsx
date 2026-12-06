@@ -1,20 +1,23 @@
 import { useEffect, useState } from 'react';
 import { closeChest, useChest } from '../services/fishingApi';
-import { bus, worldInfo, type FishingRequest, type PanelId } from '../world/bus';
+import { bus, type FishingRequest, type PanelId } from '../world/bus';
 import { sfx } from '../world/sfx';
 import { AquariumView } from './AquariumView';
 import { BossHuntGame } from './BossHuntGame';
 import { BottlesMasteryView } from './BottlesMasteryView';
-import { CharacterView } from './CharacterView';
+import { CharacterView, type ProfileTab } from './CharacterView';
 import { ChestView } from './ChestView';
 import { CrabTrapView } from './CrabTrapView';
 import { DialogBox } from './DialogBox';
 import { DredgeSalvageGame } from './DredgeSalvageGame';
 import { EmoteWheel } from './EmoteWheel';
+import { ErrorBoundary } from './ErrorBoundary';
 import { EventsHubView, type EventsHubTab } from './EventsHubView';
 import { FishBagView } from './FishBagView';
+import { FishMarketView } from './FishMarketView';
 import { FishingGame } from './FishingGame';
-import { FishingShop } from './FishingShopView';
+import { BaitSupplyShop, EnchantAltarShop } from './FishingShopView';
+import { GachaVaultView as GachaShellShop } from './GachaVaultView';
 import { FishRankView } from './FishRankView';
 import { ForgeShipyardView, type ForgeShipyardTab } from './ForgeShipyardView';
 import { FriendsHubView, type FriendsHubTab } from './FriendsHubView';
@@ -24,6 +27,7 @@ import { KitchenOrdersView } from './KitchenOrdersView';
 import { MomentsView } from './MomentsView';
 import { PhotoModeOverlay } from './PhotoModeOverlay';
 import { QuestsView } from './QuestsView';
+import { RodWorkshopView, type RodWorkshopTab } from './RodWorkshopView';
 import { WardrobeView, type WardrobeTab } from './WardrobeView';
 import { WorldMapView } from './WorldMapView';
 
@@ -37,14 +41,17 @@ interface PanelConfig {
 }
 
 const PANELS: Partial<Record<PanelId, PanelConfig>> = {
-  fishing: { title: '🎣 Tiệm Câu Ông Năm', view: FishingShop, wide: true, cinema: true },
-  wardrobe: { title: '👗 Tủ Đồ', view: makeWardrobe(), wide: true, cinema: true },
-  fashion: { title: '👗 Tủ Đồ', view: makeWardrobe('top'), wide: true, cinema: true },
+  fishing: { title: '🪱 Tiệm Mồi & Hỗ Trợ Ông Năm', view: BaitSupplyShop, wide: true, cinema: true },
+  fishmarket: { title: '🐟 Chợ Cá Cô Tư · Thu Mua & Định Giá', view: FishMarketView, wide: true, cinema: true },
+  gachashop: { title: '🎁 Quầy Hộp Báu & Đổi Sò', view: GachaShellShop, wide: true, cinema: true },
+  enchantshop: { title: '🔮 Đài Phù Phép Cần Câu', view: EnchantAltarShop, wide: true, cinema: true },
+  wardrobe: { title: '👗 Tiệm Thời Trang Cô Linh', view: makeWardrobe(), wide: true, cinema: true },
+  fashion: { title: '👗 Tiệm Thời Trang Cô Linh', view: makeWardrobe('top'), wide: true, cinema: true },
   hats: { title: '👒 Mũ & Nón', view: makeWardrobe('hat'), wide: true, cinema: true },
   jewelry: { title: '💎 Trang Sức', view: makeWardrobe('jewelry'), wide: true, cinema: true },
   wings: { title: '🪽 Cánh', view: makeWardrobe('wings'), wide: true, cinema: true },
   pets: { title: '🐾 Thú Cưng', view: makeWardrobe('pet'), wide: true, cinema: true },
-  inventory: { title: '👗 Tủ Đồ', view: makeWardrobe('presets'), wide: true, cinema: true },
+  inventory: { title: '👤 Hồ Sơ', view: () => <CharacterView initialTab="wardrobe" />, wide: true, cinema: true },
   fishbag: { title: '🐟 Kho Cá', view: FishBagView, wide: true, cinema: true },
   album: { title: '🐟 Kho Cá', view: FishBagView, wide: true, cinema: true },
   fishrank: { title: '🏆 Xếp Hạng', view: FishRankView, wide: true, cinema: true },
@@ -54,8 +61,8 @@ const PANELS: Partial<Record<PanelId, PanelConfig>> = {
   moments: { title: '📸 Lưu Niệm', view: MomentsView, wide: true, cinema: true },
   traps: { title: '🦀 Lồng Cua', view: CrabTrapView, wide: true, cinema: true },
   aquarium: { title: '🏛️ Thủy Cung', view: AquariumView, wide: true, cinema: true },
-  quests: { title: '📜 Nhiệm Vụ', view: QuestsView, wide: true, cinema: true },
-  wheel: { title: '📜 Nhiệm Vụ', view: QuestsView, wide: true, cinema: true },
+  quests: { title: '📜 Sổ Nhiệm Vụ', view: QuestsView, wide: true, cinema: true },
+  wheel: { title: '🎉 Trung Tâm Sự Kiện', view: () => <EventsHubView initialTab="wheel" />, wide: true, cinema: true },
   events: { title: '🎉 Sự Kiện', view: EventsHubView, wide: true, cinema: true },
   giftcode: { title: '🎁 Quà & Code', view: GiftcodeView, wide: true, cinema: true },
   kitchen: { title: '🍣 Quán Sushi', view: KitchenOrdersView, wide: true, cinema: true },
@@ -64,11 +71,10 @@ const PANELS: Partial<Record<PanelId, PanelConfig>> = {
   bosshunt: { title: '🐋 Săn Thủy Quái', view: BossHuntGame, wide: true, cinema: true },
   forge: { title: '⛵ Xưởng Thuyền & Lò Rèn', view: ForgeShipyardView, wide: true, cinema: true },
   shipyard: { title: '⛵ Xưởng Thuyền & Lò Rèn', view: ForgeShipyardView, wide: true, cinema: true },
+  rodshop: { title: '⚒️ Xưởng & Tiệm Vật Liệu Cần', view: RodWorkshopView, wide: true, cinema: true },
 };
 
 const HOTKEY_PANELS: Record<string, PanelId> = {
-  KeyC: 'wardrobe',
-  KeyF: 'fishing',
   KeyB: 'fishbag',
   KeyM: 'map',
   KeyR: 'fishrank',
@@ -76,6 +82,7 @@ const HOTKEY_PANELS: Record<string, PanelId> = {
   KeyN: 'quests',
   KeyK: 'events',
   KeyO: 'forge',
+  KeyZ: 'rodshop',
   KeyP: 'moments',
   KeyG: 'giftcode',
   KeyJ: 'kitchen',
@@ -86,11 +93,14 @@ const HOTKEY_PANELS: Record<string, PanelId> = {
 export function PanelHost() {
   const [panel, setPanel] = useState<PanelId | null>(null);
   const [shopTab, setShopTab] = useState<string | undefined>(undefined);
+  const [characterTab, setCharacterTab] = useState<ProfileTab | undefined>(undefined);
   const [eventsTab, setEventsTab] = useState<EventsHubTab | undefined>(undefined);
   const [forgeTab, setForgeTab] = useState<ForgeShipyardTab | undefined>(undefined);
+  const [rodshopNav, setRodshopNav] = useState<{ tab?: RodWorkshopTab; rodId?: string } | undefined>(undefined);
   const [friendsNav, setFriendsNav] = useState<{ tab?: FriendsHubTab; dmUserId?: string } | undefined>(undefined);
   const [dialog, setDialog] = useState<string | null>(null);
   const [fishing, setFishing] = useState<FishingRequest | null>(null);
+  const [fishingKey, setFishingKey] = useState(0);
   const [photoMode, setPhotoMode] = useState(false);
   const chest = useChest((s) => s.open);
   const open = panel !== null || dialog !== null || fishing !== null || chest;
@@ -99,16 +109,51 @@ export function PanelHost() {
     const offs = [
       bus.on('shop_tab', (tab) => {
         setShopTab(tab);
+        if (tab === 'upgrade') {
+          setDialog(null);
+          setRodshopNav({ tab: 'upgrade' });
+          setPanel('rodshop');
+        } else if (
+          tab === 'box' ||
+          tab === 'boxes' ||
+          tab === 'rod_boxes' ||
+          tab === 'reel_boxes' ||
+          tab === 'bobber_boxes' ||
+          tab === 'bait_boxes' ||
+          tab === 'rods' ||
+          tab === 'all_rods' ||
+          tab === 'reels' ||
+          tab === 'bobbers' ||
+          tab === 'shell_shop' ||
+          tab === 'shell_exchange' ||
+          tab === 'shells'
+        ) {
+          setDialog(null);
+          setPanel('gachashop');
+        } else if (tab === 'enchant' || tab === 'enchants' || tab === 'magic' || tab === 'totems' || tab === 'totem') {
+          setDialog(null);
+          setPanel('enchantshop');
+        }
       }),
       bus.on('events_tab', (tab) => {
         setDialog(null);
         setEventsTab(tab);
         setPanel('events');
       }),
+      bus.on('character_tab', (tab) => {
+        setDialog(null);
+        setCharacterTab(tab);
+        setPanel('character');
+      }),
       bus.on('forge_tab', (tab) => {
         setDialog(null);
         setForgeTab(tab);
         setPanel('forge');
+      }),
+      bus.on('rodshop_tab', (opts) => {
+        setDialog(null);
+        setRodshopNav(opts);
+        setPanel('rodshop');
       }),
       bus.on('friends_tab', (opts) => {
         setDialog(null);
@@ -117,8 +162,10 @@ export function PanelHost() {
       }),
       bus.on('panel', (p) => {
         setDialog(null);
-        if (p !== 'events') setEventsTab(undefined);
+        setEventsTab(undefined);
+        setCharacterTab(p === 'character' ? 'overview' : undefined);
         if (p !== 'forge' && p !== 'shipyard') setForgeTab(undefined);
+        if (p !== 'rodshop') setRodshopNav(undefined);
         if (p !== 'friends') setFriendsNav(undefined);
         setPanel(p);
       }),
@@ -126,6 +173,7 @@ export function PanelHost() {
       bus.on('fishing', (req) => {
         setFishing(req);
         if (req) {
+          setFishingKey((k) => k + 1);
           setPanel(null);
           setDialog(null);
         }
@@ -162,13 +210,21 @@ export function PanelHost() {
 
       if (open || photoMode || isInput || e.ctrlKey || e.metaKey || e.altKey) return;
       if (document.querySelector('.pim-backdrop, .soc-roster-backdrop, .soc-inspect-backdrop')) return;
-      // Khi đang lái thuyền trên mặt nước, phím R dành cho Radar Sóng Âm dò Rương Chìm!
-      if (e.code === 'KeyR' && worldInfo.onBoat) return;
+      // Phím C mở Hồ Sơ thẳng vào Tủ Đồ Cá Nhân (chỉ đồ đã sở hữu)
+      if (e.code === 'KeyC') {
+        e.preventDefault();
+        sfx.open();
+        setDialog(null);
+        setCharacterTab('wardrobe');
+        setPanel('character');
+        return;
+      }
       const targetPanel = HOTKEY_PANELS[e.code];
       if (targetPanel) {
         e.preventDefault();
         sfx.open();
         setDialog(null);
+        if (targetPanel === 'events') setEventsTab(undefined);
         setPanel(targetPanel);
       }
     };
@@ -190,7 +246,7 @@ export function PanelHost() {
     );
   };
 
-  const frame = (title: string, body: JSX.Element, close: () => void, wide = false, cinema = false) => (
+  const frame = (title: string, body: JSX.Element, close: () => void, wide = false, cinema = false, bodyClass = '') => (
     <div className={`panel-backdrop ${cinema ? 'is-cinema' : ''}`.trim()} onClick={close}>
       <div
         className={`panel ${wide ? 'wide' : ''} ${cinema ? 'cinema' : ''}`.trim()}
@@ -202,7 +258,11 @@ export function PanelHost() {
             ✕
           </button>
         </div>
-        <div className="panel-body">{body}</div>
+        <div className={`panel-body ${bodyClass}`.trim()}>
+          <ErrorBoundary key={title} label={title} onRecover={close}>
+            {body}
+          </ErrorBoundary>
+        </div>
       </div>
     </div>
   );
@@ -210,17 +270,34 @@ export function PanelHost() {
   const closePanel = () => {
     setPanel(null);
     setShopTab(undefined);
+    setCharacterTab(undefined);
     setEventsTab(undefined);
     setForgeTab(undefined);
+    setRodshopNav(undefined);
     setFriendsNav(undefined);
   };
   let panelEl: JSX.Element | null = null;
   if (panel === 'map') {
     panelEl = frame('🗺️ Hải Đồ', <WorldMapView onClose={closePanel} />, closePanel, true, true);
+  } else if (panel === 'character') {
+    panelEl = frame('👤 Hồ Sơ', <CharacterView initialTab={characterTab ?? 'overview'} />, closePanel, true, true);
   } else if (panel === 'fishing') {
-    panelEl = frame('🎣 Tiệm Câu Ông Năm', <FishingShop initialTab={shopTab} onClose={closePanel} />, closePanel, true, true);
+    panelEl = frame('🪱 Tiệm Mồi & Hỗ Trợ Ông Năm', <BaitSupplyShop initialTab={shopTab} onClose={closePanel} />, closePanel, true, true);
+  } else if (panel === 'fishmarket') {
+    panelEl = frame('🐟 Chợ Cá Cô Tư · Thu Mua & Định Giá', <FishMarketView onClose={closePanel} />, closePanel, true, true);
+  } else if (panel === 'gachashop') {
+    panelEl = frame('🎁 Quầy Hộp Báu & Đổi Sò', <GachaShellShop initialTab={shopTab} onClose={closePanel} />, closePanel, true, true);
+  } else if (panel === 'enchantshop') {
+    panelEl = frame('🔮 Đài Phù Phép Cần Câu', <EnchantAltarShop initialTab={shopTab} onClose={closePanel} />, closePanel, true, true);
   } else if (panel === 'events') {
-    panelEl = frame('🎉 Trung Tâm Sự Kiện', <EventsHubView initialTab={eventsTab} onClose={closePanel} />, closePanel, true, true);
+    panelEl = frame(
+      '🎉 Trung Tâm Sự Kiện',
+      <EventsHubView initialTab={eventsTab ?? 'overview'} onClose={closePanel} />,
+      closePanel,
+      true,
+      true,
+      'is-events-hub',
+    );
   } else if (panel === 'friends') {
     panelEl = frame(
       '🤝 Hội Bạn Bè',
@@ -237,6 +314,14 @@ export function PanelHost() {
       true,
       true,
     );
+  } else if (panel === 'rodshop') {
+    panelEl = frame(
+      '⚒️ Xưởng & Tiệm Vật Liệu Cần',
+      <RodWorkshopView initialTab={rodshopNav?.tab} initialRodId={rodshopNav?.rodId} onClose={closePanel} />,
+      closePanel,
+      true,
+      true,
+    );
   } else if (panel) {
     const P = PANELS[panel] ?? PANELS.fishing!;
     panelEl = frame(P.title, <P.view onClose={closePanel} />, closePanel, P.wide, P.cinema);
@@ -247,15 +332,29 @@ export function PanelHost() {
       <style>{CINEMA_PANEL_CSS}</style>
       {panelEl}
       {chest && frame('🧰 Rương đồ', <ChestView />, closeChest, true, true)}
-      {dialog && <DialogBox npcId={dialog} onClose={() => setDialog(null)} />}
+      {dialog && (
+        <ErrorBoundary label="Hội thoại" onRecover={() => setDialog(null)}>
+          <DialogBox npcId={dialog} onClose={() => setDialog(null)} />
+        </ErrorBoundary>
+      )}
       {fishing && (
-        <FishingGame
-          req={fishing}
-          onClose={() => {
+        <ErrorBoundary
+          key={fishingKey}
+          label="Câu cá"
+          onRecover={() => {
             setFishing(null);
             bus.emit('fishfx', { type: 'end' });
           }}
-        />
+        >
+          <FishingGame
+            key={fishingKey}
+            req={fishing}
+            onClose={() => {
+              setFishing(null);
+              bus.emit('fishfx', { type: 'end' });
+            }}
+          />
+        </ErrorBoundary>
       )}
       <EmoteWheel />
       <KalimbaOverlay />
@@ -266,9 +365,7 @@ export function PanelHost() {
 
 const CINEMA_PANEL_CSS = `
 .panel-backdrop.is-cinema {
-  background: radial-gradient(circle at 50% 24%, rgba(14, 28, 58, 0.62), rgba(2, 6, 18, 0.80));
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: radial-gradient(circle at 50% 24%, rgba(12, 24, 52, 0.78), rgba(2, 6, 18, 0.9));
   padding: 12px;
 }
 
@@ -278,7 +375,7 @@ const CINEMA_PANEL_CSS = `
   width: min(1240px, 95vw);
   max-width: min(1240px, 95vw);
   max-height: min(840px, 92vh);
-  max-height: min(840px, 92dvh);
+  max-height: min(840px, calc(94dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
   background: linear-gradient(180deg, rgba(10, 17, 34, 0.96), rgba(6, 11, 24, 0.98));
   border: 1px solid rgba(250, 204, 21, 0.28);
   border-radius: 22px;
@@ -406,9 +503,20 @@ const CINEMA_PANEL_CSS = `
   flex: 1;
   min-height: 0;
   padding: 14px 18px 16px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   color: var(--text-body);
   scrollbar-width: thin;
   scrollbar-color: rgba(250, 204, 21, 0.32) rgba(6, 11, 24, 0.45);
+}
+
+.panel.cinema > .panel-body.is-events-hub {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
 }
 
 .panel.cinema > .panel-body::-webkit-scrollbar {
@@ -455,6 +563,10 @@ const CINEMA_PANEL_CSS = `
     padding: 10px 10px calc(14px + env(safe-area-inset-bottom));
     overflow-x: hidden;
   }
+  .panel.cinema > .panel-body.is-events-hub {
+    padding: 0;
+    overflow: hidden;
+  }
 }
 @media (max-height: 500px) {
   .panel-backdrop.is-cinema {
@@ -473,8 +585,17 @@ const CINEMA_PANEL_CSS = `
   .panel.cinema > .panel-head h3 {
     font-size: 14.5px;
   }
+  .panel.cinema > .panel-head .icon-btn {
+    width: 36px;
+    height: 36px;
+    font-size: 14px;
+  }
   .panel.cinema > .panel-body {
     padding: 8px 12px 10px;
+  }
+  .panel.cinema > .panel-body.is-events-hub {
+    padding: 0;
+    overflow: hidden;
   }
 }
 `;

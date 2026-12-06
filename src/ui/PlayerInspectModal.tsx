@@ -2,11 +2,9 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom';
 import { FishVisual } from '../art/fishArt';
 import { BobberVisual, ReelVisual, RodEnchantBadge, RodVisual } from '../art/fishingVisuals';
-import { isNight, isRaining } from '../game/clock';
 import { FISH_MUTATIONS, formatLongCountdown, getTimedMapStatus, isTimedMap } from '../game/config/events';
-import { detectFishingZone } from '../game/config/fishingZones';
 import { FISH_BY_ID, fishKg } from '../game/config/life';
-import { buildDuelOpponentFromProfile } from '../game/logic/phase7Events';
+import { getRankedLeagueInfo } from '../game/logic/tournaments';
 import {
   COSMETIC_BY_ID,
   RARITY_COLOR,
@@ -15,17 +13,23 @@ import {
   type RodRarity,
 } from '../game/config/shops';
 import { BOBBER_BY_ID, REEL_BY_ID } from '../game/config/tackle';
-import { TIER_COLOR, TITLE_BY_ID } from '../game/config/titles';
+import { TITLE_BY_ID } from '../game/config/titles';
 import { fmt } from '../game/utils';
-import { inviteToParty, sendFishingInvite, sendPvpDuelInvite, useOnlineStore } from '../services/online';
+import {
+  inviteToParty,
+  sendFishingInvite,
+  sendPlayerInteract,
+  useOnlineStore,
+  type OnlinePlayerBroadcast,
+} from '../services/online';
 import {
   acceptFriendRequest,
   anglerToAvatarLook,
-  buildSelfAnglerProfile,
+  buildInstantProfileSeed,
   fetchAnglerProfile,
   getAffinityInfo,
+  patchCachedAnglerProfile,
   removeFriend,
-  resolveFriendPresence,
   sendFriendGift,
   sendFriendRequest,
   toggleAnglerLike,
@@ -34,35 +38,150 @@ import {
   type PublicAnglerSummary,
 } from '../services/socialApi';
 import { useGame } from '../store';
-import { bus, worldInfo } from '../world/bus';
+import { bus } from '../world/bus';
 import { MAPS, isMapOpen, type TownMapId } from '../world/map';
 import { sfx } from '../world/sfx';
+import { T } from '../world/textures';
 import { HeroDoll, type DollView } from './HeroDoll';
+import { TitleBadge } from './TitleBadge';
 import { CosmeticThumb } from './WardrobeView';
 
 export interface PlayerInspectModalProps {
   targetId: string;
   fallbackHint?: Partial<PublicAnglerSummary> | null;
+  livePeer?: OnlinePlayerBroadcast | null;
   onClose: () => void;
   onSocialChange?: () => void;
 }
 
 const SLOT_ORDER: readonly { key: CosmeticSlotKey; label: string }[] = [
+  { key: 'wings', label: 'Cánh' },
+  { key: 'pet', label: 'Thú Cưng' },
   { key: 'hat', label: 'Mũ' },
   { key: 'top', label: 'Áo' },
   { key: 'bottom', label: 'Quần' },
   { key: 'shoes', label: 'Giày' },
   { key: 'back', label: 'Ba-lô' },
   { key: 'face', label: 'Kính' },
-  { key: 'neck', label: 'Cổ' },
-  { key: 'ear', label: 'Tai' },
-  { key: 'wings', label: 'Cánh' },
-  { key: 'pet', label: 'Thú' },
+  { key: 'neck', label: 'Vòng Cổ' },
+  { key: 'ear', label: 'Khuyên Tai' },
 ];
 
 const RARITY_ORDER: readonly RodRarity[] = ['N', 'R', 'SR', 'SSR', 'UR', 'MYTHIC'];
 
-function highestCosmeticTier(cosmetics: PublicAnglerProfile['cosmetics']): RodRarity | null {
+const TURN_DIRS: readonly { dir: DollView; label: string }[] = [
+  { dir: 'down', label: 'Trước' },
+  { dir: 'side', label: 'Phải' },
+  { dir: 'up', label: 'Sau' },
+  { dir: 'left', label: 'Trái' },
+];
+
+const MAP_NAME: Record<TownMapId, string> = {
+  lake: 'Vịnh Thanh Bình',
+  coral_island: 'Đảo San Hô',
+  lantern_town: 'Phố Hoa Đăng',
+  aurora_fjord: 'Vịnh Cực Quang',
+  sunset_mirage: 'Ảo Ảnh Hoàng Hôn',
+  starfall_abyss: 'Đầm Sao Băng',
+};
+
+interface ShowcaseTheme {
+  tier: RodRarity;
+  badge: string;
+  accent: string;
+  accent2: string;
+  glow: string;
+  surface: string;
+}
+
+const SHOWCASE_THEMES: Record<RodRarity, ShowcaseTheme> = {
+  MYTHIC: {
+    tier: 'MYTHIC',
+    badge: '✦ HUYỀN THOẠI',
+    accent: '#22d3ee',
+    accent2: '#c084fc',
+    glow: 'rgba(34, 211, 238, 0.34)',
+    surface: 'rgba(34, 211, 238, 0.14)',
+  },
+  UR: {
+    tier: 'UR',
+    badge: '◈ SIÊU VIỆT',
+    accent: '#f43f5e',
+    accent2: '#fde047',
+    glow: 'rgba(244, 63, 94, 0.32)',
+    surface: 'rgba(244, 63, 94, 0.13)',
+  },
+  SSR: {
+    tier: 'SSR',
+    badge: '★ HOÀNG KIM',
+    accent: '#f59e0b',
+    accent2: '#fef08a',
+    glow: 'rgba(245, 158, 11, 0.3)',
+    surface: 'rgba(245, 158, 11, 0.13)',
+  },
+  SR: {
+    tier: 'SR',
+    badge: '◆ TINH ANH',
+    accent: '#a855f7',
+    accent2: '#38bdf8',
+    glow: 'rgba(168, 85, 247, 0.28)',
+    surface: 'rgba(168, 85, 247, 0.12)',
+  },
+  R: {
+    tier: 'R',
+    badge: '● CAO THỦ',
+    accent: '#38bdf8',
+    accent2: '#2dd4bf',
+    glow: 'rgba(56, 189, 248, 0.24)',
+    surface: 'rgba(56, 189, 248, 0.11)',
+  },
+  N: {
+    tier: 'N',
+    badge: '🎣 NGƯ THỦ',
+    accent: '#2dd4bf',
+    accent2: '#38bdf8',
+    glow: 'rgba(45, 212, 191, 0.22)',
+    surface: 'rgba(45, 212, 191, 0.1)',
+  },
+};
+
+function normalizeMapId(raw?: string | null): TownMapId {
+  if (raw === 'coral_island') return 'coral_island';
+  if (raw === 'lantern_town') return 'lantern_town';
+  if (raw === 'aurora_fjord') return 'aurora_fjord';
+  if (raw === 'sunset_mirage') return 'sunset_mirage';
+  if (raw === 'starfall_abyss') return 'starfall_abyss';
+  return 'lake';
+}
+
+function highestPrestigeRarity(profile: PublicAnglerProfile): RodRarity {
+  let bestRank = 0;
+  let best: RodRarity = 'N';
+  const rodDef = ROD_BY_ID[profile.rodId];
+  if (rodDef) {
+    const rk = RARITY_ORDER.indexOf(rodDef.rarity);
+    if (rk > bestRank) {
+      bestRank = rk;
+      best = rodDef.rarity;
+    }
+  }
+  for (const { key } of SLOT_ORDER) {
+    const id = profile.cosmetics[key];
+    const def = id ? COSMETIC_BY_ID[id] : null;
+    if (!def) continue;
+    const rk = RARITY_ORDER.indexOf(def.rarity);
+    if (rk > bestRank) {
+      bestRank = rk;
+      best = def.rarity;
+    }
+  }
+  const tDef = profile.activeTitle ? TITLE_BY_ID[profile.activeTitle] : null;
+  if (tDef?.tier === 'mythic' && bestRank < 5) return 'MYTHIC';
+  if (tDef?.tier === 'legend' && bestRank < 3) return 'SSR';
+  return best;
+}
+
+function highestCosmeticAura(cosmetics: PublicAnglerProfile['cosmetics'], rodRarity?: RodRarity): string | null {
   let best: RodRarity | null = null;
   let bestRank = -1;
   for (const { key } of SLOT_ORDER) {
@@ -75,25 +194,58 @@ function highestCosmeticTier(cosmetics: PublicAnglerProfile['cosmetics']): RodRa
       best = def.rarity;
     }
   }
+  if (rodRarity) {
+    const rk = RARITY_ORDER.indexOf(rodRarity);
+    if (rk > bestRank) {
+      bestRank = rk;
+      best = rodRarity;
+    }
+  }
   return best && bestRank >= 2 ? best : null;
 }
 
 export function PlayerInspectModal({
   targetId,
   fallbackHint,
+  livePeer,
   onClose,
   onSocialChange,
 }: PlayerInspectModalProps) {
-  const gLevel = useGame((s) => s.game.player.level);
-  const gFish = useGame((s) => s.game.stats.fish);
-  const gBiggestCm = useGame((s) => s.game.fishing.biggest?.cm ?? 0);
-  const gGold = useGame((s) => s.game.gold);
+  const myFish = useGame((s) => s.game.stats.fish);
+  const mySpecies = useGame((s) => Object.keys(s.game.fishing.best).length);
+  const myBiggestCm = useGame((s) => s.game.fishing.biggest?.cm ?? 0);
   const toast = useGame((s) => s.toast);
-  const onlinePeers = useOnlineStore((s) => s.peers);
-  const worldPlayers = useOnlineStore((s) => s.worldPlayers);
 
-  const [profile, setProfile] = useState<PublicAnglerProfile | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Selector chuỗi nguyên thủy: KHÔNG BAO GIỜ re-render khi tọa độ x/y người chơi thay đổi 15 lần/giây!
+  const livePresenceKey = useOnlineStore((s) => {
+    const p = s.peers.find((x) => x.userId === targetId);
+    if (p) {
+      const m = normalizeMapId(p.map);
+      const act = p.fishing ? (p.fishing.phase === 'reel' ? 'reel' : 'cast') : p.inBoat ? 'boat' : 'idle';
+      return `room|${m}|${act}`;
+    }
+    const w = s.worldPlayers.find((x) => x.userId === targetId);
+    if (w) {
+      const m = normalizeMapId(w.map);
+      const act = w.isFishing ? 'cast' : w.inBoat ? 'boat' : 'idle';
+      return `world|${m}|${act}`;
+    }
+    return 'off';
+  });
+
+  const hintRef = useRef(fallbackHint);
+  hintRef.current = fallbackHint;
+  const peerRef = useRef(livePeer);
+  peerRef.current = livePeer;
+
+  const initialSeed = useMemo(() => {
+    const live =
+      livePeer ?? useOnlineStore.getState().peers.find((x) => x.userId === targetId) ?? null;
+    return buildInstantProfileSeed(targetId, fallbackHint ?? undefined, live, useGame.getState().game);
+  }, [targetId]);
+
+  const [profile, setProfile] = useState<PublicAnglerProfile | null>(initialSeed);
+  const [hydrating, setHydrating] = useState(!initialSeed);
   const [loadFailed, setLoadFailed] = useState(false);
   const [reloadSeq, setReloadSeq] = useState(0);
   const [busyFriend, setBusyFriend] = useState(false);
@@ -103,21 +255,15 @@ export function PlayerInspectModal({
   const [confirmUnfriend, setConfirmUnfriend] = useState(false);
   const [dir, setDir] = useState<DollView>('down');
   const [compactLandscape, setCompactLandscape] = useState(
-    () => typeof window !== 'undefined' && window.innerHeight <= 500,
+    () => typeof window !== 'undefined' && window.innerHeight <= 500 && window.innerWidth >= 600,
   );
-  const hintRef = useRef(fallbackHint);
-  hintRef.current = fallbackHint;
 
   useEffect(() => {
-    const onResize = () => setCompactLandscape(window.innerHeight <= 500);
+    const onResize = () =>
+      setCompactLandscape(window.innerHeight <= 500 && window.innerWidth >= 600);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
-
-  const mySelf = useMemo(
-    () => buildSelfAnglerProfile(useGame.getState().game),
-    [gLevel, gFish, gBiggestCm],
-  );
 
   useEffect(() => {
     if (!confirmUnfriend) return;
@@ -125,7 +271,7 @@ export function PlayerInspectModal({
     return () => window.clearTimeout(id);
   }, [confirmUnfriend]);
 
-  // Chặn phím Escape chỉ đóng modal xem hồ sơ mà không đóng bảng Xếp Hạng phía sau
+  // Esc chỉ đóng thẻ hồ sơ đối phương, không đóng bảng phía sau
   useEffect(() => {
     const onKeyCapture = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -139,31 +285,102 @@ export function PlayerInspectModal({
     return () => window.removeEventListener('keydown', onKeyCapture, true);
   }, [onClose]);
 
-  // Chỉ tải hồ sơ khi targetId hoặc reloadSeq thay đổi (tuyệt đối KHÔNG phụ thuộc `g` đang tick mỗi giây!)
+  // Mở tức thì bằng seed/cache (0ms), đồng bộ nền từ DB để cập nhật đầy đủ kỷ lục & danh hiệu
   useEffect(() => {
     let alive = true;
-    setLoading(true);
+    const live =
+      peerRef.current ?? useOnlineStore.getState().peers.find((x) => x.userId === targetId) ?? null;
+    const seed = buildInstantProfileSeed(
+      targetId,
+      hintRef.current ?? undefined,
+      live,
+      useGame.getState().game,
+    );
+    if (seed) {
+      setProfile(seed);
+      setHydrating(false);
+    } else {
+      setProfile(null);
+      setHydrating(true);
+    }
     setLoadFailed(false);
     setConfirmUnfriend(false);
-    void fetchAnglerProfile(targetId, hintRef.current ?? undefined, useGame.getState().game)
+    setDir('down');
+
+    void fetchAnglerProfile(targetId, hintRef.current ?? undefined, useGame.getState().game, {
+      forceRefresh: reloadSeq > 0,
+    })
       .then((res) => {
         if (!alive) return;
-        setProfile(res);
-        if (!res) setLoadFailed(true);
+        if (res) {
+          // Giữ lại chỉ số live mới hơn nếu đối phương vừa câu ngay trong phòng mà chưa kịp push save
+          const curPeer = useOnlineStore.getState().peers.find((x) => x.userId === targetId);
+          if (curPeer) {
+            res.fishCount = Math.max(res.fishCount, curPeer.meta?.totalFish ?? 0);
+            res.speciesCount = Math.max(res.speciesCount, curPeer.meta?.speciesCount ?? 0);
+            res.biggestCm = Math.max(res.biggestCm, curPeer.meta?.biggestCm ?? 0);
+            if (!res.biggestFishName && curPeer.meta?.biggestName) {
+              res.biggestFishName = curPeer.meta.biggestName;
+            }
+          }
+          setProfile(res);
+          setLoadFailed(false);
+        } else if (!seed) {
+          setLoadFailed(true);
+        }
       })
       .catch(() => {
-        if (alive) setLoadFailed(true);
+        if (alive && !seed) setLoadFailed(true);
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (alive) setHydrating(false);
       });
     return () => {
       alive = false;
     };
   }, [targetId, reloadSeq]);
 
+  const liveInfo = useMemo(() => {
+    if (livePresenceKey === 'off') {
+      return { online: false, sameMap: false, mapId: null as TownMapId | null, label: 'Ngoại tuyến' };
+    }
+    const [scope, rawMap, act] = livePresenceKey.split('|');
+    const mapId = normalizeMapId(rawMap);
+    const sameMap = scope === 'room';
+    const actText =
+      act === 'reel'
+        ? '⚡ Đang giật cá'
+        : act === 'cast'
+          ? '🎣 Đang thả câu'
+          : act === 'boat'
+            ? '⛵ Đang chèo thuyền'
+            : sameMap
+              ? '📍 Cùng bản đồ'
+              : '🟢 Trực tuyến';
+    return {
+      online: true,
+      sameMap,
+      mapId,
+      label: `${actText} · ${MAP_NAME[mapId]}`,
+    };
+  }, [livePresenceKey]);
+
   const avatarLook = useMemo(() => (profile ? anglerToAvatarLook(profile) : null), [profile]);
-  const stageAura = useMemo(() => (profile ? highestCosmeticTier(profile.cosmetics) : null), [profile]);
+  const rodDef = profile ? ROD_BY_ID[profile.rodId] ?? ROD_BY_ID.rod_bamboo : null;
+  const reelDef = profile ? REEL_BY_ID[profile.reelId] ?? REEL_BY_ID.reel_wood : null;
+  const bobberDef = profile ? BOBBER_BY_ID[profile.bobberId] ?? BOBBER_BY_ID.bobber_classic : null;
+  const activeTitleDef = profile?.activeTitle ? TITLE_BY_ID[profile.activeTitle] : null;
+  const bigFishDef = profile?.biggestFishId ? FISH_BY_ID[profile.biggestFishId] : null;
+  const prestigeRarity = useMemo(() => (profile ? highestPrestigeRarity(profile) : 'N'), [profile]);
+  const theme = SHOWCASE_THEMES[prestigeRarity];
+  const stageAura = useMemo(
+    () => (profile ? highestCosmeticAura(profile.cosmetics, rodDef?.rarity) : null),
+    [profile, rodDef?.rarity],
+  );
+  const league = useMemo(
+    () => (profile ? getRankedLeagueInfo(profile.weekPoints).current : null),
+    [profile?.weekPoints],
+  );
 
   const equippedList = useMemo(() => {
     if (!profile) return [];
@@ -179,19 +396,21 @@ export function PlayerInspectModal({
   }, [profile]);
 
   const isViewingSelf = Boolean(profile && (profile.isSelf || profile.friendStatus === 'self'));
-  const targetPresence = useMemo(
-    () =>
-      profile && !isViewingSelf
-        ? resolveFriendPresence(profile.userId, onlinePeers, worldPlayers)
-        : null,
-    [profile, isViewingSelf, onlinePeers, worldPlayers],
-  );
-  const isTargetOnline = Boolean(targetPresence?.online);
   const affinityInfo = useMemo(
     () => (profile?.friendStatus === 'accepted' ? getAffinityInfo(profile.affinityXp) : null),
     [profile?.friendStatus, profile?.affinityXp],
   );
 
+  const titleBadges = useMemo(() => {
+    if (!profile) return [];
+    const ids = [...new Set([...(profile.activeTitle ? [profile.activeTitle] : []), ...profile.titlesOwned])];
+    return ids
+      .map((id) => TITLE_BY_ID[id])
+      .filter((t): t is NonNullable<typeof t> => Boolean(t))
+      .slice(0, 6);
+  }, [profile]);
+
+  // ---- Action Handlers ----
   const handleToggleLike = async () => {
     if (!profile || isViewingSelf || busyLike) return;
     setBusyLike(true);
@@ -202,10 +421,14 @@ export function PlayerInspectModal({
         setProfile((cur) =>
           cur ? { ...cur, isLikedByMe: res.liked, likesCount: res.likesCount } : cur,
         );
+        patchCachedAnglerProfile(profile.userId, { isLikedByMe: res.liked, likesCount: res.likesCount });
         if (res.liked) {
           setLikePop(true);
           window.setTimeout(() => setLikePop(false), 450);
-          toast(`❤️ Đã thả tim cho ${profile.name}!`);
+          if (liveInfo.sameMap) {
+            sendPlayerInteract(profile.userId, profile.name, 'heart');
+          }
+          toast(`💖 Đã thả tim cho ${profile.name}!`);
         }
         onSocialChange?.();
       } else {
@@ -224,15 +447,11 @@ export function PlayerInspectModal({
       const res = await sendFriendGift(profile.userId, 'bait_pack', 'Gửi bạn chút mồi ngon! 🎣', profile.name);
       if (res.ok) {
         sfx.coin();
+        const nextXp = res.affinityXp ?? (profile.affinityXp ?? 0) + 15;
         setProfile((cur) =>
-          cur
-            ? {
-                ...cur,
-                giftSentToday: true,
-                affinityXp: res.affinityXp ?? (cur.affinityXp ?? 0) + 15,
-              }
-            : cur,
+          cur ? { ...cur, giftSentToday: true, affinityXp: nextXp } : cur,
         );
+        patchCachedAnglerProfile(profile.userId, { giftSentToday: true, affinityXp: nextXp });
         toast(res.message);
         onSocialChange?.();
       } else {
@@ -244,33 +463,38 @@ export function PlayerInspectModal({
   };
 
   const handleWarpToTarget = () => {
-    if (!profile || !targetPresence?.online || !targetPresence.mapId) return;
-    const raw = targetPresence.mapId;
-    const mapId: TownMapId =
-      raw === 'coral_island' ||
-      raw === 'lantern_town' ||
-      raw === 'aurora_fjord' ||
-      raw === 'sunset_mirage' ||
-      raw === 'starfall_abyss'
-        ? raw
-        : 'lake';
+    if (!profile || !liveInfo.online || !liveInfo.mapId) return;
+    const onlineState = useOnlineStore.getState();
+    const roomPeer = onlineState.peers.find((x) => x.userId === profile.userId);
+    const worldPeer = onlineState.worldPlayers.find((x) => x.userId === profile.userId);
+    const mapId = normalizeMapId(roomPeer?.map ?? worldPeer?.map ?? liveInfo.mapId);
     if (!isMapOpen(mapId)) return;
     if (isTimedMap(mapId)) {
       const st = getTimedMapStatus(mapId, Date.now(), useGame.getState().game.mapPasses);
       if (!st.open) {
-        toast(`🔒 Bản đồ này đang đóng (mở sau ${formatLongCountdown(st.nextOpenMs)}). Dùng Vé Mở Cổng 15p để sang gặp!`, 'err');
+        toast(
+          `🔒 ${MAP_NAME[mapId]} đang đóng (mở sau ${formatLongCountdown(st.nextOpenMs)}). Dùng Vé Mở Cổng 15p để sang gặp!`,
+          'err',
+        );
         onClose();
         bus.emit('panel', 'events');
         return;
       }
     }
     const info = MAPS[mapId];
-    const tx = typeof targetPresence.tx === 'number' && targetPresence.tx >= 2 ? targetPresence.tx : info.spawn[0];
-    const ty = typeof targetPresence.ty === 'number' && targetPresence.ty >= 2 ? targetPresence.ty : info.spawn[1];
+    let tx = info.spawn[0];
+    let ty = info.spawn[1];
+    if (roomPeer) {
+      tx = Math.max(2, Math.min(info.w - 3, Math.round(roomPeer.x / T)));
+      ty = Math.max(2, Math.min(info.h - 3, Math.round(roomPeer.y / T)));
+    } else if (typeof worldPeer?.tx === 'number' && typeof worldPeer?.ty === 'number' && worldPeer.tx >= 2) {
+      tx = Math.max(2, Math.min(info.w - 3, Math.round(worldPeer.tx)));
+      ty = Math.max(2, Math.min(info.h - 3, Math.round(worldPeer.ty)));
+    }
     sfx.open();
     onClose();
     bus.emit('teleport', { map: mapId, x: tx, y: ty });
-    toast(`📍 Đang sang gặp ${profile.name}!`);
+    toast(roomPeer ? `📍 Đang tới cạnh ${profile.name}!` : `📍 Đang sang ${MAP_NAME[mapId]} gặp ${profile.name}!`);
   };
 
   const handleFriendPrimary = async () => {
@@ -280,7 +504,6 @@ export function PlayerInspectModal({
       setConfirmUnfriend(true);
       return;
     }
-
     setBusyFriend(true);
     sfx.click();
     try {
@@ -288,6 +511,7 @@ export function PlayerInspectModal({
         const res = await sendFriendRequest(profile.userId, profile);
         if (res.ok) {
           setProfile((cur) => (cur ? { ...cur, friendStatus: res.status } : cur));
+          patchCachedAnglerProfile(profile.userId, { friendStatus: res.status });
           toast(res.message);
           onSocialChange?.();
         } else {
@@ -297,6 +521,7 @@ export function PlayerInspectModal({
         const res = await acceptFriendRequest(profile.userId);
         if (res.ok) {
           setProfile((cur) => (cur ? { ...cur, friendStatus: res.status } : cur));
+          patchCachedAnglerProfile(profile.userId, { friendStatus: res.status });
           toast(res.message);
           onSocialChange?.();
         } else {
@@ -306,6 +531,7 @@ export function PlayerInspectModal({
         const res = await removeFriend(profile.userId);
         if (res.ok) {
           setProfile((cur) => (cur ? { ...cur, friendStatus: 'none' } : cur));
+          patchCachedAnglerProfile(profile.userId, { friendStatus: 'none' });
           setConfirmUnfriend(false);
           toast(res.message);
           onSocialChange?.();
@@ -326,6 +552,7 @@ export function PlayerInspectModal({
       const res = await removeFriend(profile.userId);
       if (res.ok) {
         setProfile((cur) => (cur ? { ...cur, friendStatus: 'none' } : cur));
+        patchCachedAnglerProfile(profile.userId, { friendStatus: 'none' });
         toast(res.message);
         onSocialChange?.();
       }
@@ -334,442 +561,377 @@ export function PlayerInspectModal({
     }
   };
 
-  const rodDef = profile ? ROD_BY_ID[profile.rodId] ?? ROD_BY_ID.rod_bamboo : null;
-  const reelDef = profile ? REEL_BY_ID[profile.reelId] ?? REEL_BY_ID.reel_wood : null;
-  const bobberDef = profile ? BOBBER_BY_ID[profile.bobberId] ?? BOBBER_BY_ID.bobber_classic : null;
-  const activeTitleDef = profile?.activeTitle ? TITLE_BY_ID[profile.activeTitle] : null;
-  const bigFishDef = profile?.biggestFishId ? FISH_BY_ID[profile.biggestFishId] : null;
+  const shellVars = {
+    ['--pim-acc' as string]: theme.accent,
+    ['--pim-acc2' as string]: theme.accent2,
+    ['--pim-glow' as string]: theme.glow,
+    ['--pim-surf' as string]: theme.surface,
+  } as CSSProperties;
 
-  const h2hRows = profile
-    ? [
-        { label: 'Cấp độ', icon: '⭐', theirs: profile.level, mine: mySelf.level, suffix: '' },
-        { label: 'Tổng cá', icon: '🐟', theirs: profile.fishCount, mine: mySelf.fishCount, suffix: '' },
-        { label: 'Loài mở', icon: '📖', theirs: profile.speciesCount, mine: mySelf.speciesCount, suffix: '' },
-        { label: 'Cá lớn nhất', icon: '📏', theirs: Number(profile.biggestCm.toFixed(1)), mine: Number(mySelf.biggestCm.toFixed(1)), suffix: 'cm' },
-      ]
-    : [];
+  const hasTrophySection = Boolean(
+    profile && (profile.biggestCm > 0 || titleBadges.length > 0 || profile.pinnedMoments.length > 0),
+  );
 
-  const titleBadges = useMemo(() => {
-    if (!profile) return [];
-    const ids = [...new Set([...(profile.activeTitle ? [profile.activeTitle] : []), ...profile.titlesOwned])];
-    return ids
-      .map((id) => TITLE_BY_ID[id])
-      .filter((t): t is NonNullable<typeof t> => Boolean(t))
-      .slice(0, 6);
-  }, [profile]);
+  const cmpTag = (mine: number, theirs: number) => {
+    if (isViewingSelf) return null;
+    if (mine > theirs) return <span className="pim-cmp win">Bạn hơn</span>;
+    if (mine < theirs) return <span className="pim-cmp lose">Họ hơn</span>;
+    if (mine > 0) return <span className="pim-cmp tie">Ngang</span>;
+    return null;
+  };
 
   const modalNode = (
     <div className="pim-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="Hồ sơ cần thủ">
       <style>{INSPECT_MODAL_CSS}</style>
-      <div className="pim-shell" onClick={(e) => e.stopPropagation()}>
-        <button type="button" className="pim-close" onClick={onClose} aria-label="Đóng hồ sơ">
-          ✕
-        </button>
+      <div className="pim-shell" style={shellVars} onClick={(e) => e.stopPropagation()}>
+        <div className="pim-rim-top" aria-hidden="true" />
 
-        {loading ? (
+        {/* Thanh đầu gọn sạch — nút đóng ✕ tách hẳn, không bao giờ đè thẻ nội dung */}
+        <header className="pim-topbar">
+          <div className="pim-top-left">
+            <span className="pim-tier-crest">{theme.badge}</span>
+            {!isViewingSelf && (
+              <span className={`pim-live-pill ${liveInfo.online ? 'on' : 'off'}`}>
+                <i className="pim-live-dot" />
+                {liveInfo.label}
+              </span>
+            )}
+            {isViewingSelf && <span className="pim-self-pill">✨ Hồ sơ của bạn</span>}
+          </div>
+          <button type="button" className="pim-close" onClick={onClose} aria-label="Đóng hồ sơ">
+            ✕
+          </button>
+        </header>
+
+        {hydrating && !profile ? (
           <div className="pim-loading">
             <span className="pim-spinner" aria-hidden="true" />
-            <b>Đang tải hồ sơ cần thủ…</b>
+            <b>Đang mở thẻ cần thủ…</b>
           </div>
         ) : loadFailed || !profile || !avatarLook ? (
           <div className="pim-loading">
-            <span style={{ fontSize: 30 }}>🌊</span>
+            <span style={{ fontSize: 32 }}>🌊</span>
             <b>Không thể tải hồ sơ cần thủ này</b>
             <button
               type="button"
-              className="pim-btn duel"
-              style={{ width: 'auto', padding: '0 18px' }}
+              className="pim-cta primary"
+              style={{ width: 'auto', padding: '0 20px' }}
               onClick={() => setReloadSeq((n) => n + 1)}
             >
               ↻ Thử lại
             </button>
           </div>
         ) : (
-          <div className="pim-grid">
-            {/* ==================== LEFT SHOWCASE COLUMN ==================== */}
-            <aside className="pim-left">
+          <div className="pim-body">
+            {/* ==================== LEFT: HOLOGRAPHIC HERO SHOWCASE ==================== */}
+            <aside className="pim-hero-col">
               <div className="pim-stage">
-                <div className="pim-stage-glow" aria-hidden="true" />
-                <HeroDoll
-                  look={avatarLook}
-                  chibiId={profile.chibiId}
-                  held={profile.rodId}
-                  wings={profile.cosmetics.wings}
-                  pet={profile.cosmetics.pet}
-                  scale={compactLandscape ? 2.85 : 3.65}
-                  dir={dir}
-                  onDirChange={setDir}
-                  rarityAura={stageAura}
-                  showControls={false}
-                />
-
-                <div className="pim-dir-bar" role="group" aria-label="Xoay hướng">
-                  <button
-                    type="button"
-                    className={dir !== 'up' ? 'on' : ''}
-                    onClick={() => {
-                      sfx.click();
-                      setDir((cur) => (cur === 'down' ? 'side' : cur === 'side' ? 'left' : 'down'));
-                    }}
-                    title="Xoay trước / nghiêng"
-                  >
-                    {dir === 'side' ? 'Nghiêng ▶' : dir === 'left' ? '◀ Nghiêng' : 'Trước'}
-                  </button>
-                  <button
-                    type="button"
-                    className={dir === 'up' ? 'on' : ''}
-                    onClick={() => {
-                      sfx.click();
-                      setDir('up');
-                    }}
-                    title="Xem mặt sau"
-                  >
-                    Sau
-                  </button>
+                <div className="pim-stage-beam" aria-hidden="true" />
+                <div className="pim-stage-pedestal" aria-hidden="true" />
+                <div className="pim-doll-wrap">
+                  <HeroDoll
+                    look={avatarLook}
+                    chibiId={profile.chibiId}
+                    held={profile.rodId}
+                    wings={profile.cosmetics.wings}
+                    pet={profile.cosmetics.pet}
+                    scale={compactLandscape ? 2.35 : 3.75}
+                    dir={dir}
+                    onDirChange={setDir}
+                    rarityAura={stageAura}
+                    showControls={false}
+                  />
+                </div>
+                <div className="pim-turn-bar" role="group" aria-label="Xoay góc nhìn">
+                  {TURN_DIRS.map((d) => (
+                    <button
+                      key={d.dir}
+                      type="button"
+                      className={dir === d.dir ? 'on' : ''}
+                      onClick={() => {
+                        sfx.click();
+                        setDir(d.dir);
+                      }}
+                    >
+                      {d.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              <div className="pim-id-block">
-                <div className="pim-name-row">
-                  <h3 title={profile.name}>{profile.name}</h3>
-                  <span className="pim-lv">Lv.{profile.level}</span>
-                  {isViewingSelf && <span className="pim-self-tag">BẠN</span>}
+              {/* Khối định danh gọn đẹp — KHÔNG hiện Lv. */}
+              <div className="pim-identity">
+                <h2 className="pim-name" title={profile.name}>
+                  {profile.name}
+                </h2>
+
+                <div className="pim-badge-line">
+                  {activeTitleDef ? (
+                    <TitleBadge title={activeTitleDef} size="md" />
+                  ) : league ? (
+                    <span className="pim-league-rib" style={{ color: league.color, borderColor: `${league.color}66` }}>
+                      {league.emblem} {league.shortName}
+                    </span>
+                  ) : null}
+
+                  {affinityInfo && (
+                    <span
+                      className="pim-aff-rib"
+                      style={{ color: affinityInfo.color, borderColor: `${affinityInfo.color}66` }}
+                      title={affinityInfo.perk}
+                    >
+                      {affinityInfo.emoji} {affinityInfo.name} · {fmt(profile.affinityXp ?? 0)}💖
+                    </span>
+                  )}
                 </div>
 
-                {!isViewingSelf && targetPresence && (
-                  <span className={`pim-live-tag ${targetPresence.online ? 'on' : 'off'}`}>
-                    {targetPresence.statusLabel}
-                  </span>
-                )}
-
-                {affinityInfo && (
-                  <span
-                    className="pim-aff-pill"
-                    style={{ color: affinityInfo.color, borderColor: `${affinityInfo.color}66` }}
-                    title={affinityInfo.perk}
-                  >
-                    {affinityInfo.emoji} Thân Mật Lv.{affinityInfo.level} · {affinityInfo.name} ({fmt(profile.affinityXp ?? 0)}💖)
-                  </span>
-                )}
-
-                {activeTitleDef && (
-                  <span
-                    className="pim-title-rib"
-                    style={{
-                      color: TIER_COLOR[activeTitleDef.tier],
-                      borderColor: `${TIER_COLOR[activeTitleDef.tier]}88`,
-                    }}
-                  >
-                    {activeTitleDef.tier === 'mythic' ? `👑 ${activeTitleDef.name}` : `« ${activeTitleDef.name} »`}
-                  </span>
-                )}
-
-                {profile.topBadges.length > 0 && (
-                  <div className="pim-top-badges">
-                    {profile.topBadges.slice(0, 3).map((b) => (
-                      <span key={b} className="pim-top-badge">
-                        {b}
-                      </span>
-                    ))}
-                  </div>
-                )}
+                <div className="pim-meta-strip">
+                  <span>❤️ {fmt(profile.likesCount)} tim</span>
+                  {profile.weekPoints > 0 && <span>⭐ {fmt(profile.weekPoints)}đ tuần</span>}
+                  {profile.comboBest > 0 && <span>🔥 ×{profile.comboBest}</span>}
+                </div>
               </div>
 
-              {/* Social Actions (Hidden when viewing self) */}
+              {/* Thanh thao tác thông minh gọn gàng */}
               {!isViewingSelf && (
-                <div className="pim-social-actions">
-                  {isTargetOnline && (
-                    <div className="pim-online-split">
+                <div className="pim-actions">
+                  <div className="pim-cta-row">
+                    {profile.friendStatus === 'pending_received' ? (
+                      <div className="pim-split-2">
+                        <button
+                          type="button"
+                          className="pim-cta accept"
+                          disabled={busyFriend}
+                          onClick={() => void handleFriendPrimary()}
+                        >
+                          ✅ Đồng Ý
+                        </button>
+                        <button
+                          type="button"
+                          className="pim-cta decline"
+                          disabled={busyFriend}
+                          onClick={() => void handleDeclineIncoming()}
+                          title="Từ chối"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ) : (
                       <button
                         type="button"
-                        className="pim-btn accept"
-                        onClick={handleWarpToTarget}
-                        title={`Dịch chuyển sang gặp ${profile.name}`}
+                        className={`pim-cta fr st-${profile.friendStatus} ${confirmUnfriend ? 'confirm' : ''}`}
+                        disabled={busyFriend}
+                        onClick={() => void handleFriendPrimary()}
                       >
-                        📍 Sang Gặp
+                        {profile.friendStatus === 'none'
+                          ? '➕ Kết Bạn'
+                          : profile.friendStatus === 'pending_sent'
+                            ? '⏳ Đã Gửi'
+                            : confirmUnfriend
+                              ? '✕ Xác Nhận Hủy'
+                              : '💚 Bạn Bè'}
                       </button>
+                    )}
+                  </div>
+
+                  {/* Dãy nút tương tác nhanh dạng lưới icon mượt mà */}
+                  <div className="pim-quick-dock">
+                    {liveInfo.online && (
                       <button
                         type="button"
-                        className="pim-btn live-pvp"
+                        className="pim-qbtn em"
+                        onClick={handleWarpToTarget}
+                        title={liveInfo.sameMap ? `Tới ngay cạnh ${profile.name}` : `Dịch chuyển sang bản đồ của ${profile.name}`}
+                      >
+                        <i>📍</i>
+                        <span>{liveInfo.sameMap ? 'Tới Cạnh' : 'Sang Gặp'}</span>
+                      </button>
+                    )}
+                    {liveInfo.online && (
+                      <button
+                        type="button"
+                        className="pim-qbtn sky"
                         onClick={() => {
                           sfx.open();
                           sendFishingInvite(profile.userId, profile.name);
                         }}
-                        title={`Rủ ${profile.name} tới câu cá cùng bạn`}
+                        title={`Rủ ${profile.name} đi câu cùng`}
                       >
-                        🎣 Rủ Câu
+                        <i>🎣</i>
+                        <span>Rủ Câu</span>
                       </button>
-                    </div>
-                  )}
-
-                  <div className="pim-online-split">
+                    )}
+                    {liveInfo.online && (
+                      <button
+                        type="button"
+                        className="pim-qbtn teal"
+                        onClick={() => {
+                          sfx.open();
+                          inviteToParty(profile.userId, profile.name);
+                        }}
+                        title="Mời vào Tổ Đội Câu Cá (+15% Hiếm · +15% Vàng)"
+                      >
+                        <i>🤝</i>
+                        <span>Tổ Đội</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="pim-btn duel"
-                      onClick={() => {
-                        const stake = gGold >= 500 ? 500 : 0;
-                        sfx.open();
-                        const nowMs = Date.now();
-                        const curMap = worldInfo.map || useGame.getState().game.player.map || 'lake';
-                        const tx = Math.max(2, Math.round(worldInfo.px > 0 ? worldInfo.px : useGame.getState().game.player.x / 16));
-                        const ty = Math.max(2, Math.round(worldInfo.py > 0 ? worldInfo.py : useGame.getState().game.player.y / 16));
-                        const zone = detectFishingZone(curMap, tx, ty);
-                        const duel = buildDuelOpponentFromProfile(profile, stake);
-                        onClose();
-                        bus.emit('fishing', {
-                          privatePond: false,
-                          night: isNight(nowMs),
-                          rain: isRaining(nowMs),
-                          zoneId: zone.id,
-                          duel,
-                        });
-                      }}
-                      title="Thách đấu câu cá 1v1 (3 lượt) ngay với cần thủ này!"
-                    >
-                      ⚔️ Đấu 1v1
-                    </button>
-                    <button
-                      type="button"
-                      className="pim-btn party-inv"
+                      className="pim-qbtn violet"
                       onClick={() => {
                         sfx.click();
                         onClose();
                         bus.emit('friends_tab', { tab: 'chat', dmUserId: profile.userId });
                       }}
-                      title={`Nhắn riêng 1-1 cho ${profile.name}`}
+                      title={`Nhắn riêng cho ${profile.name}`}
                     >
-                      💬 Nhắn Riêng
+                      <i>💬</i>
+                      <span>Nhắn Tin</span>
+                    </button>
+                    {profile.friendStatus === 'accepted' && (
+                      <button
+                        type="button"
+                        className={`pim-qbtn gold ${profile.giftSentToday ? 'done' : ''}`}
+                        disabled={busyGift || profile.giftSentToday}
+                        onClick={() => void handleQuickGift()}
+                        title={profile.giftSentToday ? 'Hôm nay đã tặng quà' : 'Tặng quà tình bạn (-150🪙 · +15 Thân Mật)'}
+                      >
+                        <i>{profile.giftSentToday ? '✅' : '🎁'}</i>
+                        <span>{profile.giftSentToday ? 'Đã Tặng' : 'Tặng Quà'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={`pim-qbtn rose ${profile.isLikedByMe ? 'on' : ''} ${likePop ? 'pop' : ''}`}
+                      disabled={busyLike}
+                      onClick={() => void handleToggleLike()}
+                      title={profile.isLikedByMe ? 'Bỏ thả tim' : `Thả tim cho ${profile.name}`}
+                    >
+                      <i>{profile.isLikedByMe ? '💖' : '🤍'}</i>
+                      <span>{profile.isLikedByMe ? 'Đã Thích' : 'Thả Tim'}</span>
                     </button>
                   </div>
-
-                  {isTargetOnline && (
-                    <div className="pim-online-split">
-                      <button
-                        type="button"
-                        className="pim-btn live-pvp"
-                        onClick={() => {
-                          const stake = gGold >= 500 ? 500 : 0;
-                          sfx.open();
-                          const opp = buildDuelOpponentFromProfile(profile, stake);
-                          sendPvpDuelInvite(profile.userId, profile.name, stake, opp);
-                          onClose();
-                        }}
-                        title="Gửi lời mời Thách Đấu 1v1 Trực Tuyến (Live Realtime)"
-                      >
-                        ⚡ 1v1 Live
-                      </button>
-                      <button
-                        type="button"
-                        className="pim-btn party-inv"
-                        onClick={() => {
-                          sfx.open();
-                          inviteToParty(profile.userId, profile.name);
-                        }}
-                        title="Mời gia nhập Tổ Đội Câu Cá (+15% Hiếm · +15% Vàng)"
-                      >
-                        🤝 Tổ Đội
-                      </button>
-                    </div>
-                  )}
-
-                  {profile.friendStatus === 'accepted' && (
-                    <button
-                      type="button"
-                      className={`pim-btn ${profile.giftSentToday ? 'friend st-pending_sent' : 'duel'}`}
-                      disabled={busyGift || profile.giftSentToday}
-                      onClick={() => void handleQuickGift()}
-                    >
-                      {profile.giftSentToday ? '✅ Đã Tặng Quà Hôm Nay' : '🎁 Tặng Quà Miễn Phí (+15 💖)'}
-                    </button>
-                  )}
-
-                  {profile.friendStatus === 'pending_received' ? (
-                    <div className="pim-friend-split">
-                      <button
-                        type="button"
-                        className="pim-btn accept"
-                        disabled={busyFriend}
-                        onClick={() => void handleFriendPrimary()}
-                      >
-                        ✅ Đồng Ý
-                      </button>
-                      <button
-                        type="button"
-                        className="pim-btn decline"
-                        disabled={busyFriend}
-                        onClick={() => void handleDeclineIncoming()}
-                        title="Từ chối lời mời"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      className={`pim-btn friend st-${profile.friendStatus} ${confirmUnfriend ? 'confirm' : ''}`}
-                      disabled={busyFriend}
-                      onClick={() => void handleFriendPrimary()}
-                    >
-                      {profile.friendStatus === 'none'
-                        ? '➕ Kết Bạn'
-                        : profile.friendStatus === 'pending_sent'
-                          ? '⏳ Đã Gửi (Thu hồi)'
-                          : confirmUnfriend
-                            ? '✕ Bấm Lần Nữa Để Hủy Bạn'
-                            : '💚 Bạn Bè'}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    className={`pim-btn like ${profile.isLikedByMe ? 'on' : ''} ${likePop ? 'pop' : ''}`}
-                    disabled={busyLike}
-                    onClick={() => void handleToggleLike()}
-                  >
-                    <span>{profile.isLikedByMe ? '💖' : '🤍'}</span>
-                    <span>{profile.isLikedByMe ? `Đã Thích (${fmt(profile.likesCount)})` : `Thả Tim (${fmt(profile.likesCount)})`}</span>
-                  </button>
-                </div>
-              )}
-
-              {isViewingSelf && (
-                <div className="pim-self-likes">
-                  ❤️ {fmt(profile.likesCount)} lượt thả tim · ⭐ {fmt(profile.weekPoints)}đ tuần
                 </div>
               )}
             </aside>
 
-            {/* ==================== RIGHT COMPETITIVE SHOWCASE COLUMN ==================== */}
-            <section className="pim-right">
-              {/* 1. ⚔️ Head-to-Head Rivalry Comparison */}
-              <div className="pim-card">
-                <div className="pim-card-head">
-                  <h4>{isViewingSelf ? '📊 Chỉ Số Của Bạn' : '⚔️ So Sánh Với Bạn'}</h4>
-                  {!isViewingSelf && (
-                    <div className="pim-legend">
-                      <span className="lg-them">● {profile.name}</span>
-                      <span className="lg-me">● Bạn</span>
-                    </div>
-                  )}
+            {/* ==================== RIGHT: SLEEK ANGLER SHOWCASE DECK ==================== */}
+            <section className="pim-deck">
+              {/* 1. Bộ 3 Chỉ Số Câu Cá Nổi Bật (Gọn, không rối thanh so sánh) */}
+              <div className="pim-stat-trio">
+                <div className="pim-stat-card">
+                  <div className="pim-st-top">
+                    <span>🐟 Cá Đã Câu</span>
+                    {cmpTag(myFish, profile.fishCount)}
+                  </div>
+                  <b className="pim-st-val">{fmt(profile.fishCount)}</b>
                 </div>
 
-                <div className="pim-h2h-list">
-                  {h2hRows.map((row) => {
-                    const maxVal = Math.max(1, row.theirs, row.mine);
-                    const theirPct = Math.max(6, Math.round((row.theirs / maxVal) * 100));
-                    const myPct = Math.max(6, Math.round((row.mine / maxVal) * 100));
-                    const diff = row.mine - row.theirs;
-                    const verdict = diff > 0 ? 'win' : diff < 0 ? 'lose' : 'tie';
+                <div className="pim-stat-card">
+                  <div className="pim-st-top">
+                    <span>📖 Loài Mở</span>
+                    {cmpTag(mySpecies, profile.speciesCount)}
+                  </div>
+                  <b className="pim-st-val">{fmt(profile.speciesCount)}</b>
+                </div>
 
-                    return (
-                      <div key={row.label} className="pim-h2h-row">
-                        <div className="pim-h2h-top">
-                          <span className="pim-h2h-lbl">
-                            {row.icon} {row.label}
-                          </span>
-                          <div className="pim-h2h-vals">
-                            <b className="val-them">
-                              {fmt(row.theirs)}
-                              {row.suffix}
-                            </b>
-                            {!isViewingSelf && (
-                              <>
-                                <em className="val-vs">vs</em>
-                                <b className={`val-me ${verdict}`}>
-                                  {fmt(row.mine)}
-                                  {row.suffix}
-                                </b>
-                                <span className={`pim-verdict ${verdict}`}>
-                                  {verdict === 'win' ? 'Hơn' : verdict === 'lose' ? 'Kém' : 'Hòa'}
-                                </span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="pim-bars">
-                          <div className="pim-bar-track">
-                            <div className="pim-bar-fill them" style={{ width: `${theirPct}%` }} />
-                          </div>
-                          {!isViewingSelf && (
-                            <div className="pim-bar-track">
-                              <div className={`pim-bar-fill me ${verdict}`} style={{ width: `${myPct}%` }} />
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
+                <div className="pim-stat-card is-accent">
+                  <div className="pim-st-top">
+                    <span>📏 Kỷ Lục</span>
+                    {cmpTag(myBiggestCm, profile.biggestCm)}
+                  </div>
+                  <b className="pim-st-val">
+                    {profile.biggestCm > 0 ? `${profile.biggestCm.toFixed(1)}cm` : '—'}
+                  </b>
                 </div>
               </div>
 
-              {/* 2. 🎣 Equipped Fishing Gear (Rod + Enchant + Reel + Bobber) */}
-              <div className="pim-card">
-                <div className="pim-card-head">
-                  <h4>🎣 Đồ Câu Đang Dùng</h4>
+              {/* 2. Bộ Đồ Câu Chuyên Dụng */}
+              <div className="pim-panel">
+                <div className="pim-panel-head">
+                  <h4>🎣 Bộ Đồ Câu</h4>
                   {rodDef && (
-                    <span className="pim-rar-tag" style={{ color: RARITY_COLOR[rodDef.rarity], borderColor: `${RARITY_COLOR[rodDef.rarity]}66` }}>
-                      {rodDef.rarity}
+                    <span
+                      className="pim-rar-pill"
+                      style={{ color: RARITY_COLOR[rodDef.rarity], borderColor: `${RARITY_COLOR[rodDef.rarity]}66` }}
+                    >
+                      {RARITY_NAME[rodDef.rarity]} · {rodDef.rarity}
                     </span>
                   )}
                 </div>
 
-                <div className="pim-gear-grid">
-                  <div className="pim-gear-rod">
-                    <div className="pim-gear-art">
+                <div className="pim-arsenal">
+                  <div
+                    className="pim-rod-hero"
+                    style={
+                      rodDef
+                        ? ({ ['--rc' as string]: RARITY_COLOR[rodDef.rarity] } as CSSProperties)
+                        : undefined
+                    }
+                  >
+                    <div className="pim-rod-art">
                       <RodVisual
                         rodId={profile.rodId}
                         rarity={rodDef?.rarity ?? 'N'}
-                        width={76}
-                        height={42}
-                        animated
+                        width={84}
+                        height={46}
+                        animated={false}
                         reelId={profile.reelId}
                       />
                     </div>
-                    <div className="pim-gear-meta">
+                    <div className="pim-rod-info">
                       <b>{rodDef?.name ?? 'Cần Tre'}</b>
-                      <div className="pim-gear-tags">
-                        {profile.rodEnchant ? (
-                          <RodEnchantBadge enchantId={profile.rodEnchant} size="xs" showRarity />
-                        ) : (
-                          <span className="pim-no-enc">Chưa phù phép</span>
-                        )}
-                      </div>
+                      {profile.rodEnchant ? (
+                        <RodEnchantBadge enchantId={profile.rodEnchant} size="xs" showRarity />
+                      ) : (
+                        <small>Chưa phù phép</small>
+                      )}
                     </div>
                   </div>
 
-                  <div className="pim-gear-sub" title={reelDef?.name ?? 'Máy câu'}>
-                    <ReelVisual reelId={profile.reelId} size={30} />
-                    <span>{reelDef?.name ?? 'Guồng Gỗ'}</span>
-                  </div>
-
-                  <div className="pim-gear-sub" title={bobberDef?.name ?? 'Phao câu'}>
-                    <BobberVisual bobberId={profile.bobberId} size={28} animated />
-                    <span>{bobberDef?.name ?? 'Phao Tròn'}</span>
+                  <div className="pim-tackle-pair">
+                    <div className="pim-tackle-chip" title={reelDef?.name ?? 'Máy câu'}>
+                      <ReelVisual reelId={profile.reelId} size={30} />
+                      <div>
+                        <small>Máy câu</small>
+                        <b>{reelDef?.name ?? 'Guồng Gỗ'}</b>
+                      </div>
+                    </div>
+                    <div className="pim-tackle-chip" title={bobberDef?.name ?? 'Phao câu'}>
+                      <BobberVisual bobberId={profile.bobberId} size={28} animated={false} />
+                      <div>
+                        <small>Phao câu</small>
+                        <b>{bobberDef?.name ?? 'Phao Tròn'}</b>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
 
-              {/* 3. 👗 Equipped Fashion Grid */}
-              <div className="pim-card">
-                <div className="pim-card-head">
-                  <h4>👗 Trang Phục Đang Mặc ({equippedList.length})</h4>
+              {/* 3. Phong Cách Thời Trang */}
+              <div className="pim-panel">
+                <div className="pim-panel-head">
+                  <h4>👗 Trang Phục ({equippedList.length})</h4>
+                  {profile.aquariumCount > 0 && (
+                    <span className="pim-sub-tag">🏛️ Thủy cung {profile.aquariumCount} cá</span>
+                  )}
                 </div>
+
                 {equippedList.length === 0 ? (
-                  <div className="pim-empty-inline">Đang mặc trang phục mặc định.</div>
+                  <div className="pim-clean-note">✨ Đang diện phong cách tối giản tự nhiên.</div>
                 ) : (
-                  <div className="pim-cos-grid">
+                  <div className="pim-style-grid">
                     {equippedList.map((item) => {
                       const col = RARITY_COLOR[item.rarity];
                       return (
                         <div
                           key={item.slot}
-                          className="pim-cos-tile"
+                          className="pim-style-tile"
                           style={{ ['--rc' as string]: col } as CSSProperties}
-                          title={`${item.name} [${RARITY_NAME[item.rarity]}] (${item.label})`}
+                          title={`${item.name} [${RARITY_NAME[item.rarity]}]`}
                         >
-                          <CosmeticThumb kind={item.slot} id={item.id} size={42} />
-                          <span className="pim-cos-lbl">{item.label}</span>
+                          <CosmeticThumb kind={item.slot} id={item.id} size={40} />
+                          <b className="pim-style-name">{item.name}</b>
                         </div>
                       );
                     })}
@@ -777,82 +939,78 @@ export function PlayerInspectModal({
                 )}
               </div>
 
-              {/* 4. 🏆 Achievements, Biggest Catch, Titles & Pinned Moments */}
-              <div className="pim-card">
-                <div className="pim-card-head">
-                  <h4>🏆 Thành Tích &amp; Kỷ Lục</h4>
-                  <div className="pim-ach-pills">
-                    <span>🔥 ×{profile.comboBest}</span>
-                    <span>🏛️ {profile.aquariumCount} cá</span>
-                  </div>
-                </div>
-
-                <div className="pim-record-row">
-                  <div className="pim-big-fish">
-                    {bigFishDef ? (
-                      <FishVisual fish={bigFishDef} width={88} height={50} animated />
-                    ) : (
-                      <span className="pim-big-ico">🐋</span>
+              {/* 4. Kỷ Lục & Dấu Ấn Vinh Danh (Ẩn phần rỗng để thẻ luôn gọn gàng, đẹp mắt) */}
+              {hasTrophySection ? (
+                <div className="pim-panel is-trophy">
+                  <div className="pim-panel-head">
+                    <h4>🏆 Kỷ Lục &amp; Vinh Danh</h4>
+                    {profile.biggestCm > 0 && (
+                      <span className="pim-sub-tag gold">⚖️ {fishKg(profile.biggestCm)}kg</span>
                     )}
-                    <div className="pim-big-meta">
-                      <small>Kỷ lục lớn nhất</small>
-                      <b>{profile.biggestFishName || bigFishDef?.name || 'Chưa có kỷ lục'}</b>
-                      <span>
-                        {profile.biggestCm > 0
-                          ? `📏 ${profile.biggestCm.toFixed(1)}cm · ⚖️ ${fishKg(profile.biggestCm)}kg`
-                          : '—'}
-                      </span>
-                    </div>
                   </div>
+
+                  {profile.biggestCm > 0 && (
+                    <div className="pim-big-catch">
+                      <div className="pim-big-art">
+                        {bigFishDef ? (
+                          <FishVisual fish={bigFishDef} width={92} height={52} />
+                        ) : (
+                          <span className="pim-big-emoji">🐋</span>
+                        )}
+                      </div>
+                      <div className="pim-big-info">
+                        <small>KỶ LỤC LỚN NHẤT</small>
+                        <b>{profile.biggestFishName || bigFishDef?.name || 'Cự Ngư Kỷ Lục'}</b>
+                        <span>📏 {profile.biggestCm.toFixed(1)}cm · ⚖️ {fishKg(profile.biggestCm)}kg</span>
+                      </div>
+                    </div>
+                  )}
 
                   {titleBadges.length > 0 && (
-                    <div className="pim-titles-wrap">
+                    <div className="pim-titles-strip">
                       {titleBadges.map((t) => (
-                        <span
-                          key={t.id}
-                          className="pim-title-chip"
-                          style={{
-                            color: TIER_COLOR[t.tier],
-                            borderColor: `${TIER_COLOR[t.tier]}66`,
-                          }}
-                          title={`${t.name} — ${t.desc}`}
-                        >
-                          {t.tier === 'mythic' ? '👑 ' : ''}
-                          {t.name}
-                        </span>
+                        <TitleBadge key={t.id} title={t} size="xs" />
                       ))}
                     </div>
                   )}
-                </div>
 
-                {profile.pinnedMoments.length > 0 && (
-                  <div className="pim-moments-row">
-                    {profile.pinnedMoments.slice(0, 3).map((m) => {
-                      const mut = m.mutation ? FISH_MUTATIONS[m.mutation] : null;
-                      const fDef = m.fishId ? FISH_BY_ID[m.fishId] : null;
-                      return (
-                        <div
-                          key={m.id}
-                          className="pim-moment-chip"
-                          style={mut ? ({ ['--mc' as string]: mut.color } as CSSProperties) : undefined}
-                          title={`${m.title} — ${m.caption}`}
-                        >
-                          <div className="pim-mom-art">
-                            {fDef ? <FishVisual fish={fDef} width={44} height={26} /> : <span>{m.fishEmoji || '🏆'}</span>}
+                  {profile.pinnedMoments.length > 0 && (
+                    <div className="pim-moments-grid">
+                      {profile.pinnedMoments.slice(0, 3).map((m) => {
+                        const mut = m.mutation ? FISH_MUTATIONS[m.mutation] : null;
+                        const fDef = m.fishId ? FISH_BY_ID[m.fishId] : null;
+                        return (
+                          <div
+                            key={m.id}
+                            className="pim-moment-card"
+                            style={mut ? ({ ['--mc' as string]: mut.color } as CSSProperties) : undefined}
+                            title={`${m.title} — ${m.caption}`}
+                          >
+                            <div className="pim-mom-art">
+                              {fDef ? <FishVisual fish={fDef} width={44} height={26} /> : <span>{m.fishEmoji || '🏆'}</span>}
+                            </div>
+                            <div className="pim-mom-txt">
+                              <b>{m.title}</b>
+                              <small>
+                                {m.cm ? `${m.cm.toFixed(1)}cm` : m.zoneName || 'Khoảnh khắc'}
+                                {mut ? ` · ${mut.emoji}` : ''}
+                              </small>
+                            </div>
                           </div>
-                          <div className="pim-mom-meta">
-                            <b>{m.title}</b>
-                            <small>
-                              {m.cm ? `${m.cm.toFixed(1)}cm` : m.zoneName || 'Khoảnh khắc'}
-                              {mut ? ` · ${mut.emoji}` : ''}
-                            </small>
-                          </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="pim-fresh-banner">
+                  <span>🌊</span>
+                  <div>
+                    <b>Cần thủ mới ra khơi</b>
+                    <small>Hãy kết bạn, rủ đi câu hoặc lập Tổ Đội cùng nhau chinh phục hồ cá nhé!</small>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
             </section>
           </div>
         )}
@@ -868,9 +1026,7 @@ const INSPECT_MODAL_CSS = `
   position: fixed;
   inset: 0;
   z-index: 95;
-  background: rgba(2, 6, 23, 0.78);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: radial-gradient(circle at 50% 25%, rgba(10, 22, 48, 0.8), rgba(2, 6, 18, 0.92));
   display: grid;
   place-items: center;
   padding:
@@ -878,7 +1034,7 @@ const INSPECT_MODAL_CSS = `
     calc(12px + env(safe-area-inset-right))
     calc(12px + env(safe-area-inset-bottom))
     calc(12px + env(safe-area-inset-left));
-  animation: pimFade 0.16s ease-out;
+  animation: pimFade 0.14s ease-out;
 }
 @keyframes pimFade {
   from { opacity: 0; }
@@ -887,804 +1043,773 @@ const INSPECT_MODAL_CSS = `
 
 .pim-shell {
   position: relative;
-  width: min(860px, 94vw);
-  max-height: min(740px, 90vh);
-  max-height: min(740px, calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
-  border-radius: 22px;
-  background: linear-gradient(175deg, rgba(13, 22, 42, 0.98) 0%, rgba(7, 12, 26, 0.99) 100%);
-  border: 1px solid rgba(250, 204, 21, 0.36);
+  width: min(900px, 95vw);
+  max-height: min(740px, calc(100dvh - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+  border-radius: 24px;
+  background:
+    radial-gradient(ellipse 68% 42% at 22% 0%, var(--pim-surf, rgba(45, 212, 191, 0.12)), transparent 65%),
+    radial-gradient(ellipse 52% 38% at 88% 100%, rgba(56, 189, 248, 0.08), transparent 64%),
+    linear-gradient(172deg, #0b1428 0%, #070d1c 56%, #050914 100%);
+  border: 1px solid color-mix(in srgb, var(--pim-acc, #38bdf8) 44%, rgba(255, 255, 255, 0.14));
   box-shadow:
-    0 32px 84px rgba(0, 0, 0, 0.78),
-    0 0 40px rgba(14, 165, 233, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    0 28px 80px rgba(0, 0, 0, 0.84),
+    0 0 42px var(--pim-glow, rgba(56, 189, 248, 0.22)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
   color: #f8fafc;
   font-family: var(--font-ui, 'Be Vietnam Pro', system-ui, sans-serif);
-  overflow: hidden;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  animation: pimPop 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes pimPop {
+  from { opacity: 0; transform: translateY(10px) scale(0.975); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.pim-rim-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  background: linear-gradient(90deg, transparent 0%, var(--pim-acc, #38bdf8) 28%, var(--pim-acc2, #fde047) 68%, transparent 100%);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.pim-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(4, 9, 20, 0.56);
+  flex-shrink: 0;
+}
+.pim-top-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.pim-tier-crest {
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #04101f;
+  background: linear-gradient(135deg, var(--pim-acc, #38bdf8), var(--pim-acc2, #fde047));
+  padding: 3.5px 10px;
+  border-radius: 999px;
+  box-shadow: 0 0 14px var(--pim-glow, rgba(56, 189, 248, 0.32));
+  white-space: nowrap;
+}
+.pim-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 3px 10px;
+  border-radius: 999px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pim-live-pill.on {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+.pim-live-pill.off {
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #94a3b8;
+}
+.pim-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: currentColor;
+}
+.pim-live-pill.on .pim-live-dot {
+  box-shadow: 0 0 8px #34d399;
+}
+.pim-self-pill {
+  font-size: 11px;
+  font-weight: 800;
+  color: #bae6fd;
+  background: rgba(14, 165, 233, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  padding: 3px 10px;
+  border-radius: 999px;
 }
 
 .pim-close {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 6;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  border: 1px solid rgba(250, 204, 21, 0.36);
-  background: rgba(15, 23, 42, 0.9);
-  color: #fef3c7;
-  font-size: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 23, 42, 0.85);
+  color: #f8fafc;
+  font-size: 14px;
   font-weight: 900;
-  cursor: pointer;
   display: grid;
   place-items: center;
-  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.16s ease, background 0.14s ease, border-color 0.14s ease;
 }
 .pim-close:hover {
-  transform: scale(1.08) rotate(90deg);
-  border-color: #fde047;
-  background: rgba(250, 204, 21, 0.25);
+  background: rgba(244, 63, 94, 0.32);
+  border-color: rgba(251, 113, 133, 0.72);
+  transform: scale(1.06) rotate(90deg);
 }
 
 .pim-loading {
-  min-height: 340px;
+  min-height: 300px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 12px;
-  color: #cbd5e1;
-  font-size: 13.5px;
+  color: #bae6fd;
+  padding: 20px;
 }
 .pim-spinner {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  border: 3px solid rgba(56, 189, 248, 0.25);
-  border-top-color: #fbbf24;
-  animation: pimSpin 0.8s linear infinite;
+  border: 3px solid rgba(56, 189, 248, 0.2);
+  border-top-color: var(--pim-acc, #38bdf8);
+  animation: pimSpin 0.7s linear infinite;
 }
-@keyframes pimSpin {
-  to { transform: rotate(360deg); }
-}
+@keyframes pimSpin { to { transform: rotate(360deg); } }
 
-.pim-grid {
+.pim-body {
   display: grid;
-  grid-template-columns: 274px minmax(0, 1fr);
+  grid-template-columns: 296px minmax(0, 1fr);
   gap: 14px;
-  padding: 16px;
-  min-height: 0;
+  padding: 14px 16px 16px;
   overflow-y: auto;
-  touch-action: pan-y;
-  -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.34) transparent;
 }
 
-/* ---- Left Showcase Column ---- */
-.pim-left {
+/* ==================== LEFT HERO COLUMN ==================== */
+.pim-hero-col {
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 12px;
-  border-radius: 16px;
-  background: linear-gradient(180deg, rgba(20, 32, 60, 0.82), rgba(9, 15, 32, 0.94));
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 20px;
+  background:
+    radial-gradient(ellipse 95% 48% at 50% 8%, var(--pim-surf, rgba(56, 189, 248, 0.12)), transparent 65%),
+    linear-gradient(180deg, rgba(16, 26, 48, 0.88), rgba(6, 11, 24, 0.96));
+  border: 1px solid color-mix(in srgb, var(--pim-acc, #38bdf8) 28%, rgba(255, 255, 255, 0.1));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .pim-stage {
   position: relative;
-  min-height: 236px;
-  border-radius: 14px;
-  background: radial-gradient(ellipse 80% 72% at 50% 62%, rgba(56, 189, 248, 0.20), rgba(8, 14, 30, 0.92));
-  border: 1px solid rgba(125, 211, 252, 0.24);
+  min-height: 226px;
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--pim-acc, #38bdf8) 20%, transparent), transparent 68%),
+    linear-gradient(180deg, #091326 0%, #040915 100%);
+  border: 1px solid color-mix(in srgb, var(--pim-acc, #38bdf8) 32%, rgba(255, 255, 255, 0.1));
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
-  padding: 14px 8px 10px;
+  padding: 10px 8px 8px;
   overflow: hidden;
 }
-.pim-stage-glow {
+.pim-stage-beam {
   position: absolute;
-  bottom: 24px;
-  width: 170px;
-  height: 54px;
-  border-radius: 50%;
-  background: radial-gradient(ellipse, rgba(250, 204, 21, 0.24), transparent 72%);
+  top: -18px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 78%;
+  height: 76%;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--pim-acc, #38bdf8) 26%, transparent) 0%, transparent 100%);
+  clip-path: polygon(22% 0%, 78% 0%, 100% 100%, 0% 100%);
   pointer-events: none;
 }
-
-.pim-dir-bar {
-  position: relative;
-  z-index: 4;
-  display: inline-grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.68);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  margin-top: 4px;
+.pim-stage-pedestal {
+  position: absolute;
+  bottom: 34px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 148px;
+  height: 26px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--pim-acc, #38bdf8) 42%, transparent) 0%, transparent 72%);
+  border: 1px solid color-mix(in srgb, var(--pim-acc, #38bdf8) 45%, transparent);
+  pointer-events: none;
 }
-.pim-dir-bar button {
+.pim-doll-wrap {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  margin-bottom: 6px;
+}
+
+.pim-turn-bar {
+  position: relative;
+  z-index: 3;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  width: 100%;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.pim-turn-bar button {
   border: none;
-  border-radius: 999px;
-  padding: 3px 11px;
+  border-radius: 7px;
+  padding: 4px 2px;
   background: transparent;
   color: #94a3b8;
   font: inherit;
-  font-size: 10.5px;
+  font-size: 10.8px;
   font-weight: 800;
   cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
 }
-.pim-dir-bar button.on {
-  background: linear-gradient(135deg, #0ea5e9, #14b8a6);
-  color: #ffffff;
+.pim-turn-bar button.on {
+  background: linear-gradient(135deg, var(--pim-acc, #0ea5e9), var(--pim-acc2, #14b8a6));
+  color: #04101f;
 }
 
-.pim-id-block {
+.pim-identity {
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
   gap: 6px;
 }
-.pim-name-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  max-width: 100%;
-}
-.pim-name-row h3 {
+.pim-name {
   margin: 0;
-  font-size: 16.5px;
+  font-size: 19px;
   font-weight: 900;
-  color: #ffffff;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.pim-lv {
-  font-size: 10.5px;
-  font-weight: 900;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(250, 204, 21, 0.20);
-  border: 1px solid rgba(250, 204, 21, 0.45);
-  color: #fde047;
-  flex-shrink: 0;
-}
-.pim-self-tag {
-  font-size: 9.5px;
-  font-weight: 900;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, #0ea5e9, #14b8a6);
-  color: #ffffff;
-  flex-shrink: 0;
-}
-.pim-title-rib {
-  font-size: 11px;
-  font-weight: 800;
-  padding: 2.5px 10px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.56);
-  border: 1px solid rgba(250, 204, 21, 0.45);
+  letter-spacing: -0.01em;
+  background: linear-gradient(180deg, #ffffff 0%, #fef3c7 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
   max-width: 100%;
-  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.pim-top-badges {
+.pim-badge-line {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
 }
-.pim-top-badge {
-  font-size: 10px;
+.pim-title-rib,
+.pim-league-rib,
+.pim-aff-rib {
+  font-size: 11px;
   font-weight: 800;
-  padding: 2px 8px;
+  padding: 2.5px 9px;
   border-radius: 999px;
-  background: linear-gradient(135deg, rgba(251, 191, 36, 0.22), rgba(168, 85, 247, 0.22));
-  border: 1px solid rgba(251, 191, 36, 0.44);
-  color: #fef3c7;
+  background: rgba(2, 6, 23, 0.68);
+  border: 1px solid currentColor;
 }
-
-.pim-social-actions {
+.pim-meta-strip {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: auto;
-}
-.pim-friend-split {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 6px;
-}
-.pim-btn {
-  display: inline-flex;
-  align-items: center;
+  flex-wrap: wrap;
   justify-content: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 12px;
-  border-radius: 11px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  font: inherit;
-  font-size: 12.2px;
-  font-weight: 800;
-  cursor: pointer;
-  transition: transform 0.14s ease, filter 0.14s ease, background 0.15s ease;
-}
-.pim-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-  filter: brightness(1.08);
-}
-.pim-btn:disabled {
-  opacity: 0.6;
-  cursor: progress;
-}
-.pim-btn.st-none {
-  background: linear-gradient(135deg, #0ea5e9, #14b8a6);
-  border-color: rgba(125, 211, 252, 0.6);
-  color: #ffffff;
-}
-.pim-btn.st-pending_sent {
-  background: rgba(245, 158, 11, 0.18);
-  border-color: rgba(251, 191, 36, 0.5);
-  color: #fde68a;
-}
-.pim-btn.st-accepted {
-  background: rgba(16, 185, 129, 0.20);
-  border-color: rgba(52, 211, 153, 0.52);
-  color: #a7f3d0;
-}
-.pim-btn.st-accepted.confirm {
-  background: rgba(244, 63, 94, 0.26);
-  border-color: rgba(251, 113, 133, 0.72);
-  color: #ffe4e6;
-}
-.pim-btn.accept {
-  background: linear-gradient(135deg, #10b981, #059669);
-  border-color: rgba(110, 231, 183, 0.6);
-  color: #ffffff;
-}
-.pim-btn.decline {
-  width: 36px;
-  padding: 0;
-  background: rgba(244, 63, 94, 0.22);
-  border-color: rgba(251, 113, 133, 0.48);
-  color: #fda4af;
-}
-.pim-btn.duel {
-  background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
-  border-color: rgba(254, 240, 138, 0.72);
-  color: #fffbeb;
-  box-shadow: 0 6px 18px rgba(234, 88, 12, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.34);
-  letter-spacing: 0.01em;
-}
-.pim-btn.duel:hover {
-  filter: brightness(1.08);
-  box-shadow: 0 8px 22px rgba(245, 158, 11, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.42);
-}
-
-.pim-online-split {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-.pim-btn.live-pvp {
-  background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(99, 102, 241, 0.28));
-  border-color: rgba(125, 211, 252, 0.56);
-  color: #e0f2fe;
-  font-size: 11px;
-  padding: 7px 6px;
-}
-.pim-btn.party-inv {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.26), rgba(20, 184, 166, 0.24));
-  border-color: rgba(52, 211, 153, 0.54);
-  color: #a7f3d0;
-  font-size: 11px;
-  padding: 7px 6px;
-}
-
-.pim-btn.like {
-  background: rgba(30, 41, 59, 0.76);
-  border-color: rgba(244, 114, 182, 0.34);
-  color: #fce7f3;
-}
-.pim-btn.like.on {
-  background: linear-gradient(135deg, rgba(244, 63, 94, 0.32), rgba(236, 72, 153, 0.24));
-  border-color: rgba(251, 113, 133, 0.74);
-  color: #fff1f2;
-}
-.pim-btn.like.pop {
-  animation: pimPop 0.36s ease;
-}
-@keyframes pimPop {
-  0% { transform: scale(1); }
-  45% { transform: scale(1.07); }
-  100% { transform: scale(1); }
-}
-.pim-self-likes {
-  text-align: center;
-  font-size: 11.2px;
-  font-weight: 700;
-  color: #cbd5e1;
-  padding: 7px 8px;
-  border-radius: 10px;
-  background: rgba(2, 6, 23, 0.45);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  margin-top: auto;
-}
-
-/* ---- Right Showcase Column ---- */
-.pim-right {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-  padding-right: 4px;
-}
-
-.pim-card {
-  padding: 11px 13px;
-  border-radius: 15px;
-  background: rgba(15, 23, 42, 0.74);
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  display: flex;
-  flex-direction: column;
   gap: 8px;
-}
-.pim-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.pim-right > .pim-card:first-child > .pim-card-head {
-  padding-right: 36px;
-}
-.pim-card-head h4 {
-  margin: 0;
-  font-size: 12.8px;
-  font-weight: 800;
-  color: #f8fafc;
-}
-.pim-legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 10.5px;
-  font-weight: 700;
-}
-.pim-legend .lg-them { color: #fbbf24; }
-.pim-legend .lg-me { color: #38bdf8; }
-
-/* H2H Comparison */
-.pim-h2h-list {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 14px;
-}
-.pim-h2h-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.pim-h2h-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
   font-size: 11px;
-}
-.pim-h2h-lbl {
+  font-weight: 800;
   color: #cbd5e1;
-  font-weight: 700;
-  white-space: nowrap;
-}
-.pim-h2h-vals {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
   font-variant-numeric: tabular-nums;
 }
-.pim-h2h-vals .val-them { color: #fde68a; font-weight: 800; }
-.pim-h2h-vals .val-vs { font-style: normal; font-size: 9.5px; color: #64748b; }
-.pim-h2h-vals .val-me.win { color: #34d399; font-weight: 800; }
-.pim-h2h-vals .val-me.lose { color: #fb923c; font-weight: 800; }
-.pim-h2h-vals .val-me.tie { color: #7dd3fc; font-weight: 800; }
-.pim-verdict {
-  font-size: 9px;
-  font-weight: 900;
-  padding: 1px 5px;
-  border-radius: 999px;
-}
-.pim-verdict.win { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
-.pim-verdict.lose { background: rgba(249, 115, 22, 0.22); color: #fdba74; }
-.pim-verdict.tie { background: rgba(56, 189, 248, 0.18); color: #bae6fd; }
 
-.pim-bars {
+/* ---- Action Dock ---- */
+.pim-actions {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-}
-.pim-bar-track {
-  height: 5px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.65);
-  overflow: hidden;
-}
-.pim-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  transition: width 0.3s ease;
-}
-.pim-bar-fill.them { background: linear-gradient(90deg, #f59e0b, #fde047); }
-.pim-bar-fill.me.win { background: linear-gradient(90deg, #10b981, #34d399); }
-.pim-bar-fill.me.lose { background: linear-gradient(90deg, #0ea5e9, #38bdf8); }
-.pim-bar-fill.me.tie { background: linear-gradient(90deg, #38bdf8, #818cf8); }
-
-/* Fishing Gear */
-.pim-rar-tag {
-  font-size: 10px;
-  font-weight: 900;
-  padding: 1.5px 7px;
-  border-radius: 999px;
-  border: 1px solid;
-  background: rgba(2, 6, 23, 0.55);
-}
-.pim-gear-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
+  margin-top: auto;
 }
-.pim-gear-rod {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 7px 10px;
-  border-radius: 12px;
-  background: rgba(30, 41, 59, 0.58);
-  border: 1px solid rgba(255, 255, 255, 0.10);
-  min-width: 0;
-}
-.pim-gear-art {
-  flex-shrink: 0;
-}
-.pim-gear-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.pim-gear-meta b {
-  font-size: 12px;
-  font-weight: 800;
-  color: #f8fafc;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.pim-gear-tags {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.pim-no-enc {
-  font-size: 10px;
-  color: #64748b;
-  font-weight: 600;
-}
-.pim-gear-sub {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  padding: 6px 8px;
-  border-radius: 12px;
-  background: rgba(30, 41, 59, 0.50);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  text-align: center;
-  min-width: 0;
-}
-.pim-gear-sub span {
-  font-size: 10.2px;
-  font-weight: 700;
-  color: #cbd5e1;
-  max-width: 100%;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Equipped Cosmetics */
-.pim-empty-inline {
-  font-size: 11.5px;
-  color: #94a3b8;
-}
-.pim-cos-grid {
-  display: flex;
-  flex-wrap: wrap;
+.pim-cta-row {
+  display: grid;
+  grid-template-columns: 1fr;
   gap: 6px;
 }
-.pim-cos-tile {
-  width: 58px;
-  padding: 5px 4px 4px;
-  border-radius: 11px;
-  background: rgba(30, 41, 59, 0.62);
-  border: 1px solid color-mix(in srgb, var(--rc, #94a3b8) 60%, rgba(255, 255, 255, 0.14));
-  box-shadow: 0 0 10px color-mix(in srgb, var(--rc, #94a3b8) 18%, transparent);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
+.pim-split-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  gap: 4px;
 }
-.pim-cos-lbl {
-  font-size: 9.5px;
-  font-weight: 800;
-  color: #cbd5e1;
-}
-
-/* Records & Titles */
-.pim-ach-pills {
-  display: inline-flex;
-  gap: 6px;
-}
-.pim-ach-pills span {
-  font-size: 10.5px;
-  font-weight: 800;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(30, 41, 59, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.10);
-  color: #e2e8f0;
-}
-.pim-record-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.pim-big-fish {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.pim-cta {
+  min-height: 38px;
   padding: 6px 10px;
   border-radius: 12px;
-  background: rgba(30, 41, 59, 0.55);
-  border: 1px solid rgba(250, 204, 21, 0.24);
-  flex: 1;
-  min-width: 210px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 900;
+  color: #ffffff;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  transition: transform 0.14s ease, filter 0.14s ease;
 }
-.pim-big-ico {
-  font-size: 30px;
+.pim-cta:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.08); }
+.pim-cta:disabled { opacity: 0.55; cursor: not-allowed; }
+.pim-cta.primary {
+  background: linear-gradient(135deg, #f97316, #ea580c);
+  border-color: rgba(253, 186, 116, 0.72);
+  box-shadow: 0 6px 18px rgba(234, 88, 12, 0.36);
 }
-.pim-big-meta {
+.pim-cta.fr.st-none {
+  background: linear-gradient(135deg, #0ea5e9, #0d9488);
+  border-color: rgba(125, 211, 252, 0.6);
+}
+.pim-cta.fr.st-pending_sent {
+  background: rgba(100, 116, 139, 0.25);
+  border-color: rgba(148, 163, 184, 0.42);
+  color: #cbd5e1;
+}
+.pim-cta.fr.st-accepted {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #6ee7b7;
+}
+.pim-cta.fr.confirm {
+  background: rgba(244, 63, 94, 0.28);
+  border-color: rgba(251, 113, 133, 0.75);
+  color: #fecdd3;
+}
+.pim-cta.accept {
+  background: linear-gradient(135deg, #10b981, #059669);
+  border-color: rgba(110, 231, 183, 0.62);
+}
+.pim-cta.decline {
+  background: rgba(244, 63, 94, 0.24);
+  border-color: rgba(251, 113, 133, 0.58);
+  color: #fecdd3;
+  padding: 0;
+}
+
+.pim-quick-dock {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+.pim-qbtn {
   display: flex;
   flex-direction: column;
-  gap: 1.5px;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 4px;
+  min-height: 46px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+  font: inherit;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.pim-qbtn i { font-style: normal; font-size: 15px; line-height: 1; }
+.pim-qbtn span { font-size: 10.2px; font-weight: 800; line-height: 1.1; white-space: nowrap; }
+.pim-qbtn:hover:not(:disabled) { transform: translateY(-1px); background: rgba(30, 41, 59, 0.9); }
+.pim-qbtn:disabled { opacity: 0.5; cursor: not-allowed; }
+.pim-qbtn.em { border-color: rgba(52, 211, 153, 0.42); color: #a7f3d0; }
+.pim-qbtn.sky { border-color: rgba(56, 189, 248, 0.42); color: #bae6fd; }
+.pim-qbtn.teal { border-color: rgba(45, 212, 191, 0.42); color: #99f6e4; }
+.pim-qbtn.violet { border-color: rgba(168, 85, 247, 0.42); color: #e9d5ff; }
+.pim-qbtn.gold { border-color: rgba(250, 204, 21, 0.44); color: #fef08a; }
+.pim-qbtn.gold.done { border-color: rgba(148, 163, 184, 0.24); color: #94a3b8; }
+.pim-qbtn.rose { border-color: rgba(251, 113, 133, 0.36); color: #fecdd3; }
+.pim-qbtn.rose.on {
+  background: rgba(244, 63, 94, 0.24);
+  border-color: rgba(251, 113, 133, 0.72);
+  color: #fff1f2;
+}
+.pim-qbtn.rose.pop { animation: pimHeartPop 0.38s ease; }
+@keyframes pimHeartPop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.09); }
+  100% { transform: scale(1); }
+}
+
+/* ==================== RIGHT SHOWCASE DECK ==================== */
+.pim-deck {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   min-width: 0;
 }
-.pim-big-meta small {
-  font-size: 9.8px;
-  font-weight: 700;
-  color: #94a3b8;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+
+.pim-stat-trio {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
-.pim-big-meta b {
-  font-size: 12.8px;
+.pim-stat-card {
+  padding: 10px 11px;
+  border-radius: 15px;
+  background: linear-gradient(168deg, rgba(22, 34, 60, 0.85), rgba(10, 16, 32, 0.94));
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.pim-stat-card.is-accent {
+  border-color: color-mix(in srgb, var(--pim-acc, #38bdf8) 42%, rgba(255, 255, 255, 0.12));
+  background:
+    radial-gradient(circle at 85% 15%, var(--pim-surf, rgba(56, 189, 248, 0.14)), transparent 70%),
+    linear-gradient(168deg, rgba(22, 34, 60, 0.88), rgba(10, 16, 32, 0.96));
+}
+.pim-st-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10.6px;
   font-weight: 800;
-  color: #fef3c7;
+  color: #94a3b8;
+}
+.pim-st-val {
+  font-size: 20px;
+  font-weight: 900;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.pim-big-meta span {
-  font-size: 11px;
-  font-weight: 700;
-  color: #7dd3fc;
-  font-variant-numeric: tabular-nums;
-}
-.pim-titles-wrap {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  flex: 1;
-  min-width: 180px;
-}
-.pim-title-chip {
-  font-size: 10.2px;
-  font-weight: 800;
-  padding: 2.5px 8px;
+.pim-cmp {
+  font-size: 9.2px;
+  font-weight: 900;
+  padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(2, 6, 23, 0.52);
-  border: 1px solid;
   white-space: nowrap;
 }
+.pim-cmp.win { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+.pim-cmp.lose { background: rgba(244, 63, 94, 0.2); color: #fda4af; }
+.pim-cmp.tie { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
 
-.pim-moments-row {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+.pim-panel {
+  padding: 11px 12px;
+  border-radius: 16px;
+  background: rgba(12, 20, 38, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
 }
-.pim-moment-chip {
+.pim-panel.is-trophy {
+  border-color: rgba(250, 204, 21, 0.28);
+  background:
+    radial-gradient(ellipse 70% 50% at 100% 0%, rgba(250, 204, 21, 0.08), transparent 65%),
+    rgba(12, 20, 38, 0.86);
+}
+.pim-panel-head {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 8px;
-  border-radius: 10px;
-  background: rgba(30, 41, 59, 0.56);
-  border: 1px solid color-mix(in srgb, var(--mc, #38bdf8) 45%, rgba(255, 255, 255, 0.12));
+  justify-content: space-between;
+  gap: 8px;
+}
+.pim-panel-head h4 {
+  margin: 0;
+  font-size: 12.6px;
+  font-weight: 900;
+  color: #fef3c7;
+}
+.pim-rar-pill,
+.pim-sub-tag {
+  font-size: 10.2px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.64);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #cbd5e1;
+}
+.pim-sub-tag.gold { color: #fde047; border-color: rgba(250, 204, 21, 0.36); }
+
+/* Arsenal */
+.pim-arsenal {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.pim-rod-hero {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 13px;
+  background:
+    radial-gradient(circle at 20% 50%, color-mix(in srgb, var(--rc, #38bdf8) 18%, transparent), transparent 72%),
+    rgba(4, 10, 22, 0.72);
+  border: 1px solid color-mix(in srgb, var(--rc, #94a3b8) 42%, rgba(255, 255, 255, 0.1));
   min-width: 0;
 }
-.pim-mom-art {
+.pim-rod-art {
   flex-shrink: 0;
   display: grid;
   place-items: center;
 }
-.pim-mom-meta {
+.pim-rod-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.pim-rod-info b {
+  font-size: 13px;
+  font-weight: 900;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pim-rod-info small { font-size: 10.5px; color: #64748b; }
+
+.pim-tackle-pair {
+  display: grid;
+  grid-template-rows: repeat(2, 1fr);
+  gap: 6px;
+}
+.pim-tackle-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 11px;
+  background: rgba(4, 10, 22, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  min-width: 0;
+}
+.pim-tackle-chip > div {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
-.pim-mom-meta b {
-  font-size: 10.8px;
+.pim-tackle-chip small { font-size: 9.5px; color: #94a3b8; font-weight: 700; }
+.pim-tackle-chip b {
+  font-size: 11.4px;
   font-weight: 800;
-  color: #f8fafc;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.pim-mom-meta small {
-  font-size: 9.6px;
-  color: #94a3b8;
+  color: #e2e8f0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.pim-live-tag {
-  display: inline-flex;
+/* Style Lookbook */
+.pim-clean-note {
+  font-size: 11.6px;
+  color: #94a3b8;
+  padding: 4px 2px;
+}
+.pim-style-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 6px;
+}
+.pim-style-tile {
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 2.5px 9px;
-  border-radius: 999px;
+  gap: 4px;
+  padding: 7px 6px 6px;
+  border-radius: 12px;
+  background: rgba(4, 10, 22, 0.65);
+  border: 1px solid color-mix(in srgb, var(--rc, #94a3b8) 44%, rgba(255, 255, 255, 0.1));
+  text-align: center;
+  min-width: 0;
+}
+.pim-style-name {
+  font-size: 10px;
+  font-weight: 800;
+  color: #e2e8f0;
+  width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Trophy Spotlight */
+.pim-big-catch {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.11), rgba(14, 165, 233, 0.08));
+  border: 1px solid rgba(250, 204, 21, 0.34);
+}
+.pim-big-art {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+}
+.pim-big-emoji { font-size: 32px; }
+.pim-big-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pim-big-info small {
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 0.07em;
+  color: #fde047;
+}
+.pim-big-info b {
+  font-size: 14px;
+  font-weight: 900;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pim-big-info span { font-size: 11.4px; font-weight: 800; color: #7dd3fc; }
+
+.pim-titles-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.pim-title-chip {
   font-size: 10.6px;
   font-weight: 800;
-  max-width: 100%;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.pim-live-tag.on {
-  background: rgba(16, 185, 129, 0.2);
-  border: 1px solid rgba(52, 211, 153, 0.52);
-  color: #a7f3d0;
-}
-.pim-live-tag.off {
-  background: rgba(15, 23, 42, 0.65);
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  color: #94a3b8;
-}
-.pim-aff-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2.5px 9px;
+  padding: 3px 9px;
   border-radius: 999px;
-  font-size: 10.4px;
-  font-weight: 800;
-  background: rgba(15, 23, 42, 0.72);
-  border: 1px solid;
-  max-width: 100%;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.pim-btn {
-  min-height: 36px;
-  height: auto !important;
-  padding: 6px 9px !important;
-  line-height: 1.2;
-}
-.pim-legend .lg-them {
-  max-width: 150px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.pim-h2h-top {
-  flex-wrap: wrap;
-  gap: 4px;
+  background: rgba(2, 6, 23, 0.66);
+  border: 1px solid currentColor;
 }
 
-@media (max-width: 760px) {
-  .pim-backdrop {
-    padding:
-      calc(8px + env(safe-area-inset-top))
-      calc(8px + env(safe-area-inset-right))
-      calc(8px + env(safe-area-inset-bottom))
-      calc(8px + env(safe-area-inset-left));
-  }
+.pim-moments-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.pim-moment-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 11px;
+  background: rgba(4, 10, 22, 0.66);
+  border: 1px solid color-mix(in srgb, var(--mc, #fbbf24) 44%, rgba(255, 255, 255, 0.1));
+  min-width: 0;
+}
+.pim-mom-art { flex-shrink: 0; display: grid; place-items: center; }
+.pim-mom-txt { display: flex; flex-direction: column; min-width: 0; }
+.pim-mom-txt b {
+  font-size: 10.4px;
+  font-weight: 800;
+  color: #fef3c7;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pim-mom-txt small { font-size: 9.4px; color: #94a3b8; }
+
+.pim-fresh-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.12), rgba(16, 185, 129, 0.08));
+  border: 1px dashed rgba(56, 189, 248, 0.34);
+}
+.pim-fresh-banner > span { font-size: 22px; flex-shrink: 0; }
+.pim-fresh-banner > div { display: flex; flex-direction: column; gap: 2px; }
+.pim-fresh-banner b { font-size: 12.2px; color: #e0f2fe; }
+.pim-fresh-banner small { font-size: 11px; color: #94a3b8; line-height: 1.35; }
+
+/* ==================== RESPONSIVE: MOBILE PORTRAIT & LANDSCAPE ==================== */
+@media (max-width: 780px) {
   .pim-shell {
     width: 100%;
-    max-height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    max-width: 100%;
+    max-height: calc(100dvh - 14px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
     border-radius: 18px;
   }
-  .pim-close {
-    width: 36px;
-    height: 36px;
-    top: 10px;
-    right: 10px;
-  }
-  .pim-grid {
+  .pim-body {
     grid-template-columns: 1fr;
-    padding: 12px;
+    padding: 10px 10px calc(14px + env(safe-area-inset-bottom));
     gap: 10px;
   }
-  .pim-stage {
-    min-height: 196px;
+  .pim-stage { min-height: 196px; }
+  .pim-arsenal { grid-template-columns: 1fr; }
+  .pim-tackle-pair { grid-template-rows: none; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pim-moments-grid { grid-template-columns: 1fr; }
+  .pim-style-grid { grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); }
+  .pim-st-val { font-size: 17px; }
+}
+
+@media (max-width: 440px) {
+  .pim-stat-trio {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .pim-dir-bar button {
-    min-height: 32px;
-    padding: 5px 12px;
-    font-size: 11px;
+  .pim-stat-trio > :last-child {
+    grid-column: 1 / -1;
   }
-  .pim-right > .pim-card:first-child > .pim-card-head {
-    padding-right: 0;
-  }
-  .pim-card-head,
-  .pim-h2h-top {
+  .pim-st-top {
     flex-wrap: wrap;
-    gap: 6px;
-  }
-  .pim-btn {
-    min-height: 38px;
-    height: auto;
-    padding: 6px 10px;
-  }
-  .pim-big-fish,
-  .pim-titles-wrap {
-    min-width: 0;
-    flex-basis: 100%;
-  }
-  .pim-h2h-list,
-  .pim-gear-grid,
-  .pim-moments-row {
-    grid-template-columns: 1fr;
+    gap: 3px;
   }
 }
-@media (max-height: 500px) {
+
+@media (max-height: 500px) and (min-width: 600px) {
   .pim-backdrop {
-    padding: 6px calc(8px + env(safe-area-inset-right)) 6px calc(8px + env(safe-area-inset-left));
+    padding:
+      max(4px, env(safe-area-inset-top))
+      max(8px, env(safe-area-inset-right))
+      max(4px, env(safe-area-inset-bottom))
+      max(8px, env(safe-area-inset-left));
   }
   .pim-shell {
-    max-height: calc(100dvh - 12px);
-    border-radius: 16px;
+    width: min(940px, 100%);
+    max-height: calc(100dvh - 8px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    border-radius: 15px;
   }
-  .pim-grid {
-    grid-template-columns: 230px minmax(0, 1fr);
-    padding: 10px;
+  .pim-topbar { padding: 7px 12px; }
+  .pim-body {
+    grid-template-columns: 236px minmax(0, 1fr);
     gap: 10px;
+    padding: 8px 12px 10px;
   }
-  .pim-right > .pim-card:first-child > .pim-card-head {
-    padding-right: 40px;
-  }
-  .pim-stage {
-    min-height: 164px;
-  }
-  .pim-gear-grid {
-    grid-template-columns: 1fr;
-  }
+  .pim-hero-col { padding: 9px; gap: 7px; }
+  .pim-stage { min-height: 140px; padding: 6px; }
+  .pim-name { font-size: 15.5px; }
+  .pim-cta { min-height: 36px; font-size: 11px; }
+  .pim-qbtn { min-height: 38px; padding: 4px 2px; }
+  .pim-st-val { font-size: 16px; }
+}
+@media (pointer: coarse) {
+  .pim-turn-bar button { min-height: 32px; }
+  .pim-cta { min-height: 36px; }
 }
 `;

@@ -1,7 +1,14 @@
 import { START_PLOTS } from './config/farm';
+import {
+  deriveLegacyEnchantIdFromLines,
+  getEnchantSlotCount,
+  migrateLegacyEnchantToLines,
+  sanitizeEnchantLine,
+} from './config/enchants';
+import { ROD_BY_ID } from './config/shops';
 import { STARTER_COSMETICS } from './config/tackle';
 import { resolveProfileChibiId } from './logic/player';
-import type { GameState } from './types';
+import type { GameState, RodEnchantLine } from './types';
 import { dayKey, weekKey } from './utils';
 
 /** Tăng khi đổi cấu trúc save không tương thích */
@@ -64,7 +71,10 @@ export function createInitialState(now: number): GameState {
     fishingCombo: { streak: 0, best: 0, lastAt: 0 },
     derby: { hourKey: '', progress: 0, claimed: [] },
     rodEnchants: {},
-    enchantRelics: 2,
+    rodEnchantLines: {},
+    pendingRodEnchant: null,
+    rodEnchantCount: {},
+    enchantRelics: 0,
     cosmicRelics: 0,
     totems: {},
     activeTotem: null,
@@ -76,7 +86,7 @@ export function createInitialState(now: number): GameState {
     eventPass: { seasonKey: monthSeasonKey(now), points: 0, tokens: 0, claimedTiers: [], shopBought: {} },
     boats: { owned: ['boat_bamboo'], equipped: 'boat_bamboo' },
     petLevels: {},
-    partyBlessings: { fireworks: 1, sky_lantern: 1 },
+    partyBlessings: {},
     activeRoomBlessing: null,
     forgedItems: [],
     partyChestsClaimed: 0,
@@ -99,17 +109,21 @@ export function createInitialState(now: number): GameState {
     },
     hotbar: { slots: ['rod_bamboo', null, null, null, null, null, null, null, null, null], sel: 0 },
     titles: { owned: [], active: null },
-    gold: 1200,
-    gems: 30,
+    gold: 250,
+    gems: 0,
     shells: 0,
     rodBoxResonance: 0,
-    inventory: { bait_worm: 25, bait_dough: 15, bait_cricket: 5 },
+    reelBoxResonance: 0,
+    bobberBoxResonance: 0,
+    inventory: { bait_worm: 12 },
     plots: Array.from({ length: START_PLOTS }, (_, id) => ({ id, cropId: null, plantedAt: 0, readyAt: 0 })),
     buildings: { windmill: 0, well: 0, barn: 0, kitchen: 0, tavern: 0 },
     heroes: [],
     missions: [],
     guildXp: 0,
     daily: { dayKey: '', quests: [], points: 0, chests: [] },
+    weeklyQuests: { weekKey: weekKey(now), quests: [], chests: [] },
+    mythicWheel: { pity: 0, totalSpins: 0, history: [] },
     login: { index: -1, claimedDayKey: '' },
     week: { key: weekKey(now), gold: 0, lastResult: null },
     stats: { harvested: 0, goldEarned: 0, missionsDone: 0, kills: 0, fish: 0, kites: 0, cooked: 0, orders: 0, onlineGifts: 0, ores: 0 },
@@ -144,6 +158,18 @@ export function migrateShellRodState(g: GameState): boolean {
   const cleanRes = Math.min(100, Math.max(0, Math.floor(Number(g.rodBoxResonance) || 0)));
   if (g.rodBoxResonance !== cleanRes) {
     g.rodBoxResonance = cleanRes;
+    changed = true;
+  }
+
+  const cleanReelRes = Math.min(100, Math.max(0, Math.floor(Number(g.reelBoxResonance) || 0)));
+  if (g.reelBoxResonance !== cleanReelRes) {
+    g.reelBoxResonance = cleanReelRes;
+    changed = true;
+  }
+
+  const cleanBobberRes = Math.min(100, Math.max(0, Math.floor(Number(g.bobberBoxResonance) || 0)));
+  if (g.bobberBoxResonance !== cleanBobberRes) {
+    g.bobberBoxResonance = cleanBobberRes;
     changed = true;
   }
 
@@ -248,22 +274,91 @@ export function migratePhase4State(g: GameState, now: number = Date.now()): bool
     g.rodEnchants = {};
     changed = true;
   }
+  if (!g.rodEnchantLines || typeof g.rodEnchantLines !== 'object' || Array.isArray(g.rodEnchantLines)) {
+    g.rodEnchantLines = {};
+    changed = true;
+  }
+  if (g.pendingRodEnchant === undefined) {
+    g.pendingRodEnchant = null;
+    changed = true;
+  }
+  if (!g.rodEnchantCount || typeof g.rodEnchantCount !== 'object' || Array.isArray(g.rodEnchantCount)) {
+    g.rodEnchantCount = {};
+    changed = true;
+  }
+  // Chuẩn hóa & tự động chuyển đổi phù phép 1 dòng cũ sang hệ thống đa dòng mới (không làm mất chỉ số cũ!)
+  for (const rodId of Object.keys(g.rodEnchants)) {
+    const encId = g.rodEnchants[rodId];
+    if (encId && !(Number(g.rodEnchantCount[rodId]) > 0)) {
+      g.rodEnchantCount[rodId] = 1;
+      changed = true;
+    }
+    if (encId && (!Array.isArray(g.rodEnchantLines[rodId]) || g.rodEnchantLines[rodId].length === 0)) {
+      const rodRarity = ROD_BY_ID[rodId]?.rarity ?? 'N';
+      const migrated = migrateLegacyEnchantToLines(encId, rodRarity);
+      if (migrated.length > 0) {
+        g.rodEnchantLines[rodId] = migrated;
+        changed = true;
+      }
+    }
+  }
+  for (const rodId of Object.keys(g.rodEnchantLines)) {
+    const rawArr = g.rodEnchantLines[rodId];
+    const rodRarity = ROD_BY_ID[rodId]?.rarity ?? 'N';
+    const maxSlots = getEnchantSlotCount(rodRarity);
+    if (!Array.isArray(rawArr)) {
+      delete g.rodEnchantLines[rodId];
+      changed = true;
+      continue;
+    }
+    const clean: RodEnchantLine[] = [];
+    const seen = new Set<string>();
+    for (const item of rawArr) {
+      const line = sanitizeEnchantLine(item, rodRarity);
+      if (line && !seen.has(line.stat) && clean.length < maxSlots) {
+        seen.add(line.stat);
+        clean.push(line);
+      }
+    }
+    if (clean.length !== rawArr.length) {
+      if (clean.length > 0) g.rodEnchantLines[rodId] = clean;
+      else delete g.rodEnchantLines[rodId];
+      changed = true;
+    }
+    if (clean.length > 0 && !g.rodEnchants[rodId]) {
+      const rep = deriveLegacyEnchantIdFromLines(clean);
+      if (rep) {
+        g.rodEnchants[rodId] = rep;
+        changed = true;
+      }
+    }
+  }
   if (typeof g.enchantRelics !== 'number' || !Number.isFinite(g.enchantRelics) || g.enchantRelics < 0) {
-    g.enchantRelics = 2;
+    g.enchantRelics = 0;
     changed = true;
   }
   if (typeof g.cosmicRelics !== 'number' || !Number.isFinite(g.cosmicRelics) || g.cosmicRelics < 0) {
     g.cosmicRelics = 0;
     changed = true;
   }
+  // Bỏ hệ thống Vật Tổ Thời Tiết (thời tiết nay tự động ngẫu nhiên toàn thế giới): quy đổi Vật Tổ tồn kho sang Cổ Vật Phù Phép!
   if (!g.totems || typeof g.totems !== 'object' || Array.isArray(g.totems)) {
     g.totems = {};
     changed = true;
+  } else {
+    let leftoverTotems = 0;
+    for (const qty of Object.values(g.totems)) {
+      if (typeof qty === 'number' && Number.isFinite(qty) && qty > 0) {
+        leftoverTotems += Math.floor(qty);
+      }
+    }
+    if (leftoverTotems > 0) {
+      g.enchantRelics = (g.enchantRelics ?? 0) + leftoverTotems * 2;
+      g.totems = {};
+      changed = true;
+    }
   }
-  if (g.activeTotem === undefined) {
-    g.activeTotem = null;
-    changed = true;
-  } else if (g.activeTotem && (!g.activeTotem.id || !Number.isFinite(g.activeTotem.expiresAt) || g.activeTotem.expiresAt <= now)) {
+  if (g.activeTotem !== null) {
     g.activeTotem = null;
     changed = true;
   }
@@ -393,7 +488,7 @@ export function migratePhase8State(g: GameState, now: number = Date.now()): bool
   }
 
   if (!g.partyBlessings || typeof g.partyBlessings !== 'object' || Array.isArray(g.partyBlessings)) {
-    g.partyBlessings = { fireworks: 1, sky_lantern: 1 };
+    g.partyBlessings = {};
     changed = true;
   }
 

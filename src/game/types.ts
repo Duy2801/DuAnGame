@@ -3,7 +3,21 @@ export type BuildingId = 'windmill' | 'well' | 'barn' | 'kitchen' | 'tavern';
 export type Rarity = 'N' | 'R' | 'SR' | 'SSR';
 export type HeroClass = 'warrior' | 'mage' | 'archer' | 'healer' | 'farmer';
 export type ItemKind = 'crop' | 'seed' | 'food' | 'material' | 'fish' | 'animal' | 'potion' | 'bait' | 'ore';
-export type QuestEvent = 'harvest' | 'plant' | 'sell' | 'cook' | 'mission' | 'recruit' | 'upgrade' | 'kill' | 'fish';
+export type QuestEvent =
+  | 'harvest'
+  | 'plant'
+  | 'sell'
+  | 'cook'
+  | 'mission'
+  | 'recruit'
+  | 'upgrade'
+  | 'kill'
+  | 'fish'
+  | 'perfect'
+  | 'rare_fish'
+  | 'order'
+  | 'event_play';
+export type QuestCategory = 'fishing' | 'skill' | 'economy' | 'upgrade' | 'event';
 export type GearSlot = 'sword' | 'armor';
 export type FishingMapId =
   | 'lake'
@@ -29,7 +43,46 @@ export type RodEnchantId =
   | 'frenzied'
   | 'divine';
 
+/** 14 chỉ số phù phép cần câu (8 phổ thông + 6 chỉ số VIP độc quyền cho cần SSR/UR/MYTHIC) */
+export type EnchantStatId =
+  | 'bite'
+  | 'zone'
+  | 'snap_save'
+  | 'size'
+  | 'rare'
+  | 'gold'
+  | 'xp'
+  | 'perfect_ms'
+  | 'mutation'
+  | 'double_catch'
+  | 'crown_luck'
+  | 'boss_dmg'
+  | 'mythic_resonance'
+  | 'durability_guard';
+
+export type EnchantLineRarity = 'N' | 'R' | 'SR' | 'SSR' | 'UR' | 'MYTHIC';
+
+/** 1 dòng chỉ số phù phép ngẫu nhiên khắc lên cần câu */
+export interface RodEnchantLine {
+  uid: string;
+  stat: EnchantStatId;
+  rarity: EnchantLineRarity;
+  /** Giá trị số đã quay được (% hoặc ms tùy loại chỉ số) */
+  value: number;
+  /** true = khóa dòng này không đổi khi quay chỉ số mới */
+  locked?: boolean;
+}
+
+/** Kết quả quay phù phép mới đang chờ người chơi chọn Giữ Chỉ Số Cũ hay Nhận Chỉ Số Mới */
+export interface PendingRodEnchant {
+  rodId: string;
+  lines: RodEnchantLine[];
+  cosmic: boolean;
+  rolledAt: number;
+}
+
 export type WeatherTotemId = 'totem_sun' | 'totem_rain' | 'totem_star' | 'totem_mutation';
+export type WeatherId = 'clear' | 'windy' | 'fog' | 'rain' | 'storm';
 
 export type AquariumHabitatId = 'lake_tank' | 'coral_tank' | 'lantern_tank' | 'aurora_tank' | 'cosmic_tank';
 
@@ -92,6 +145,104 @@ export interface EventPassState {
   tokens: number;
   claimedTiers: number[];
   shopBought: Record<string, number>;
+}
+
+/** 🦪 Trạng thái lượt Lặn Sò Ngọc Trai (Ngày 2 — Thứ 3) */
+export interface DailyPearlDiveState {
+  active: boolean;
+  /** 1..5 */
+  floor: number;
+  /** Vị trí cua kẹp (0..3) ẩn trong tầng hiện tại */
+  crabSlot: number;
+  bankedPearls: number;
+  bankedGold: number;
+  bankedShells: number;
+  history: { floor: number; safe: boolean; pearls: number }[];
+}
+
+/** 🃏 Ô bài Lật Thẻ Hải Tặc 3×3 (Ngày 3 — Thứ 4) */
+export interface DailyPirateSlotState {
+  index: number;
+  flipped: boolean;
+  kind?: 'filler' | 'double' | 'grand';
+  prizeId?: string;
+  label?: string;
+  emoji?: string;
+  rarity?: 'N' | 'R' | 'SR' | 'SSR' | 'UR' | 'MYTHIC';
+  doubled?: boolean;
+}
+
+export interface DailyPirateBoardState {
+  boardId: number;
+  grandSlot: number;
+  doubleSlot: number;
+  grandFound: boolean;
+  doubleNext: boolean;
+  slots: DailyPirateSlotState[];
+}
+
+/** ⚒️ Trạng thái Lò Rèn Long Viêm (Ngày 4 — Thứ 5) */
+export interface DailyForgeState {
+  tierIndex: number; // 0..3
+  hp: number;
+  maxHp: number;
+  combo: number;
+  shatteredCount: number;
+}
+
+/** 🎲 Trạng thái Hải Trình Xúc Xắc 12 Ô (Ngày 6 — Thứ 7) */
+export interface DailyDiceState {
+  pos: number; // 0..11
+  laps: number;
+  lastRoll: number;
+}
+
+/** 👑 Trạng thái Hầm Kho Báu Hoàng Gia Pick-1-of-3 (Ngày 7 — Chủ Nhật) */
+export interface DailyRoyalVaultState {
+  round: number;
+  /** 0..100 — chạm 100 thì lượt tiếp theo chắc chắn nổ Siêu Lộc Hoàng Gia! */
+  fever: number;
+  lastReveal?: {
+    pickedIndex: number;
+    wasFever: boolean;
+    chests: {
+      tier: 'good' | 'great' | 'royal';
+      emoji: string;
+      label: string;
+      detail: string;
+    }[];
+  };
+}
+
+/** 📅 Trạng thái Sự Kiện 1 Ngày (tự làm mới 00:00 mỗi ngày theo dayKey) */
+export interface DailyEventState {
+  dayKey: string;
+  eventId: string;
+  /** Điểm tích lũy trong ngày để mở 4 Mốc Quà */
+  score: number;
+  /** Số lượt miễn phí hiện còn */
+  freePlaysLeft: number;
+  /** Tổng số lượt đã chơi trong ngày */
+  playsUsed: number;
+  /** Số lượt mua thêm bằng Xu/KC đã dùng trong ngày */
+  extraPlaysUsed: number;
+  /** Tiến độ 3 Nhiệm Vụ Sự Kiện Ngày (missionId -> progress) */
+  missionProgress: Record<string, number>;
+  /** Các missionId đã nhận thưởng */
+  claimedMissions: string[];
+  /** Các mốc quà ngày (0..3) đã nhận */
+  claimedMilestones: number[];
+  /** Quầy Đổi Xu Độc Quyền Trong Ngày (offerId -> số lượt đã mua) */
+  flashBought: Record<string, number>;
+  /** Dữ liệu riêng theo từng thức minigame trong ngày */
+  pearlDive?: DailyPearlDiveState;
+  pirateBoard?: DailyPirateBoardState;
+  forge?: DailyForgeState;
+  lanternBest?: number;
+  dice?: DailyDiceState;
+  royalVault?: DailyRoyalVaultState;
+  /** Lịch sử nhận quà gần nhất trong ngày */
+  recentLogs?: { emoji: string; label: string; detail: string; at: number }[];
 }
 
 /** ⛵ 6 Mẫu Thuyền Xưởng Đóng Thuyền (Phase 8) */
@@ -230,7 +381,7 @@ export interface CaughtFish {
   priceGold: number;
   priceGems?: number;
   locked?: boolean;
-  /** Số lần đã định giá (giới hạn 5 lần/con để cân bằng kinh tế) */
+  /** Số lần đã định giá (giới hạn 3 lần/con để cân bằng kinh tế) */
   appraisedCount?: number;
   /** Vương miện kích thước: king (top 8% lớn nhất) | mini (bottom 8% nhỏ nhất) */
   crown?: 'king' | 'mini';
@@ -394,9 +545,67 @@ export interface MissionDef {
 export interface DailyQuestDef {
   id: string;
   text: string;
+  hint?: string;
+  category?: QuestCategory;
+  icon?: string;
   event: QuestEvent;
   target: number;
   points: number;
+  reward?: Reward;
+}
+
+export interface WeeklyQuestDef {
+  id: string;
+  text: string;
+  hint: string;
+  category: QuestCategory;
+  icon: string;
+  event: QuestEvent;
+  target: number;
+  reward: Reward;
+}
+
+export interface WeeklyQuestsState {
+  weekKey: string;
+  quests: DailyQuestState[];
+  chests: number[];
+}
+
+export interface MythicWheelState {
+  pity: number;
+  totalSpins: number;
+  history?: { label: string; rarity: 'R' | 'SR' | 'SSR' | 'UR' | 'MYTHIC'; at: number }[];
+}
+
+export type CardFlipTier = 'classic' | 'mythic';
+
+export interface CardFlipSlotState {
+  index: number;
+  flipped: boolean;
+  prizeId?: string;
+  label?: string;
+  emoji?: string;
+  rarity?: 'N' | 'R' | 'SR' | 'SSR' | 'UR' | 'MYTHIC';
+  rodId?: string;
+  isGrand?: boolean;
+}
+
+export interface CardFlipBoardState {
+  boardId: number;
+  tier: CardFlipTier;
+  grandSlot: number;
+  grandFound: boolean;
+  slots: CardFlipSlotState[];
+}
+
+export interface CardFlipEventState {
+  freeDayKey: string;
+  freeUsed: boolean;
+  totalFlips: number;
+  mythicPity: number;
+  claimedMilestones: number[];
+  classicBoard: CardFlipBoardState;
+  mythicBoard: CardFlipBoardState;
 }
 
 export interface MineCell {
@@ -423,13 +632,27 @@ export interface Reward {
   /** 🐚 Sò Biển dùng để đổi Cần Câu Vĩnh Viễn tuyển chọn */
   shells?: number;
   items?: Record<string, number>;
-  /** Cần câu trao thưởng trực tiếp (nếu đã sở hữu sẽ quy đổi +120 Kim Cương) */
+  /** 🧰 Vật liệu / Nhiên liệu cải tiến & bảo dưỡng cần câu */
+  rodMaterials?: Record<string, number>;
+  /** 🔮 Cổ Vật Phù Phép */
+  enchantRelics?: number;
+  /** 🌌 Cổ Vật Vũ Trụ */
+  cosmicRelics?: number;
+  /** ⚙️ Mảnh Trục Vớt nâng cấp thuyền */
+  salvageParts?: number;
+  /** 🫧 Xô Thính Dụ Cá */
+  chumBuckets?: number;
+  /** 🐉 Vảy Thủy Quái */
+  bossScales?: number;
+  /** 🎫 Xu Sự Kiện */
+  eventTokens?: number;
+  /** Cần câu trao thưởng trực tiếp (nếu đã sở hữu sẽ quy đổi Kim Cương) */
   rod?: string;
-  /** Máy câu trao thưởng trực tiếp (nếu đã sở hữu sẽ quy đổi +80 Kim Cương) */
+  /** Máy câu trao thưởng trực tiếp (nếu đã sở hữu sẽ quy đổi Kim Cương) */
   reel?: string;
-  /** Phao câu trao thưởng trực tiếp (nếu đã sở hữu sẽ quy đổi +60 Kim Cương) */
+  /** Phao câu trao thưởng trực tiếp (nếu đã sở hữu sẽ quy đổi Kim Cương) */
   bobber?: string;
-  /** Trang phục / Cánh / Thú cưng trao thưởng trực tiếp (nếu đã sở hữu sẽ quy đổi +150 Kim Cương) */
+  /** Trang phục / Cánh / Thú cưng trao thưởng trực tiếp (nếu đã sở hữu sẽ quy đổi Kim Cương) */
   cosmetic?: string;
   /** danh sách id danh hiệu mở khóa (tự đeo danh hiệu đầu tiên) */
   titles?: string[];
@@ -570,6 +793,10 @@ export interface GameState {
   shells?: number;
   /** 🌟 Khí Vận Thần Ngư (0..100): tích lũy khi mở Hộp Cần Câu; đầy 100 chắc chắn bùng nổ Cần Vĩnh Viễn */
   rodBoxResonance?: number;
+  /** ⚙️ Khí Vận Máy Câu (0..100): tích lũy khi mở Hộp Máy Câu; đầy 100 chắc chắn bùng nổ Máy Câu Vĩnh Viễn */
+  reelBoxResonance?: number;
+  /** 🎈 Khí Vận Phao Câu (0..100): tích lũy khi mở Hộp Phao Câu; đầy 100 chắc chắn bùng nổ Phao Câu Vĩnh Viễn */
+  bobberBoxResonance?: number;
   inventory: Record<string, number>;
   plots: Plot[];
   buildings: Record<BuildingId, number>;
@@ -577,6 +804,12 @@ export interface GameState {
   missions: ActiveMission[];
   guildXp: number;
   daily: { dayKey: string; quests: DailyQuestState[]; points: number; chests: number[] };
+  /** 🗓️ Nhiệm vụ hằng tuần đa dạng (tự làm mới mỗi Thứ Hai) */
+  weeklyQuests?: WeeklyQuestsState;
+  /** 🎡 Tiến độ bảo hiểm Vòng Quay Thần Thoại */
+  mythicWheel?: MythicWheelState;
+  /** 🃏 Sự kiện Lật Thẻ Bí Ẩn 3×3 (Thường & Thần Thoại) */
+  cardFlip?: CardFlipEventState;
   /** index = ngày (0..6) đã điểm danh gần nhất trong chuỗi, -1 nếu chưa từng */
   login: { index: number; claimedDayKey: string };
   week: { key: string; gold: number; lastResult: { rank: number; gems: number } | null };
@@ -616,6 +849,8 @@ export interface GameState {
     face: string | null;
     back?: string | null;
     presets?: { name: string; slots: Record<string, string | null> }[];
+    /** Điểm Khí Vận (0..100) riêng cho từng Hộp Thời Trang tại Tiệm Cô Linh */
+    fashionBoxPity?: Record<string, number>;
   };
   fishingGear: {
     rods: string[];
@@ -653,8 +888,38 @@ export interface GameState {
   fishingCombo?: FishingComboState;
   /** 🏆 Tiến độ Giải Đấu Câu Cá Theo Giờ */
   derby?: DerbyProgressState;
-  /** 🔮 Phù phép cần câu (rodId -> enchantId) */
+  /** 🔮 Phù phép cần câu (đại diện tương thích hồ sơ online: rodId -> enchantId) */
   rodEnchants?: Record<string, RodEnchantId>;
+  /** ✨ Hệ thống phù phép đa dòng ngẫu nhiên & khóa dòng (rodId -> danh sách dòng chỉ số) */
+  rodEnchantLines?: Record<string, RodEnchantLine[]>;
+  /** 🎲 Bản xem trước kết quả phù phép đang chờ người chơi chọn Giữ Cũ hoặc Lấy Mới */
+  pendingRodEnchant?: PendingRodEnchant | null;
+  /** 🔢 Tổng số lượt đã phù phép cho từng cây cần (thống kê, không khóa vĩnh viễn) */
+  rodEnchantCount?: Record<string, number>;
+  /** 🛡️ Độ bền hiện tại của từng cây cần câu (rodId -> durability) */
+  rodDurability?: Record<string, number>;
+  /** ⚙️ Độ bền hiện tại của từng máy câu (reelId -> durability) */
+  reelDurability?: Record<string, number>;
+  /** 🎈 Độ bền hiện tại của từng phao câu (bobberId -> durability) */
+  bobberDurability?: Record<string, number>;
+  /** ⚒️ Cấp độ cải tiến / cường hóa của từng cây cần (giới hạn theo phẩm +2 → +8) */
+  rodUpgrades?: Record<string, number>;
+  /** 🍀 Điểm chúc phúc lò rèn chống xui khi cải tiến thất bại (rodId -> +%) */
+  rodUpgradePity?: Record<string, number>;
+  /** 🧰 Kho vật liệu & nhiên liệu cải tiến / sửa chữa cần câu (itemId -> qty) */
+  rodMaterials?: Record<string, number>;
+  /** ⏳ Giới hạn mua theo ngày tại Tiệm Vật Liệu Cần (vật phẩm hồi độ bền hiếm) */
+  rodShopDaily?: { day: string; bought: Record<string, number> };
+  /** 🏆 Sự kiện thu thập bộ cá đã đổi thưởng (eventId -> 'perm' | weekKey) */
+  fishCollectionClaims?: Record<string, string>;
+  /** 🤝 Giới hạn số lượt trao đổi cá trong ngày (chống bug/farm) */
+  fishTradeDaily?: { day: string; count: number };
+  /** 🔒 Danh sách ID giao dịch cá đã xử lý hoàn tất/hoàn trả (chống nhân bản) */
+  processedTradeIds?: string[];
+  /** 💥 Tổng số cần câu / máy câu / phao câu từng bị gãy vỡ do hết độ bền */
+  rodBrokenCount?: number;
+  reelBrokenCount?: number;
+  bobberBrokenCount?: number;
   /** 🔮 Cổ Vật Phù Phép thường (khởi đầu có sẵn 2 cái) */
   enchantRelics?: number;
   /** 🌌 Cổ Vật Vũ Trụ (đảm bảo SR+ & tăng mạnh SSR/UR/MYTHIC) */
@@ -677,6 +942,8 @@ export interface GameState {
   goldenSpotBuff?: GoldenSpotBuffState | null;
   /** 🎫 Vé Sự Kiện Mùa 10 Mốc & Xu Sự Kiện (Phase 7) */
   eventPass?: EventPassState;
+  /** 📅 Sự Kiện 1 Ngày luân phiên 7 ngày 7 lễ hội (reset 00:00 mỗi ngày) */
+  dailyEvent?: DailyEventState;
   /** ⛵ Bộ sưu tập 6 mẫu Thuyền & thuyền đang lái (Phase 8) */
   boats?: BoatCollectionState;
   /** 🐾 Cấp độ & XP tiến hóa của từng Thú Cưng (petId -> { level, xp }) (Phase 8) */
@@ -714,6 +981,11 @@ export interface GameState {
     bottlesFound?: number;
     dishesCooked?: number;
     ordersDone?: number;
+    sunsetCatches?: number;
+    sunsetEpicCaught?: boolean;
+    starfallCatches?: number;
+    starfallLegendCaught?: boolean;
+    mutationCatches?: number;
   };
   /** 👑 Kỷ lục vương miện theo loài (speciesId -> { king?: boolean; mini?: boolean }) */
   fishCrowns?: Record<string, { king?: boolean; mini?: boolean }>;
@@ -732,6 +1004,12 @@ export interface GameState {
   /** Số lần hoàn thành Trục Vớt Tàu Đắm & Hạ Thủy Quái */
   dredgeWins?: number;
   bossHuntWins?: number;
+  /** Chu kỳ Xoáy Thủy Quái gần nhất đã thắng lượt miễn phí (1 chiến thắng miễn phí/chu kỳ 15p) */
+  lastFreeBossCycle?: number;
+  /** Pin Tời Trục Vớt (tối đa 4 lượt, hồi 1 lượt mỗi 90 giây khi thắng) */
+  dredgeWinch?: { charges: number; updatedAt: number };
+  /** Mốc hồi chiêu đổi đơn hàng cá dân làng (90 giây/lần) */
+  orderSkipUntil?: number;
   kites: { owned: string[]; equipped: string | null };
   waypoints: string[];
   bounties: { dayKey: string; list: BountyState[] };
@@ -761,6 +1039,22 @@ export interface GameState {
   buffs: Partial<Record<BuffId, { value: number; until: number }>>;
   /** hạn sử dụng của vật phẩm/trang bị/thời trang/cần câu/diều (id -> timestamp hết hạn ms; không có = Vĩnh viễn) */
   itemExpiry?: Record<string, number>;
+  /** 📊 Số cá câu được trong ngày hôm nay (dùng cho Điểm Danh, Mốc Cần Thủ Ngày & Điểm Danh Giải Đấu) */
+  dailyCatches?: { dayKey: string; count: number };
+  /** 🗺️ Danh sách ID Chai Thư đã giải mã Kho Báu (mỗi Chai Thư chỉ mở kho báu 1 lần duy nhất!) */
+  claimedTreasureBottles?: string[];
+  /** 🧭 Mốc số loài của Hộ Chiếu Thám Hiểm đã nhận (lưu trong save, chống xóa localStorage nhận lại) */
+  claimedPassportMilestones?: number[];
+  /** ⚡ Các mốc Cúp Chớp Nhoáng đã nhận theo khung giờ (lưu trong save, chống xóa localStorage) */
+  claimedSprintTiers?: { windowKey: string; tiers: string[] };
+  /** 🛟 Các nút Rương/Chai ven bờ đã nhặt (chống F5 nhặt lại cùng đợt) */
+  claimedSalvageKeys?: string[];
+  /** 🛟 Giới hạn nhặt vật phẩm trôi bờ mỗi ngày */
+  salvageDaily?: { dayKey: string; count: number };
+  /** 🤝 Giới hạn mở Rương Tổ Đội mỗi ngày */
+  partyChestDaily?: { dayKey: string; count: number };
+  /** ⚔️ Giới hạn số trận 1v1 cược 0 vàng có thưởng mỗi ngày */
+  duelFreeDaily?: { dayKey: string; count: number };
   /** vùng quái xa nhất đã tới */
   maxZone: number;
   seq: number;

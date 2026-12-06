@@ -1,11 +1,22 @@
 import { useEffect, useState } from 'react';
 import { WEEK_REWARDS } from '../game/config/meta';
-import { BOARDS, TIER_COLOR, TIER_NAME, TITLE_BY_ID, topTitleId, type BoardId } from '../game/config/titles';
+import {
+  ACTIVE_TITLE_BOARDS,
+  BOARDS,
+  MIN_BOARD_SCORE_FOR_TITLE,
+  TIER_NAME,
+  TITLE_BY_ID,
+  TOP_TITLE_COUNT,
+  getTitleStyle,
+  topTitleId,
+  type BoardId,
+} from '../game/config/titles';
 import { weekRewardGems } from '../game/logic/meta';
 import { boardEntries, lastWeekRank, playerRank } from '../game/logic/ranks';
 import { WEEK_MS, fmt, fmtTime, weekStart } from '../game/utils';
 import { useGame } from '../store';
 import { BoardSource } from './AuthPanel';
+import { TitleBadge } from './TitleBadge';
 import { refreshBoards } from '../services/online';
 
 const MEDALS = ['🥇', '🥈', '🥉'];
@@ -83,29 +94,35 @@ export function RankView() {
         )}
 
         <div className="row between top-titles-header">
-          <h3 className="small">🏷️ Tranh Đua Danh Hiệu Top 5</h3>
-          <small className="muted">Cập nhật theo thời gian thực</small>
+          <h3 className="small">
+            🏷️ Tranh Đua Danh Hiệu Top {TOP_TITLE_COUNT}
+            {!ACTIVE_TITLE_BOARDS.includes(tab) ? ' (Không phát danh hiệu)' : ''}
+          </h3>
+          <small className="muted">Cập nhật theo thời gian thực · Cần đạt ngưỡng điểm tối thiểu</small>
         </div>
         <div className="top-titles">
-          {b.titles.map((_, i) => {
+          {b.titles.slice(0, TOP_TITLE_COUNT).map((_, i) => {
             const rank = i + 1;
             const t = TITLE_BY_ID[topTitleId(tab, rank)];
+            const st = getTitleStyle(t);
+            const minScore = MIN_BOARD_SCORE_FOR_TITLE[tab]?.[i] ?? 0;
             const holder = board[i];
-            const hasHolder = holder && holder.score > 0;
+            const hasHolder = holder && holder.score > 0 && holder.score >= minScore;
             const isMe = hasHolder && holder.isPlayer;
-            const diff = hasHolder && myScore < holder.score ? holder.score - myScore : 0;
-            const passed = myRank > 0 && myRank < rank;
+            const targetScore = hasHolder ? holder.score : minScore;
+            const diff = myScore < targetScore ? targetScore - myScore : 0;
+            const passed = myRank > 0 && myRank < rank && myScore >= minScore;
 
             return (
               <div
                 key={t.id}
                 className={`top-title-card t-${t.tier} ${isMe ? 'is-me' : ''}`}
-                style={{ ['--tc' as string]: TIER_COLOR[t.tier] }}
+                style={{ ['--tc' as string]: st.accent }}
               >
-                {/* Dòng 1: Thứ hạng, Tên danh hiệu & Bậc phẩm */}
+                {/* Dòng 1: Thứ hạng, Huy hiệu Danh hiệu & Bậc phẩm */}
                 <div className="top-title-head">
                   <span className="pos">{MEDALS[i] ?? `#${rank}`}</span>
-                  <b className="title-name">{rank === 1 ? `👑 ${t.name} 👑` : `« ${t.name} »`}</b>
+                  <TitleBadge title={t} size="sm" locked={!ACTIVE_TITLE_BOARDS.includes(tab)} />
                   <span className="tier-tag">{TIER_NAME[t.tier]}</span>
                 </div>
 
@@ -121,7 +138,9 @@ export function RankView() {
                         </span>
                       </span>
                     ) : (
-                      <span className="holder-empty">Chưa có ai</span>
+                      <span className="holder-empty">
+                        Chưa đạt mốc ({fmt(minScore)} {b.unit})
+                      </span>
                     )}
                   </div>
 
@@ -132,12 +151,12 @@ export function RankView() {
                       </span>
                     ) : passed ? (
                       <span className="race-badge passed">✓ Bạn đã vượt qua</span>
-                    ) : hasHolder ? (
-                      <span className="race-badge chase" title={`Cần thêm +${fmt(diff + 1)} ${b.unit} để soán ngôi`}>
-                        ⚔️ Kém <b>{fmt(diff)}</b> {b.unit}
+                    ) : diff > 0 ? (
+                      <span className="race-badge chase" title={`Cần thêm +${fmt(diff)} ${b.unit}`}>
+                        ⚔️ Thiếu <b>{fmt(diff)}</b> {b.unit}
                       </span>
                     ) : (
-                      <span className="race-badge open">⚡ Cơ hội chiếm Top!</span>
+                      <span className="race-badge open">⚡ Đủ điều kiện tranh Top!</span>
                     )}
                   </div>
                 </div>
@@ -146,7 +165,7 @@ export function RankView() {
           })}
         </div>
         <p className="small muted">
-          Danh hiệu Top 1–5 luân chuyển liên tục theo bảng xếp hạng trực tiếp. Bị người khác vượt qua sẽ lập tức chuyển giao danh hiệu tương ứng.
+          Chỉ Top 1–{TOP_TITLE_COUNT} đạt mốc điểm tối thiểu trên Bảng Câu Cá &amp; Tài Phú mới nhận danh hiệu độc quyền. Bị vượt qua sẽ lập tức chuyển giao.
         </p>
       </section>
 
@@ -156,8 +175,12 @@ export function RankView() {
             <li key={`${i}-${e.name}`} className={e.isPlayer ? 'me' : ''}>
               <span className="pos">{MEDALS[i] ?? i + 1}</span>
               <span className="grow">
-                {e.name}
-                {i < 5 && <em className={`board-title t-${TITLE_BY_ID[topTitleId(tab, i + 1)].tier}`}>{b.titles[i]}</em>}
+                {e.name}{' '}
+                {i < TOP_TITLE_COUNT &&
+                  ACTIVE_TITLE_BOARDS.includes(tab) &&
+                  e.score >= (MIN_BOARD_SCORE_FOR_TITLE[tab]?.[i] ?? 0) && (
+                    <TitleBadge title={topTitleId(tab, i + 1)} size="xs" />
+                  )}
               </span>
               <b>
                 {b.icon} {fmt(e.score)}
@@ -171,7 +194,7 @@ export function RankView() {
           )}
         </ol>
       </section>
-      <BoardSource offline="Bản offline: đối thủ là bot mô phỏng. Bản online sẽ là người chơi thật." />
+      <BoardSource offline="" />
     </>
   );
 }

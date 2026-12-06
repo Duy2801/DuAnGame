@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { BaitVisual, BobberVisual, ReelVisual, RodVisual } from '../art/fishingVisuals';
+import { BaitVisual } from '../art/fishingVisuals';
 import { ALL_FISH_SPECIES } from '../game/config/fishingZones';
 import { ROD_BY_ID } from '../game/config/shops';
 import { giveReward, rewardText } from '../game/logic/core';
@@ -16,6 +16,7 @@ import { syncActiveCharacterToDb } from '../services/characterApi';
 import { ONLINE } from '../services/config';
 import { refreshChest } from '../services/fishingApi';
 import { db, pushAllDebounced, useOnline } from '../services/online';
+import { safeUiError } from '../services/safeError';
 import { useGame } from '../store';
 import { bus } from '../world/bus';
 import { sfx } from '../world/sfx';
@@ -25,7 +26,6 @@ import { sfx } from '../world/sfx';
 // ============================================================================
 
 const VAULT_STORAGE_PREFIX = 'ho-thanh-binh:royal-vault:v1:';
-const STARTER_VAULT_REDEEM_ID = 'gift_vault_starter';
 
 interface VaultRewardChip {
   text: string;
@@ -60,313 +60,147 @@ interface VaultAnglerMetrics {
   speciesDiscovered: number;
 }
 
-interface LocalGiftcodeDef {
-  code: string;
-  normalized: string;
-  redeemId: string;
-  title: string;
-  shortHint: string;
-  reward: Reward;
-}
-
-/** 4 Mã Giftcode Chính Thức dành riêng cho chế độ Local / Offline (!ONLINE || !db) */
-const LOCAL_WELCOME_CODES: LocalGiftcodeDef[] = [
-  {
-    code: 'TANTHU2026',
-    normalized: 'tanthu2026',
-    redeemId: 'gift_local_tanthu2026',
-    title: 'Quà Chào Mừng Tân Thủ 2026',
-    shortHint: '+2.500 🪙 · +25 💎 · +8 Tôm',
-    reward: { gold: 2500, gems: 25, items: { bait_shrimp: 8 } },
-  },
-  {
-    code: 'SANHO2026',
-    normalized: 'sanho2026',
-    redeemId: 'gift_local_sanho2026',
-    title: 'Quà Khai Mở Quần Đảo San Hô',
-    shortHint: '+5.000 🪙 · +40 💎 · +5 Sứa',
-    reward: { gold: 5000, gems: 40, items: { bait_glow: 5, bait_gold: 2 } },
-  },
-  {
-    code: 'HOADANG2026',
-    normalized: 'hoadang2026',
-    redeemId: 'gift_local_hoadang2026',
-    title: 'Quà Lễ Hội Cổ Trấn Hoa Đăng',
-    shortHint: '+8.000 🪙 · +60 💎 · +2 Huyết Long',
-    reward: { gold: 8000, gems: 60, items: { bait_dragon_blood: 2 } },
-  },
-  {
-    code: 'CUCQUANG2026',
-    normalized: 'cucquang2026',
-    redeemId: 'gift_local_cucquang2026',
-    title: 'Quà Thần Thoại Vịnh Cực Quang',
-    shortHint: '+15.000 🪙 · +100 💎 · +2 Long Châu',
-    reward: { gold: 15000, gems: 100, items: { bait_abyss: 2 } },
-  },
-];
-
-const LOCAL_CODE_BY_NORM: Record<string, LocalGiftcodeDef> = Object.fromEntries(
-  LOCAL_WELCOME_CODES.map((entry) => [entry.normalized, entry]),
-);
-
-const SECRET_GIFTCODE_SALT = 'ntmh_salt_giftcode_v1_secure_2026_x9k';
-
-interface HashedGiftcodeDef {
-  codeHash: string;
-  redeemId: string;
-  title: string;
-  rodId?: string;
-  reward: Reward;
-}
-
-/** Mã bí mật xác thực bằng hàm băm SHA-256 có Salt ở chế độ Offline / Local (không lưu mã gốc trên client) */
-const LOCAL_HASHED_CODES: HashedGiftcodeDef[] = [
-  {
-    codeHash: '6ea2634574e19abb219160f452eff3651e69a26576748b145995245aa53f6d3b',
-    redeemId: 'gift_mythic_rod_2026',
-    title: 'Quà Thần Thoại 2026',
-    rodId: 'rod_genesis',
-    reward: { rod: 'rod_genesis' },
-  },
-];
-
-const SHA256_K = new Uint32Array([
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-]);
-
-function sha256FallbackHex(bytes: Uint8Array): string {
-  const len = bytes.length;
-  const padLen = ((55 - (len % 64)) + 64) % 64;
-  const totalLen = len + 1 + padLen + 8;
-  const buf = new Uint8Array(totalLen);
-  buf.set(bytes, 0);
-  buf[len] = 0x80;
-  const view = new DataView(buf.buffer);
-  const bitLen = len * 8;
-  view.setUint32(totalLen - 8, Math.floor(bitLen / 0x100000000), false);
-  view.setUint32(totalLen - 4, bitLen >>> 0, false);
-
-  let h0 = 0x6a09e667;
-  let h1 = 0xbb67ae85;
-  let h2 = 0x3c6ef372;
-  let h3 = 0xa54ff53a;
-  let h4 = 0x510e527f;
-  let h5 = 0x9b05688c;
-  let h6 = 0x1f83d9ab;
-  let h7 = 0x5be0cd19;
-  const w = new Uint32Array(64);
-
-  for (let offset = 0; offset < totalLen; offset += 64) {
-    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
-    for (let i = 16; i < 64; i++) {
-      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
-      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
-      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
-    }
-    let a = h0;
-    let b = h1;
-    let c = h2;
-    let d = h3;
-    let e = h4;
-    let f = h5;
-    let g = h6;
-    let h = h7;
-    for (let i = 0; i < 64; i++) {
-      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-      const ch = (e & f) ^ (~e & g);
-      const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
-      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const t2 = (S0 + maj) >>> 0;
-      h = g;
-      g = f;
-      f = e;
-      e = (d + t1) >>> 0;
-      d = c;
-      c = b;
-      b = a;
-      a = (t1 + t2) >>> 0;
-    }
-    h0 = (h0 + a) >>> 0;
-    h1 = (h1 + b) >>> 0;
-    h2 = (h2 + c) >>> 0;
-    h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0;
-    h5 = (h5 + f) >>> 0;
-    h6 = (h6 + g) >>> 0;
-    h7 = (h7 + h) >>> 0;
-  }
-
-  return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, '0')).join('');
-}
-
-async function sha256Hex(input: string): Promise<string> {
-  const bytes = new TextEncoder().encode(input);
-  if (globalThis.crypto?.subtle) {
-    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  return sha256FallbackHex(bytes);
-}
-
 const ROYAL_VAULT_CHESTS: VaultChestDef[] = [
   {
     id: 'starter',
-    redeemId: STARTER_VAULT_REDEEM_ID,
-    title: '🎁 Rương Tân Thủ',
+    redeemId: 'gift_vault_milestone_30',
+    title: '🎣 Mốc Tân Cần Thủ',
     worldTag: 'Vịnh Thanh Bình',
     rarity: 'R',
     accent: '#38bdf8',
     accentSoft: 'rgba(56, 189, 248, 0.22)',
-    conditionText: 'Lv.1',
-    reward: { gold: 3000, gems: 30, bobber: 'bobber_duck', items: { bait_shrimp: 10 } },
+    conditionText: 'Câu 30 cá',
+    reward: { gold: 600, gems: 5, items: { bait_shrimp: 4 } },
     chips: [
-      { text: '+3.000 🪙', tone: 'gold' },
-      { text: '+30 💎', tone: 'gem' },
-      { text: '🎈 Phao Vịt Vàng', tone: 'gear' },
-      { text: '+10 Tôm', tone: 'bait' },
+      { text: '+600 🪙', tone: 'gold' },
+      { text: '+5 💎', tone: 'gem' },
+      { text: '+4 Tôm Bạc', tone: 'bait' },
     ],
     renderVisual: () => (
       <div className="gv-vis-pair">
         <div className="gv-vis-item">
-          <BobberVisual bobberId="bobber_duck" size={44} />
-        </div>
-        <div className="gv-vis-plus">+</div>
-        <div className="gv-vis-item">
-          <BaitVisual baitId="bait_shrimp" size={36} />
-        </div>
-      </div>
-    ),
-    evaluate: ({ level }) => ({
-      unlocked: level >= 1,
-      pct: 100,
-      label: `Lv.${level}/1`,
-      lockHint: 'Lv.1',
-    }),
-  },
-  {
-    id: 'coral',
-    redeemId: 'gift_vault_coral',
-    title: '🏝️ Rương Đảo San Hô',
-    worldTag: 'Quần Đảo San Hô',
-    rarity: 'SR',
-    accent: '#14b8a6',
-    accentSoft: 'rgba(20, 184, 166, 0.24)',
-    conditionText: 'Câu 3 cá',
-    reward: { gold: 6000, gems: 50, items: { bait_glow: 6, bait_gold: 3 } },
-    chips: [
-      { text: '+6.000 🪙', tone: 'gold' },
-      { text: '+50 💎', tone: 'gem' },
-      { text: '+6 Sứa', tone: 'bait' },
-      { text: '+3 Kim Thiền', tone: 'bait' },
-    ],
-    renderVisual: () => (
-      <div className="gv-vis-pair">
-        <div className="gv-vis-item">
-          <BaitVisual baitId="bait_gold" size={44} />
-        </div>
-        <div className="gv-vis-plus">+</div>
-        <div className="gv-vis-item">
-          <BaitVisual baitId="bait_glow" size={36} />
+          <BaitVisual baitId="bait_shrimp" size={42} />
         </div>
       </div>
     ),
     evaluate: ({ fishCaught }) => {
-      const cur = Math.min(fishCaught, 3);
-      const rem = Math.max(0, 3 - fishCaught);
+      const cur = Math.min(fishCaught, 30);
+      const rem = Math.max(0, 30 - fishCaught);
       return {
-        unlocked: fishCaught >= 3,
-        pct: Math.min(100, (cur / 3) * 100),
-        label: `${cur}/3 cá`,
+        unlocked: fishCaught >= 30,
+        pct: Math.min(100, (cur / 30) * 100),
+        label: `${cur}/30 cá`,
         lockHint: `Thiếu ${rem} cá`,
       };
     },
   },
   {
-    id: 'lantern',
-    redeemId: 'gift_vault_lantern',
-    title: '🏮 Rương Cổ Trấn',
-    worldTag: 'Cổ Trấn Hoa Đăng',
-    rarity: 'SSR',
-    accent: '#f59e0b',
-    accentSoft: 'rgba(245, 158, 11, 0.24)',
-    conditionText: 'Lv.3 / 10 cá',
-    reward: { gold: 12000, gems: 90, reel: 'reel_carbon', items: { bait_dragon_blood: 3 } },
+    id: 'coral',
+    redeemId: 'gift_vault_milestone_120',
+    title: '🏝️ Mốc Khám Phá San Hô',
+    worldTag: 'Quần Đảo San Hô',
+    rarity: 'SR',
+    accent: '#14b8a6',
+    accentSoft: 'rgba(20, 184, 166, 0.24)',
+    conditionText: '120 cá · 15 loài',
+    reward: { gold: 1500, gems: 10, rodMaterials: { mat_wax: 2, fuel_resin: 2 } },
     chips: [
-      { text: '+12.000 🪙', tone: 'gold' },
-      { text: '+90 💎', tone: 'gem' },
-      { text: '⚙️ Guồng Carbon', tone: 'gear' },
-      { text: '+3 Huyết Long', tone: 'bait' },
+      { text: '+1.500 🪙', tone: 'gold' },
+      { text: '+10 💎', tone: 'gem' },
+      { text: '🕯️ Sáp ×2', tone: 'gear' },
+      { text: '🪵 Nhựa ×2', tone: 'bait' },
     ],
     renderVisual: () => (
       <div className="gv-vis-pair">
         <div className="gv-vis-item">
-          <ReelVisual reelId="reel_carbon" size={46} />
-        </div>
-        <div className="gv-vis-plus">+</div>
-        <div className="gv-vis-item">
-          <BaitVisual baitId="bait_dragon_blood" size={36} />
+          <BaitVisual baitId="bait_glow" size={42} />
         </div>
       </div>
     ),
-    evaluate: ({ level, fishCaught }) => {
-      const unlocked = level >= 3 || fishCaught >= 10;
-      const pctLv = Math.min(100, (level / 3) * 100);
-      const pctFish = Math.min(100, (fishCaught / 10) * 100);
+    evaluate: ({ fishCaught, speciesDiscovered }) => {
+      const pFish = Math.min(1, fishCaught / 120);
+      const pSpec = Math.min(1, speciesDiscovered / 15);
+      const unlocked = fishCaught >= 120 && speciesDiscovered >= 15;
       return {
         unlocked,
-        pct: unlocked ? 100 : Math.max(pctLv, pctFish),
-        label: `Lv.${Math.min(level, 3)}/3 · ${Math.min(fishCaught, 10)}/10`,
-        lockHint: `Lv.3 / ${Math.max(0, 10 - fishCaught)} cá`,
+        pct: Math.min(100, ((pFish + pSpec) / 2) * 100),
+        label: `${Math.min(fishCaught, 120)}/120 cá · ${Math.min(speciesDiscovered, 15)}/15 loài`,
+        lockHint: fishCaught < 120 ? `Thiếu ${120 - fishCaught} cá` : `Thiếu ${15 - speciesDiscovered} loài`,
+      };
+    },
+  },
+  {
+    id: 'lantern',
+    redeemId: 'gift_vault_milestone_350',
+    title: '🏮 Mốc Chinh Phục Cổ Trấn',
+    worldTag: 'Cổ Trấn Hoa Đăng',
+    rarity: 'SSR',
+    accent: '#f59e0b',
+    accentSoft: 'rgba(245, 158, 11, 0.24)',
+    conditionText: '350 cá · 35 loài',
+    reward: { gold: 3500, gems: 20, rodMaterials: { mat_repair_kit: 1, mat_carbon_fiber: 3 } },
+    chips: [
+      { text: '+3.500 🪙', tone: 'gold' },
+      { text: '+20 💎', tone: 'gem' },
+      { text: '🧰 Bộ Sửa ×1', tone: 'gear' },
+      { text: '🧵 Carbon ×3', tone: 'gear' },
+    ],
+    renderVisual: () => (
+      <div className="gv-vis-pair">
+        <div className="gv-vis-item">
+          <BaitVisual baitId="bait_gold" size={42} />
+        </div>
+      </div>
+    ),
+    evaluate: ({ fishCaught, speciesDiscovered }) => {
+      const pFish = Math.min(1, fishCaught / 350);
+      const pSpec = Math.min(1, speciesDiscovered / 35);
+      const unlocked = fishCaught >= 350 && speciesDiscovered >= 35;
+      return {
+        unlocked,
+        pct: Math.min(100, ((pFish + pSpec) / 2) * 100),
+        label: `${Math.min(fishCaught, 350)}/350 cá · ${Math.min(speciesDiscovered, 35)}/35 loài`,
+        lockHint: fishCaught < 350 ? `Thiếu ${350 - fishCaught} cá` : `Thiếu ${35 - speciesDiscovered} loài`,
       };
     },
   },
   {
     id: 'aurora',
-    redeemId: 'gift_vault_aurora',
-    title: '🌌 Rương Cực Quang',
+    redeemId: 'gift_vault_milestone_800',
+    title: '🌌 Mốc Đại Hải Vương',
     worldTag: 'Vịnh Cực Quang',
     rarity: 'UR',
     accent: '#a855f7',
     accentSoft: 'rgba(168, 85, 247, 0.26)',
-    conditionText: '15 loài',
+    conditionText: '800 cá · 65 loài',
     reward: {
-      gold: 30000,
-      gems: 200,
-      rod: 'rod_pearl',
-      cosmetic: 'pet_penguin',
-      items: { bait_abyss: 2 },
+      gold: 8000,
+      gems: 35,
+      enchantRelics: 1,
+      rodMaterials: { mat_titanium_ring: 2 },
     },
     chips: [
-      { text: '+30.000 🪙', tone: 'gold' },
-      { text: '+200 💎', tone: 'gem' },
-      { text: '🎣 Cần Dạ Minh Châu', tone: 'gear' },
-      { text: '🐧 Cánh Cụt', tone: 'pet' },
-      { text: '+2 Long Châu', tone: 'bait' },
+      { text: '+8.000 🪙', tone: 'gold' },
+      { text: '+35 💎', tone: 'gem' },
+      { text: '🔮 Cổ Vật ×1', tone: 'pet' },
+      { text: '💍 Khoen Titan ×2', tone: 'gear' },
     ],
     renderVisual: () => (
-      <div className="gv-vis-rod-stage">
-        <RodVisual rodId="rod_pearl" rarity="SR" width={104} height={50} />
-        <div className="gv-vis-pet-badge" title="Thú cưng Cánh Cụt nhỏ">
-          🐧
+      <div className="gv-vis-pair">
+        <div className="gv-vis-item">
+          <BaitVisual baitId="bait_abyss" size={44} />
         </div>
       </div>
     ),
-    evaluate: ({ speciesDiscovered }) => {
-      const cur = Math.min(speciesDiscovered, 15);
-      const rem = Math.max(0, 15 - speciesDiscovered);
+    evaluate: ({ fishCaught, speciesDiscovered }) => {
+      const pFish = Math.min(1, fishCaught / 800);
+      const pSpec = Math.min(1, speciesDiscovered / 65);
+      const unlocked = fishCaught >= 800 && speciesDiscovered >= 65;
       return {
-        unlocked: speciesDiscovered >= 15,
-        pct: Math.min(100, (cur / 15) * 100),
-        label: `${cur}/15 loài`,
-        lockHint: `Thiếu ${rem} loài`,
+        unlocked,
+        pct: Math.min(100, ((pFish + pSpec) / 2) * 100),
+        label: `${Math.min(fishCaught, 800)}/800 cá · ${Math.min(speciesDiscovered, 65)}/65 loài`,
+        lockHint: fishCaught < 800 ? `Thiếu ${800 - fishCaught} cá` : `Thiếu ${65 - speciesDiscovered} loài`,
       };
     },
   },
@@ -448,7 +282,6 @@ export function GiftcodeView() {
     return () => window.clearInterval(timer);
   }, [lockSec]);
 
-  const isOnlineDb = ONLINE && !!db;
   const metrics = useMemo(() => computeAnglerMetrics(g), [g]);
 
   const claimedSet = useMemo(() => {
@@ -515,7 +348,7 @@ export function GiftcodeView() {
       // Trình duyệt chặn quyền đọc clipboard -> fallback hướng dẫn Ctrl+V
     }
     inputRef.current?.focus();
-    toast('Trình duyệt không cho phép tự dán — nhấn Ctrl+V để dán mã nhé!', 'err');
+    toast('Nhấn Ctrl+V để dán mã nhé!', 'err');
   };
 
   const redeem = async () => {
@@ -635,94 +468,27 @@ export function GiftcodeView() {
             toast('❌ ' + errMsg, 'err');
             return;
           }
-          toast('❌ ' + errMsg, 'err');
+          toast('❌ ' + safeUiError(errMsg, 'Mã quà tặng không hợp lệ hoặc đã được sử dụng!'), 'err');
           return;
         }
 
         recordGiftcodeFail();
         const lk = getGiftcodeLockStatus();
         setLockSec(lk.remainingSec);
-        toast('❌ ' + (data?.message || 'Mã giftcode không hợp lệ hoặc không thể xác thực!'), 'err');
+        toast('❌ ' + safeUiError(data?.message, 'Mã quà tặng không hợp lệ!'), 'err');
         return;
       } else if (isOnline && !isLoggedIn) {
-        toast('⚠️ Vui lòng đăng nhập tài khoản để quy đổi mã quà tặng trực tuyến!', 'err');
+        toast('⚠️ Vui lòng đăng nhập tài khoản để đổi mã quà tặng!', 'err');
         return;
       }
 
-      // Chế độ Local / Offline (!ONLINE || !db): hỗ trợ 4 Mã Chào Mừng + mã bí mật xác thực qua SHA-256 có Salt (1 lần duy nhất)
+      // Chế độ Offline không phát mã tự do — chỉ chấp nhận Giftcode xác thực từ máy chủ sự kiện chính thức
       if (!isOnline) {
-        const localMatch = LOCAL_CODE_BY_NORM[clean];
-        if (localMatch) {
-          if (claimedSet.has(localMatch.redeemId)) {
-            toast('❌ Mỗi tài khoản chỉ được sử dụng mã code này 1 lần duy nhất!', 'err');
-            return;
-          }
-          clearGiftcodeFail();
-          setLockSec(0);
-          const ok = act((state) => {
-            if (!state.redeemed.includes(localMatch.redeemId)) {
-              state.redeemed.push(localMatch.redeemId);
-            }
-            giveReward(state, localMatch.reward);
-            return `🎁 ${localMatch.title}: Đã nhận ${rewardText(localMatch.reward)}!`;
-          });
-          if (ok) {
-            const nextClaims = [...new Set([...localClaims, localMatch.redeemId])];
-            setLocalClaims(nextClaims);
-            saveVaultClaims(pKey, nextClaims);
-            saveNow();
-            pushAllDebounced();
-            void syncActiveCharacterToDb(useGame.getState().game);
-            sfx.levelUp();
-            setCode('');
-          }
-          return;
-        }
-
-        const digest = await sha256Hex(`${SECRET_GIFTCODE_SALT}:${clean}`);
-        const hashedMatch = LOCAL_HASHED_CODES.find((entry) => entry.codeHash === digest);
-        if (hashedMatch) {
-          if (claimedSet.has(hashedMatch.redeemId)) {
-            toast('❌ Mỗi tài khoản chỉ được sử dụng mã code này 1 lần duy nhất!', 'err');
-            return;
-          }
-          clearGiftcodeFail();
-          setLockSec(0);
-          const rodDef = hashedMatch.rodId ? ROD_BY_ID[hashedMatch.rodId] : undefined;
-          const ok = act((state) => {
-            if (!state.redeemed.includes(hashedMatch.redeemId)) {
-              state.redeemed.push(hashedMatch.redeemId);
-            }
-            giveReward(state, hashedMatch.reward);
-            if (hashedMatch.rodId && ROD_BY_ID[hashedMatch.rodId]) {
-              addToHotbar(state, hashedMatch.rodId, true);
-            }
-            if (rodDef) {
-              return `🎁 ${hashedMatch.title}: Đã nhận ${rodDef.emoji} ${rodDef.name} [${rodDef.rarity}] Vĩnh Viễn!`;
-            }
-            return `🎁 ${hashedMatch.title}: Đã nhận ${rewardText(hashedMatch.reward)}!`;
-          });
-          if (ok) {
-            const nextClaims = [...new Set([...localClaims, hashedMatch.redeemId])];
-            setLocalClaims(nextClaims);
-            saveVaultClaims(pKey, nextClaims);
-            saveNow();
-            pushAllDebounced();
-            void syncActiveCharacterToDb(useGame.getState().game);
-            sfx.levelUp();
-            setCode('');
-          }
-          return;
-        }
-
-        recordGiftcodeFail();
-        const lk = getGiftcodeLockStatus();
-        setLockSec(lk.remainingSec);
-        toast('❌ Mã giftcode không tồn tại hoặc không chính xác!', 'err');
+        toast('⚠️ Mã Giftcode chỉ đổi được khi kết nối máy chủ sự kiện chính thức!', 'err');
         return;
       }
 
-      toast('❌ Không thể kết nối máy chủ xác thực mã quà tặng, vui lòng thử lại!', 'err');
+      toast('❌ Tạm thời chưa đổi được mã quà tặng, vui lòng thử lại sau!', 'err');
     } finally {
       setLoading(false);
     }
@@ -831,47 +597,12 @@ export function GiftcodeView() {
       </section>
 
       {/* =================================================================== */}
-      {/* 2. ULTRA-COMPACT OFFLINE WELCOME CODES RIBBON (!ONLINE || !db)      */}
-      {/* =================================================================== */}
-      {!isOnlineDb && (
-        <section className="gv-offline-ribbon" aria-label="Mã Chào Mừng">
-          <span className="gv-offline-label" title="Bấm để điền nhanh mã chào mừng">
-            <span aria-hidden="true">✨</span>
-            <span>Mã Offline</span>
-          </span>
-          <div className="gv-local-chips">
-            {LOCAL_WELCOME_CODES.map((entry) => {
-              const used = claimedSet.has(entry.redeemId);
-              return (
-                <button
-                  key={entry.code}
-                  type="button"
-                  className={`gv-code-chip ${used ? 'is-used' : ''}`}
-                  disabled={used || isLocked}
-                  title={used ? `${entry.code} — Đã dùng` : `${entry.title}: ${entry.shortHint}`}
-                  onClick={() => {
-                    sfx.click();
-                    setCode(entry.code);
-                    inputRef.current?.focus();
-                  }}
-                >
-                  <span className="gv-code-chip-id">{entry.code}</span>
-                  {used && <small>✓</small>}
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* =================================================================== */}
-      {/* 3. ZERO-SCROLL 2×2 ROYAL TREASURE CHEST GALLERY (4 VAULT CHESTS)    */}
+      {/* 2. MỐC CHINH PHỤC CẦN THỦ (4 MỐC THÀNH TÍCH THỰC CHIẾN)             */}
       {/* =================================================================== */}
       <section className="gv-vault-section">
         <div className="gv-section-head">
-          <h3>👑 Rương Phúc Lợi</h3>
+          <h3>🏆 Mốc Chinh Phục Cần Thủ</h3>
           <div className="gv-angler-stats">
-            <span>Lv.{metrics.level}</span>
             <span>🐟 {fmt(metrics.fishCaught)}</span>
             <span>📖 {metrics.speciesDiscovered}/{ALL_FISH_SPECIES.length}</span>
           </div>

@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { isNight, isRaining } from '../game/clock';
+import { isNight } from '../game/clock';
+import { getEffectiveWeather } from '../game/config/weather';
 import {
   FISHING_DEPTHS,
   FISHING_DEPTH_LIST,
@@ -34,9 +35,10 @@ import {
   getTimedMapStatus,
   isTimedMap,
 } from '../game/config/events';
-import { DUEL_ROUNDS, getActiveSeaBossSchedule } from '../game/config/phase7Events';
+import { DUEL_ROUNDS, getActiveSeaBossSchedule, type BossBonusDropEntry } from '../game/config/phase7Events';
 import {
   applySeaBossCatchDamage,
+  formatBossBonusDropsSummary,
   getActiveGoldenSpotBuff,
   resolveDuelMatch,
   rollDuelOpponentCatch,
@@ -52,7 +54,6 @@ import {
 } from '../game/logic/phase8Features';
 import {
   BAITS,
-  BAIT_SHOP,
   RARITY_COLOR,
   getRareTier,
   getSizeTier,
@@ -60,15 +61,29 @@ import {
 } from '../game/config/shops';
 import { earnGold, itemCount } from '../game/logic/core';
 import {
+  BOBBER_SNAP_DURABILITY_WEAR,
+  LINE_SNAP_DURABILITY_WEAR,
+  REEL_SNAP_DURABILITY_WEAR,
+} from '../game/config/rodUpgrade';
+import {
+  damageBobberDurability,
+  damageReelDurability,
+  damageRodDurability,
+  getBobberStatus,
+  getReelStatus,
+  getRodStatus,
+  type RodWearOutcome,
+  type TackleWearOutcome,
+} from '../game/logic/rodUpgrade';
+import {
   activeTackle,
-  buyBait,
   catchFish,
   effectiveFishSellGold,
-  getActiveTotem,
   getComboBonus,
   lineSnapChance,
   recordServerCatch,
   resetFishingCombo,
+  resolveSnagJunkCatch,
   rollFish,
   sellFish,
   spendBait,
@@ -78,6 +93,14 @@ import {
   type FishRoll,
   type ServerCatchResult,
 } from '../game/logic/life';
+import { summarizeRodEnchantLines } from '../game/config/enchants';
+import {
+  pickDoubleCatchBonusFish,
+  pickPredatorAmbushFish,
+  rollCastEncounter,
+  shouldTriggerDoubleCatch,
+  type CastEncounterPlan,
+} from '../game/config/fishingEncounters';
 import { downloadMomentPostcard, recordTrophyMoment, togglePinMoment } from '../game/logic/moments';
 import { resolveProfileChibiId } from '../game/logic/player';
 import type { FishingDepthId, TrophyMoment, WorldSeaBossState } from '../game/types';
@@ -115,7 +138,6 @@ import {
   RodVisual,
   SplashBurstSvg,
   WORLD_FISHING_META,
-  WeatherTotemBadge,
   ZoneFishingBackdrop,
   ZoneWaterTrackArt,
   getZoneFishingTheme,
@@ -173,10 +195,23 @@ const FishingGameStyles = memo(function FishingGameStyles() {
   return <style>{FISHING_GAME_CSS}</style>;
 });
 
-const SWEET_MIN = 0.76;
-const SWEET_MAX = 0.92;
-const BITE_WINDOW_MS = 1350;
-const PERFECT_HOOK_MS = 550;
+const SWEET_MIN = 0.81;
+const SWEET_MAX = 0.89;
+
+function getBiteTimings(rarity: string, perfectMsBonus: number): { windowMs: number; perfectMs: number } {
+  switch (rarity) {
+    case 'mythic':
+      return { windowMs: 580, perfectMs: 180 + perfectMsBonus };
+    case 'legendary':
+      return { windowMs: 640, perfectMs: 200 + perfectMsBonus };
+    case 'epic':
+      return { windowMs: 710, perfectMs: 225 + perfectMsBonus };
+    case 'rare':
+      return { windowMs: 790, perfectMs: 255 + perfectMsBonus };
+    default:
+      return { windowMs: 880, perfectMs: 285 + perfectMsBonus };
+  }
+}
 
 const RECOMMENDED_ROD_TIER: Record<number, { label: string; color: string }> = {
   1: { label: 'N', color: RARITY_COLOR.N },
@@ -188,7 +223,7 @@ const RECOMMENDED_ROD_TIER: Record<number, { label: string; color: string }> = {
   7: { label: 'MYTHIC', color: RARITY_COLOR.MYTHIC },
 };
 
-/** Quy đổi phẩm cấp & sức mạnh Cần Câu sang thang Cấp 1–7 khớp với recommendedRodLevel của 18 vùng */
+/** Quy đổi phẩm cấp & sức mạnh Cần Câu sang thang Cấp 1–7 khớp với recommendedRodLevel của 22 vùng */
 function getRodPowerLevel(rod: RodDef): number {
   switch (rod.rarity) {
     case 'MYTHIC':
@@ -200,9 +235,9 @@ function getRodPowerLevel(rod: RodDef): number {
     case 'SR':
       return 4;
     case 'R':
-      return rod.rare >= 1.9 ? 3 : 2;
+      return rod.rare >= 1.35 ? 3 : 2;
     default:
-      return rod.rare >= 1.3 ? 2 : 1;
+      return rod.rare >= 1.1 ? 2 : 1;
   }
 }
 
@@ -262,6 +297,13 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
   const [aimPower, setAimPower] = useState(0);
   const [castQuality, setCastQuality] = useState<'perfect' | 'good' | 'normal'>('normal');
   const aimRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Rương Báu trong lúc kéo cá (Stardew-style) + Pha Quẫy Mạnh (Apex Boss Surge) + Hợp Mồi!
   const [chestPos, setChestPos] = useState<number | null>(null);
@@ -269,8 +311,13 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
   const chestCaughtRef = useRef(false);
   const chestPosRef = useRef<number | null>(null);
   const [winTreasure, setWinTreasure] = useState<MidReelTreasureLoot | null>(null);
-  const [surgeState, setSurgeState] = useState<'none' | 'danger' | 'exhausted'>('none');
-  const surgeStateRef = useRef<'none' | 'danger' | 'exhausted'>('none');
+  const [surgeState, setSurgeState] = useState<'none' | 'warning' | 'danger' | 'exhausted'>('none');
+  const surgeStateRef = useRef<'none' | 'warning' | 'danger' | 'exhausted'>('none');
+  const [escapePct, setEscapePct] = useState(100);
+  const escapePctRef = useRef(100);
+  const escapedTriggeredRef = useRef(false);
+  const zoneXRef = useRef(0.32);
+  const zoneDriftDirRef = useRef<1 | -1>(1);
   const [baitAffinityBanner, setBaitAffinityBanner] = useState<string | null>(null);
   const [centerStreak, setCenterStreak] = useState(0);
   const centerStreakRef = useRef(0);
@@ -316,7 +363,12 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
   const [lastBossHit, setLastBossHit] = useState<SeaBossLastHit | null>(null);
   const [remoteBossTicker, setRemoteBossTicker] = useState<{ seq: number; text: string } | null>(null);
   const [remoteBossHpSync, setRemoteBossHpSync] = useState<{ bossId: string; hp: number } | null>(null);
-  const [winBossDmg, setWinBossDmg] = useState<{ damage: number; crit: boolean; justDefeated: boolean } | null>(null);
+  const [winBossDmg, setWinBossDmg] = useState<{
+    damage: number;
+    crit: boolean;
+    justDefeated: boolean;
+    bonusDrops?: BossBonusDropEntry[];
+  } | null>(null);
   const duelSeedRef = useRef<number>(Date.now());
   const duelRoundsRef = useRef<DuelRoundEntry[]>([]);
   const duelMatchResultRef = useRef<DuelMatchResolution | null>(null);
@@ -445,11 +497,11 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     });
   }, []);
 
-  // Hotspot, Campfire, Nearby Friends, Totem, Combo pulse, Perfect Hook & Boss Tug micro-feedback
+  // Hotspot, Deep-Water Rare Pool, Campfire, Nearby Friends, Totem, Combo pulse, Perfect Hook & Boss Tug micro-feedback
   const [hotspotActive, setHotspotActive] = useState<boolean>(() => Boolean(req.hotspot || worldInfo.hotspot));
+  const [deepHotspotActive, setDeepHotspotActive] = useState<boolean>(() => Boolean(req.deepHotspot || worldInfo.deepHotspot));
   const nearCampfire = Boolean(worldInfo.nearCampfire);
   const nearbyPeers = Number(worldInfo.nearbyPeers ?? 0);
-  const effectivePerfectHookMs = PERFECT_HOOK_MS + (tackle.perfectMsBonus ?? 0);
   const [perfectHooked, setPerfectHooked] = useState(false);
   const [perfectFlash, setPerfectFlash] = useState(false);
   const [biteElapsedMs, setBiteElapsedMs] = useState(0);
@@ -468,6 +520,15 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
   const [biteLeftPct, setBiteLeftPct] = useState(100);
   const [elapsed, setElapsed] = useState(0);
   const [nibble, setNibble] = useState(false);
+  const [nibbleCountSeen, setNibbleCountSeen] = useState(0);
+  const [loseKind, setLoseKind] = useState<'fail' | 'no_bite' | 'snag'>('fail');
+  const [ambushBanner, setAmbushBanner] = useState<string | null>(null);
+  const [doubleCatchMsg, setDoubleCatchMsg] = useState<string | null>(null);
+  const [extraNeedHits, setExtraNeedHits] = useState(0);
+
+  const encounterPlanRef = useRef<CastEncounterPlan | null>(null);
+  const ambushTriggeredRef = useRef(false);
+  const fakeNibbleTimersRef = useRef<number[]>([]);
 
   const needleRef = useRef(0.5);
   const prevNeedleRef = useRef(0.5);
@@ -491,6 +552,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
 
   useEffect(() => {
     setHotspotActive(Boolean(req.hotspot || worldInfo.hotspot));
+    setDeepHotspotActive(Boolean(req.deepHotspot || worldInfo.deepHotspot));
   }, [req]);
 
   const liveComboStreak = g.fishingCombo?.streak ?? 0;
@@ -582,25 +644,76 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     return list;
   }, [g, chestBaitQty]);
 
-  const quickWormDef = BAIT_SHOP.find((x) => x.id === 'bait_worm') ?? BAIT_SHOP[0];
   const useSrv = castMode === 'server';
 
   useEffect(() => {
     if (online) void refreshChest({ quiet: true, skipSync: true });
   }, [online]);
 
-  const difficulty = useSrv ? srv?.difficulty ?? 0.3 : roll ? Math.min(0.95, roll.fish.difficulty + roll.pct * 0.15) : 0.3;
-  // Nâng trần vùng xanh lên 0.56 để cần Mythic + Máy Thiên Hà + Phù phép Bền Bỉ thật sự có tác dụng!
-  const zoneW = Math.max(0.11, Math.min(0.56, 0.34 - difficulty * 0.2 + (useSrv ? srv?.zone ?? 0 : tackle.zone)));
-  const needHits = useSrv ? (difficulty >= 0.75 ? 5 : difficulty >= 0.55 ? 4 : 3) : roll && roll.tier >= 2 ? (roll.tier === 3 ? 5 : 4) : 3;
+  const activeZoneDef = req.zoneId ? ZONE_BY_ID[req.zoneId] ?? FISHING_ZONES[0] : FISHING_ZONES[0];
+  const underTierGap = Math.max(0, activeZoneDef.recommendedRodLevel - getRodPowerLevel(rod));
+  const underTierDiff = Math.min(0.14, underTierGap * 0.04);
+  const rawDifficulty = useSrv ? srv?.difficulty ?? 0.3 : roll ? Math.min(0.96, roll.fish.difficulty + roll.pct * 0.18) : 0.3;
+  const difficulty = Math.max(0.14, Math.min(0.98, rawDifficulty + underTierDiff + depthDef.pullDiffBonus));
+  const currentFishRarity = useMemo(() => {
+    if (useSrv) {
+      if (rawDifficulty >= 0.88) return 'mythic';
+      if (rawDifficulty >= 0.74) return 'legendary';
+      if (rawDifficulty >= 0.56) return 'epic';
+      if (rawDifficulty >= 0.38) return 'rare';
+      return 'common';
+    }
+    if (!roll) return 'common';
+    if (roll.isSuperRare) return 'mythic';
+    return SPECIES_BY_ID[roll.fish.id]?.rarity ?? (roll.fish.rare ? 'rare' : 'common');
+  }, [useSrv, rawDifficulty, roll]);
+  const biteTimings = useMemo(
+    () => getBiteTimings(currentFishRarity, tackle.perfectMsBonus ?? 0),
+    [currentFishRarity, tackle.perfectMsBonus],
+  );
+  const effectiveBiteWindowMs = biteTimings.windowMs;
+  const effectivePerfectHookMs = biteTimings.perfectMs;
+  const sweetDriftSpeed =
+    currentFishRarity === 'mythic'
+      ? 0.105
+      : currentFishRarity === 'legendary'
+        ? 0.075
+        : currentFishRarity === 'epic'
+          ? 0.045
+          : 0;
+  // Cân bằng độ rộng vùng xanh chuẩn Flow Channel: cần xịn vẫn trợ lực rõ rệt nhưng mọi cú kéo đều đòi hỏi tập trung!
+  const zoneW = Math.max(0.068, Math.min(0.22, 0.215 - difficulty * 0.145 + (useSrv ? srv?.zone ?? 0 : tackle.zone) * 0.28));
+  const needHits = useMemo(() => {
+    const base = useSrv
+      ? difficulty >= 0.85
+        ? 9
+        : difficulty >= 0.72
+          ? 7
+          : difficulty >= 0.55
+            ? 6
+            : difficulty >= 0.4
+              ? 5
+              : 4
+      : !roll
+        ? 4
+        : currentFishRarity === 'mythic'
+          ? 10
+          : currentFishRarity === 'legendary'
+            ? 8
+            : currentFishRarity === 'epic'
+              ? 6
+              : currentFishRarity === 'rare' || roll.tier >= 2
+                ? 5
+                : 4;
+    return base + extraNeedHits;
+  }, [useSrv, difficulty, roll, currentFishRarity, extraNeedHits]);
   const slow = useSrv ? srv?.slow || 1 : tackle.slow;
   const [zoneX, setZoneX] = useState(0.32);
   const fishBehavior = useMemo(() => {
-    if (useSrv) return getFishBehavior('srv_fish', difficulty >= 0.85 ? 'legendary' : 'rare', difficulty);
+    if (useSrv) return getFishBehavior('srv_fish', currentFishRarity, difficulty);
     if (!roll) return getFishBehavior('default', 'common', 0.3);
-    const spRar = SPECIES_BY_ID[roll.fish.id]?.rarity ?? (roll.isSuperRare ? 'mythic' : roll.fish.rare ? 'rare' : 'common');
-    return getFishBehavior(roll.fish.id, spRar, difficulty);
-  }, [useSrv, roll, difficulty]);
+    return getFishBehavior(roll.fish.id, currentFishRarity, difficulty);
+  }, [useSrv, roll, difficulty, currentFishRarity]);
 
   hitsRef.current = hits;
   needHitsRef.current = needHits;
@@ -769,10 +882,106 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     setPhase('bait');
   };
 
-  const lose = (msg: string) => {
+  const notifyRodWear = (wear?: RodWearOutcome | null) => {
+    if (!wear) return;
+    if (wear.materialDrop) {
+      const d = wear.materialDrop;
+      useGame.getState().toast(`🔩 Rơi nguyên liệu: ${d.emoji} ${d.name} ×${d.qty} — dùng tại ⚒️ Xưởng Cần!`, 'ok');
+    }
+    if (wear.broken) {
+      audio.snap();
+      if (wear.bambooRenewed) {
+        useGame.getState().toast(
+          `💥 ${wear.rodName} đã hết độ bền và gãy vỡ! Ông Năm trao ngay ${wear.fallbackRodName} để tiếp tục câu.`,
+          'err',
+        );
+      } else {
+        useGame.getState().toast(
+          `💥 CẦN CÂU ĐÃ GÃY MẤT! ${wear.rodName} hết độ bền và vỡ nát — đã chuyển sang ${wear.fallbackRodName}!`,
+          'err',
+        );
+      }
+      return;
+    }
+    if (wear.lowWarning) {
+      const isCrit = wear.warningLevel === 'critical' || wear.pct <= 10 || wear.curDur <= 4;
+      useGame.getState().toast(
+        isCrit
+          ? `🚨 KHẨN CẤP! ${wear.rodName} chỉ còn ${wear.curDur}/${wear.maxDur} (${wear.pct}%) độ bền — về 0 sẽ VỠ MẤT VĨNH VIỄN! Sửa ngay tại ⚒️ Xưởng Cần!`
+          : `⚠️ Cảnh báo: ${wear.rodName} còn ${wear.curDur}/${wear.maxDur} (${wear.pct}%) độ bền — hãy sửa tại ⚒️ Xưởng Cần kẻo gãy mất!`,
+        'err',
+      );
+    }
+  };
+
+  const notifyTackleWear = (wear?: TackleWearOutcome | null) => {
+    if (!wear) return;
+    const icon = wear.kind === 'reel' ? '⚙️' : '🎈';
+    const typeLabel = wear.kind === 'reel' ? 'MÁY CÂU' : 'PHAO CÂU';
+    if (wear.broken) {
+      audio.snap();
+      if (wear.starterRenewed) {
+        useGame.getState().toast(
+          `💥 ${icon} ${wear.itemName} đã hết độ bền và hỏng vỡ! Ông Năm trao ngay ${wear.fallbackName} để tiếp tục câu.`,
+          'err',
+        );
+      } else {
+        useGame.getState().toast(
+          `💥 ${typeLabel} ĐÃ HỎNG MẤT! ${icon} ${wear.itemName} về 0 độ bền và vỡ nát — đã chuyển sang ${wear.fallbackName}!`,
+          'err',
+        );
+      }
+      return;
+    }
+    if (wear.lowWarning) {
+      const isCrit = wear.warningLevel === 'critical' || wear.pct <= 10 || wear.curDur <= 4;
+      useGame.getState().toast(
+        isCrit
+          ? `🚨 KHẨN CẤP! ${icon} ${wear.itemName} chỉ còn ${wear.curDur}/${wear.maxDur} (${wear.pct}%) — về 0 sẽ VỠ MẤT VĨNH VIỄN! Sửa ngay tại ⚒️ Xưởng Cần!`
+          : `⚠️ Cảnh báo: ${icon} ${wear.itemName} còn ${wear.curDur}/${wear.maxDur} (${wear.pct}%) độ bền — ghé ⚒️ Xưởng Cần để sửa!`,
+        'err',
+      );
+    }
+  };
+
+  const clearFakeNibbleTimers = () => {
+    for (const id of fakeNibbleTimersRef.current) clearTimeout(id);
+    fakeNibbleTimersRef.current = [];
+  };
+
+  /** Kết thúc lượt không hao độ bền & không phá chuỗi combo (dùng cho Lặng Sóng / Vớt Rác Tái Chế) */
+  const endSoftOutcome = (msg: string, kind: 'no_bite' | 'snag') => {
+    clearFakeNibbleTimers();
     abandon();
-    // Chỉ reset chuỗi khi thật sự hụt/đứt dây/sổng cá
-    act((st) => resetFishingCombo(st));
+    emitFx({ type: 'end' });
+    setLoseKind(kind);
+    setLoseMsg(msg);
+    setPhase('lose');
+  };
+
+  const lose = (msg: string, isLineSnap = false) => {
+    clearFakeNibbleTimers();
+    abandon();
+    setLoseKind('fail');
+    // Chỉ reset chuỗi khi thật sự hụt/đứt dây/sổng cá; nếu đứt dây trong pha kéo còn làm hao độ bền Cần, Máy & Phao!
+    let snapWear: RodWearOutcome | null = null;
+    let snapReelWear: TackleWearOutcome | null = null;
+    let snapBobberWear: TackleWearOutcome | null = null;
+    apply((st) => {
+      resetFishingCombo(st);
+      if (isLineSnap) {
+        snapWear = damageRodDurability(st, st.fishingGear.rod || 'rod_bamboo', LINE_SNAP_DURABILITY_WEAR);
+        snapReelWear = damageReelDurability(st, st.fishingGear.reel || 'reel_wood', REEL_SNAP_DURABILITY_WEAR);
+        snapBobberWear = damageBobberDurability(st, st.fishingGear.bobber || 'bobber_classic', BOBBER_SNAP_DURABILITY_WEAR);
+      }
+    });
+    if (snapWear || snapReelWear || snapBobberWear) {
+      notifyRodWear(snapWear);
+      notifyTackleWear(snapReelWear);
+      notifyTackleWear(snapBobberWear);
+      useGame.getState().saveNow();
+      void pushAll();
+    }
     emitFx({ type: 'lose' });
     // Thu dây & phao sạch sẽ sau hiệu ứng đứt cước để phao không bao giờ bị kẹt trên mặt nước!
     clearTimeout(loseEndTimer.current);
@@ -792,12 +1001,18 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
 
   const resetRound = (nextZoneW?: number) => {
     const zw = nextZoneW ?? zoneW;
-    setZoneX(0.14 + Math.random() * Math.max(0.14, 0.72 - zw));
+    const initX = 0.14 + Math.random() * Math.max(0.14, 0.72 - zw);
+    zoneXRef.current = initX;
+    zoneDriftDirRef.current = Math.random() < 0.5 ? 1 : -1;
+    setZoneX(initX);
     setHits(0);
     hitsRef.current = 0;
     setMisses(0);
     setTension(0.26);
     tensionRef.current = 0.26;
+    setEscapePct(100);
+    escapePctRef.current = 100;
+    escapedTriggeredRef.current = false;
     setResult(null);
     setSrvRes(null);
     setSrvCatchMeta(null);
@@ -823,9 +1038,15 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     centerStreakRef.current = 0;
     setSurgeState('none');
     surgeStateRef.current = 'none';
-    // 25% bình thường / 46% Điểm Sủi Bọt & Sốt Cá × hệ số Tầng Nước (Đáy Sâu ×1.6) xuất hiện 🧰 Rương Báu ngay trên thước kéo!
-    const baseChestChance = hotspotActive || inFrenzy ? 0.46 : 0.25;
-    const chestChance = Math.min(0.68, baseChestChance * depthDef.treasureMult);
+    setAmbushBanner(null);
+    setDoubleCatchMsg(null);
+    setExtraNeedHits(0);
+    setNibbleCountSeen(0);
+    setLoseKind('fail');
+    ambushTriggeredRef.current = false;
+    // 13% bình thường / 24% Điểm Sủi Bọt & Sốt Cá × hệ số Tầng Nước (tối đa 38%) xuất hiện 🧰 Rương Báu trên thước kéo!
+    const baseChestChance = hotspotActive || inFrenzy ? 0.24 : 0.13;
+    const chestChance = Math.min(0.38, baseChestChance * depthDef.treasureMult);
     if (Math.random() < chestChance) {
       const cp = 0.16 + Math.random() * 0.68;
       setChestPos(cp);
@@ -852,6 +1073,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     }
     emitFx({ type: 'end' });
     setHotspotActive(Boolean(worldInfo.hotspot));
+    setDeepHotspotActive(Boolean(worldInfo.deepHotspot));
     setPhase('bait');
   };
 
@@ -882,11 +1104,11 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     setCast(info);
     const nowMs = Date.now();
     const stNow = useGame.getState().game;
-    const liveTotem = getActiveTotem(stNow, nowMs);
-    const liveNight = (isNight(nowMs) || Boolean(liveTotem?.forceNight)) && liveTotem?.id !== 'totem_sun';
-    const liveRain = (isRaining(nowMs) || Boolean(liveTotem?.forceRain)) && liveTotem?.id !== 'totem_sun';
     const zId = req.zoneId ?? 1;
     const zoneObj = ZONE_BY_ID[zId] ?? FISHING_ZONES[0];
+    const liveW = getEffectiveWeather(zoneObj.mapId, nowMs, isNight(nowMs));
+    const liveNight = liveW.isNightNow;
+    const liveRain = liveW.isRainNow;
     const evNow = getActiveLakeEvent(nowMs);
     const frenzyActive = evNow.active && zId === evNow.zoneId;
     const mastery = getWorldMasteryBuffs(stNow, zoneObj.mapId);
@@ -899,7 +1121,8 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     const socialRareMult = hasNearbyFriends ? 1.08 : 1;
     const goldenSpotNow = Boolean(getActiveGoldenSpotBuff(stNow, zoneObj.mapId, zId, nowMs) || req.salvageBoost);
     // Chỉ truyền bonus Phase 8 vào rollFish khi câu không mồi (spendBait đã tự gộp vào info.rareMult để tránh cộng trùng!)
-    const boatBonusBare = isBareHook && isOnBoat ? getEquippedBoat(stNow).deepRareBonus : 0;
+    const eqBoatNow = getEquippedBoat(stNow);
+    const boatBonusBare = isBareHook && isOnBoat ? eqBoatNow.deepRareBonus + boat.boatRareUpgradeBonus : 0;
     const petBonusBare = isBareHook ? getActivePetFishingBonuses(stNow).rareBonus : 0;
     const blessingNow = isBareHook ? getActiveRoomBlessing(stNow, nowMs) : null;
     const blessingBonusBare = blessingNow ? (ROOM_BLESSING_BY_ID[blessingNow.kind]?.rareBonus ?? 0) : 0;
@@ -908,13 +1131,14 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
       ...req,
       night: liveNight,
       rain: liveRain,
+      weatherId: liveW.id,
       privatePond: Boolean(req.privatePond || hasLakehouse),
       now: nowMs,
       hotspot: hotspotActive,
+      deepHotspot: deepHotspotActive,
       goldenSpot: goldenSpotNow,
       salvageBoost: Boolean(req.salvageBoost),
       nearCampfire: Boolean(worldInfo.nearCampfire),
-      totemId: liveTotem?.id ?? null,
       comboStreak: stNow.fishingCombo?.streak ?? 0,
       depth,
       extraRareMult: (1 + mastery.rareBonus) * nightBoatMult * shadowRare * socialRareMult,
@@ -926,41 +1150,64 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
       blessingRareBonus: blessingBonusBare,
       partyRareBonus: partyBonusBare,
     });
-    const nextDiff = Math.min(0.95, nextRoll.fish.difficulty + nextRoll.pct * 0.15);
-    const nextZoneW = Math.max(0.11, Math.min(0.56, 0.34 - nextDiff * 0.2 + tackle.zone));
+    const nextDiff = Math.max(
+      0.14,
+      Math.min(
+        0.98,
+        Math.min(0.96, nextRoll.fish.difficulty + nextRoll.pct * 0.18) +
+          underTierDiff +
+          depthDef.pullDiffBonus +
+          liveW.def.diffBonus,
+      ),
+    );
+    const nextZoneW = Math.max(0.068, Math.min(0.22, 0.215 - nextDiff * 0.145 + tackle.zone * 0.28));
+    encounterPlanRef.current = rollCastEncounter({
+      isBareHook,
+      castPower: p,
+      isPerfectCast: p >= SWEET_MIN && p <= SWEET_MAX,
+      hotspot: hotspotActive,
+      goldenSpot: goldenSpotNow,
+      frenzy: frenzyActive,
+      baitAffinity: Boolean(info.baitAffinityLabel),
+      baitRarity: info.baitRarity,
+      depth,
+      weatherId: liveW.id,
+      isDuel: Boolean(duelOpponent),
+    });
     setRoll(nextRoll);
     resetRound(nextZoneW);
     setPhase('wait');
   };
 
-  // Thả lưỡi câu không mồi (đủ 22 vùng / 206 loài / buff may mắn / mùa / tiểu sự kiện — không nhân đôi với rollFish!)
+  // Thả lưỡi câu không mồi (đủ 22 vùng / 206 loài — chờ cá cắn chậm hơn & dễ lặng sóng/rỉa hụt hơn so với có mồi!)
   const startBareHookCast = (p: number, powerBonus: number) => {
     const nowMs = Date.now();
     const st = useGame.getState().game;
     const t = activeTackle(st);
-    const totem = getActiveTotem(st, nowMs);
     const micro = getActiveMicroEvent(nowMs);
-    const castFast = 1 - Math.min(0.28, powerBonus * 0.28);
-    const hotspotFast = hotspotActive ? 0.72 : 1.0;
-    const campfireFast = worldInfo.nearCampfire ? 0.85 : 1.0;
-    const socialFast = Number(worldInfo.nearbyPeers ?? 0) > 0 ? 0.9 : 1.0;
-    const totemFast = totem?.biteMult ?? 1.0;
-    const foodBiteFast = 1 - Math.min(0.45, buffValue(st, 'bite', nowMs));
+    const weakCastSlow = p < 0.35 ? 1.32 : 1.0;
+    const castFast = (1 - Math.min(0.2, powerBonus * 0.2)) * weakCastSlow;
+    const hotspotFast = deepHotspotActive ? 0.76 : hotspotActive ? 0.8 : 1.0;
+    const campfireFast = worldInfo.nearCampfire ? 0.9 : 1.0;
+    const socialFast = Number(worldInfo.nearbyPeers ?? 0) > 0 ? 0.92 : 1.0;
+    const bareW = getEffectiveWeather(zoneInfo.mapId, nowMs, isNight(nowMs));
+    const foodBiteFast = 1 - Math.min(0.32, buffValue(st, 'bite', nowMs));
     const microFast = micro.active ? micro.event.biteMult : 1.0;
-    const raw = BITE_MIN_SEC + Math.random() * (14 - BITE_MIN_SEC);
+    const raw = BITE_MIN_SEC + Math.random() * (20 - BITE_MIN_SEC);
     const waitMs =
       Math.min(
         BITE_MAX_SEC,
-        Math.max(1.8, raw * 1.2 * t.bite * castFast * hotspotFast * campfireFast * socialFast * totemFast * foodBiteFast * microFast * depthDef.biteMult),
+        Math.max(4.2, raw * 1.42 * t.bite * castFast * hotspotFast * campfireFast * socialFast * bareW.def.biteMult * foodBiteFast * microFast * depthDef.biteMult),
       ) * 1000;
     const luck = buffValue(st, 'luck', nowMs);
     const foodSize = buffValue(st, 'size', nowMs);
+    const boatSizeBare = isOnBoat ? getEquippedBoat(st).boatSizeBonus + getBoatStats(st).boatSizeUpgradeBonus : 0;
     const bareInfo: CastInfo = {
-      rareMult: 0.75 * t.rare * (1 + luck + powerBonus * 0.2),
-      superRareMult: 0.5 * t.rare * (1 + luck),
-      sizeBonus: t.size - 0.05 + luck + foodSize + powerBonus * 0.15 + (hotspotActive ? 0.1 : 0),
+      rareMult: 0.72 * t.rare * (1 + luck + powerBonus * 0.18),
+      superRareMult: 0.45 * t.rare * (1 + luck),
+      sizeBonus: t.size - 0.05 + luck + foodSize + powerBonus * 0.12 + boatSizeBare + (deepHotspotActive ? 0.12 : hotspotActive ? 0.08 : 0),
       waitMs,
-      emptyBite: Math.random() < 0.08 * t.miss,
+      emptyBite: Math.random() < 0.18 * Math.max(0.32, t.miss),
       miss: t.miss,
     };
     startLocalCast(bareInfo, p, true);
@@ -974,6 +1221,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     plopTimer.current = window.setTimeout(() => audio.waterPlop(), 240);
 
     const res = await fishStart(baitId);
+    if (!mountedRef.current) return;
     if (!res) {
       // Dự phòng mượt khi RPC server từ chối/lỗi: chuyển sang câu lưỡi trần trên vùng sinh thái hiện tại
       startBareHookCast(powerVal, powerBonus);
@@ -1008,20 +1256,21 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     const latestGame = useGame.getState().game;
     if (itemCount(latestGame, selectedBait) > 0) {
       const nowMs = Date.now();
-      const liveTotem = getActiveTotem(latestGame, nowMs);
-      const liveNight = (isNight(nowMs) || Boolean(liveTotem?.forceNight)) && liveTotem?.id !== 'totem_sun';
-      const liveRain = (isRaining(nowMs) || Boolean(liveTotem?.forceRain)) && liveTotem?.id !== 'totem_sun';
+      const castW = getEffectiveWeather(zoneInfo.mapId, nowMs, isNight(nowMs));
       const info = apply((st, now) =>
         spendBait(st, selectedBait, powerBonus, {
           hotspot: hotspotActive,
+          deepHotspot: deepHotspotActive,
           nearCampfire: Boolean(worldInfo.nearCampfire),
           now,
           zoneId: req.zoneId ?? 1,
-          night: liveNight,
-          rain: liveRain,
+          night: castW.isNightNow,
+          rain: castW.isRainNow,
+          weatherId: castW.id,
           depth,
           onBoat: isOnBoat,
           partyMemberCount,
+          castPower: p,
         }),
       );
       if (!info) {
@@ -1047,28 +1296,15 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     setPhase('bait');
   };
 
-  const handleQuickBuyWorm = () => {
-    if (g.gold < quickWormDef.price) {
-      useGame.getState().toast(`⚠️ Cần ${quickWormDef.price}🪙 để mua nhanh ${quickWormDef.qty} Giun!`, 'err');
-      return;
-    }
-    act((st) => {
-      buyBait(st, quickWormDef.id);
-      sfx.buy();
-      useGame.getState().toast(`🪱 Đã mua nhanh +${quickWormDef.qty} ${quickWormDef.name}!`, 'ok');
-    });
-    useGame.getState().saveNow();
-    void pushAll();
-  };
-
   const landOnline = async () => {
     const c = srvRef.current;
     if (!c) return;
     srvRef.current = null;
     setPhase('land');
     const res = await fishFinish(c.castId, true);
+    if (!mountedRef.current) return;
     if (!res) {
-      lose('📡 Máy chủ không phản hồi — con cá đã sổng mất…');
+      lose('🌊 Kết nối chập chờn — con cá vừa vùng thoát mất…');
       return;
     }
     if (!res.caught) {
@@ -1102,6 +1338,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
               mutationId: cr.mutation ?? null,
               zoneId: zId,
               seaBossId: req.seaBossId ?? bossSched.boss.id,
+              baitId: selectedBait,
             },
             now,
           );
@@ -1118,14 +1355,27 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     if (bossHitRes && (bossHitRes as ReturnType<typeof applySeaBossCatchDamage>).hit) {
       const bh = bossHitRes as ReturnType<typeof applySeaBossCatchDamage>;
       setLastBossHit({ seq: Date.now(), damage: bh.damage, crit: bh.crit, justDefeated: bh.justDefeated });
-      setWinBossDmg({ damage: bh.damage, crit: bh.crit, justDefeated: bh.justDefeated });
+      setWinBossDmg({ damage: bh.damage, crit: bh.crit, justDefeated: bh.justDefeated, bonusDrops: bh.bonusDrops });
       setRemoteBossHpSync({ bossId: bh.bossId, hp: bh.bossHp });
       broadcastSeaBossHit(bh.bossId, bh.damage, bh.bossHp, bh.bossMaxHp);
       if (bh.justDefeated) {
         sfx.levelUp();
-        useGame.getState().toast(`👑 ĐÃ HẠ GỤC ${bh.bossName}! Mở Sự Kiện → Thủy Quái nhận rương lớn!`, 'ok');
+        useGame.getState().toast(`👑 Đã hạ gục ${bh.bossName}! Vào Sự Kiện để nhận rương thưởng!`, 'ok');
       } else if (bh.newlyUnlockedMilestones.length > 0) {
         useGame.getState().toast(`🎁 Đã mở khóa Mốc Rương ${bh.bossName} — bấm 🎁 nhận thưởng!`, 'ok');
+      }
+      if (bh.bonusDrops.length > 0) {
+        const rodDrop = bh.bonusDrops.find((d) => d.kind === 'rod');
+        const summary = formatBossBonusDropsSummary(bh.bonusDrops);
+        if (rodDrop) {
+          sfx.rarityCatch(rodDrop.rarity === 'MYTHIC' ? 'mythic' : 'legendary', true);
+          const playerName = useGame.getState().game.profile?.name || 'Cần Thủ';
+          broadcastCatchAlert(`🐉 ${playerName} đánh ${bh.bossName} rơi thẳng ${rodDrop.emoji} ${rodDrop.name} [${rodDrop.rarity}]!`, {
+            emoji: rodDrop.emoji,
+            rarity: rodDrop.rarity === 'MYTHIC' ? 'mythic' : 'legendary',
+          });
+        }
+        useGame.getState().toast(`🌟 BOSS RƠI KHO BÁU: ${summary}!`, 'ok');
       }
     }
     reportPartyCatch(res.name, res.rarity);
@@ -1150,10 +1400,14 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
       useGame.getState().toast(`🎉 BỨT PHÁ TOP ${ro.newRank} BẢNG CÂU CÁ! Nhận danh hiệu « ${ro.title.name} »!`);
     }
     if (catchRes.relicDropped) {
-      useGame.getState().toast('🔮 MAY MẮN! Nhặt thêm +1 Cổ Vật Phù Phép — ghé Tiệm Ông Năm → Phù Phép ngay!', 'ok');
+      useGame.getState().toast('🔮 Nhặt được +1 Cổ Vật Phù Phép!', 'ok');
     }
+    notifyRodWear(catchRes.rodWear);
+    notifyTackleWear(catchRes.reelWear);
+    notifyTackleWear(catchRes.bobberWear);
     const label = formatFishNameWithEmoji(res.name, res.emoji);
-    const mutTag = catchRes.mutation ? ` · ${FISH_MUTATIONS[catchRes.mutation].emoji} ${FISH_MUTATIONS[catchRes.mutation].shortName}` : '';
+    const mutDef = catchRes.mutation ? FISH_MUTATIONS[catchRes.mutation] : undefined;
+    const mutTag = mutDef ? ` · ${mutDef.emoji} ${mutDef.shortName}` : '';
     const perfTag = perfectHookRef.current ? ' · ⚡ HOÀN HẢO!' : '';
     if (res.rarity === 'mythic' || res.rarity === 'legendary' || Boolean(catchRes.mutation)) {
       const playerName = useGame.getState().game.profile?.name || 'Cần Thủ';
@@ -1163,19 +1417,22 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
       });
     }
     useGame.getState().toast(`🎣 ${label} ${res.cm}cm (${res.kg}kg)${mutTag}${perfTag} · +${res.points} điểm${res.record ? ' · 🏅 KỶ LỤC MỚI!' : ''}`);
-    for (const id of titles) useGame.getState().toast(`🏷️ Danh hiệu mới: ${TITLE_BY_ID[id].name} — chọn ở 👤 Nhân vật`);
+    for (const id of titles) {
+      const t = TITLE_BY_ID[id];
+      if (t) useGame.getState().toast(`🏷️ Danh hiệu mới: ${t.name} — chọn ở 👤 Nhân vật`);
+    }
     emitFx({ type: 'catch', emoji: res.emoji, fishId: res.fish_id, rarity: res.rarity });
     audio.rarityCatch((res.rarity as any) ?? 'common', Boolean(catchRes.mutation));
     setPhase('win');
   };
 
-  // Phase AIM: Thanh lực quăng cần dao động siêu mượt (~1.2s mỗi nhịp)
+  // Phase AIM: Thanh lực quăng cần dao động nhanh & kịch tính (~0.78s mỗi nhịp)
   useEffect(() => {
     if (phase !== 'aim') return;
     let raf = 0;
     const start = performance.now();
     const loop = (t: number) => {
-      const cycle = ((t - start) / 1200) % 2;
+      const cycle = ((t - start) / 780) % 2;
       const v = cycle <= 1 ? cycle : 2 - cycle;
       const eased = 0.5 - 0.5 * Math.cos(v * Math.PI);
       aimRef.current = eased;
@@ -1186,17 +1443,45 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     return () => cancelAnimationFrame(raf);
   }, [phase]);
 
-  // Phase WAIT: Chờ cá cắn + phao nhúc nhích giả
+  // Phase WAIT: Chờ cá cắn + các nhịp Phao Nhấp Giả (thăm dò) + trường hợp Cá Không Cắn (Lặng Sóng)
   useEffect(() => {
     if (phase !== 'wait' || !cast) return;
+    clearFakeNibbleTimers();
+    setNibble(false);
+    setNibbleCountSeen(0);
+    const plan = encounterPlanRef.current;
+
     const tick = window.setInterval(() => {
       setElapsed(Date.now() - castAt.current);
-      const nib = Math.random() < 0.13;
-      setNibble(nib);
-      if (nib) emitFx({ type: 'nibble' });
-    }, 260);
+    }, 200);
+
+    // Lên lịch các nhịp Phao Nhấp Giả rõ rệt (cá thăm dò — ĐỪNG GIẬT!)
+    const fracs = plan?.fakeNibbleFracs ?? [];
+    for (const frac of fracs) {
+      const atMs = Math.max(700, Math.round(cast.waitMs * frac));
+      if (atMs >= cast.waitMs - 650) continue;
+      const tOn = window.setTimeout(() => {
+        setNibble(true);
+        setNibbleCountSeen((c) => c + 1);
+        emitFx({ type: 'nibble' });
+        sfx.reelClick(0.2);
+        const tOff = window.setTimeout(() => setNibble(false), 780);
+        fakeNibbleTimersRef.current.push(tOff);
+      }, atMs);
+      fakeNibbleTimersRef.current.push(tOn);
+    }
+
     timer.current = window.setTimeout(() => {
+      clearFakeNibbleTimers();
       setNibble(false);
+      if (plan?.kind === 'no_bite') {
+        sfx.click();
+        endSoftOutcome(
+          '😶 Mặt nước tĩnh lặng — đợi mãi không có cá tới cắn mồi! Hãy dùng Mồi hợp vùng, canh Vạch Vàng hoặc chọn Điểm Sủi Bọt (không mất chuỗi & độ bền).',
+          'no_bite',
+        );
+        return;
+      }
       setBiteLeftPct(100);
       setPhase('bite');
       emitFx({ type: 'bite' });
@@ -1205,10 +1490,11 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     return () => {
       clearTimeout(timer.current);
       clearInterval(tick);
+      clearFakeNibbleTimers();
     };
   }, [phase, cast]);
 
-  // Phase BITE: Cửa sổ giật cần 1.35s kèm cửa sổ vàng Perfect Hook 550ms
+  // Phase BITE: Cửa sổ giật cần thu hẹp theo độ hiếm cá + cửa sổ vàng Giật Hoàn Hảo
   useEffect(() => {
     if (phase !== 'bite') return;
     const start = performance.now();
@@ -1218,19 +1504,19 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     const loop = (t: number) => {
       const dt = Math.max(0, t - start);
       setBiteElapsedMs(dt);
-      const left = Math.max(0, 1 - dt / BITE_WINDOW_MS);
+      const left = Math.max(0, 1 - dt / effectiveBiteWindowMs);
       setBiteLeftPct(left * 100);
       if (left > 0) raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
-    timer.current = window.setTimeout(() => lose('🐟 Chậm tay một nhịp, cá nhả mồi bơi mất rồi!'), BITE_WINDOW_MS);
+    timer.current = window.setTimeout(() => lose('🐟 Chậm tay một nhịp, cá nhả mồi bơi mất rồi!'), effectiveBiteWindowMs);
     return () => {
       clearTimeout(timer.current);
       cancelAnimationFrame(raf);
     };
-  }, [phase]);
+  }, [phase, effectiveBiteWindowMs]);
 
-  // Phase REEL: AI Cá đa dạng (Êm Ái / Lao Vút / Nặng Trì / Lắt Léo / Thủy Quái Surge) — KHÔNG reset về tâm khi kéo trúng!
+  // Phase REEL: AI Cá đa dạng + Thanh Giữ Cá (chống AFK) + Cảnh Báo Trước Quẫy Mạnh + Vùng Xanh Trôi Nhẹ (Epic+)
   useEffect(() => {
     if (phase !== 'reel') return;
     let raf = 0;
@@ -1238,19 +1524,26 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     let lastEmit = 0;
     let phaseRad = 0;
     let elapsedMs = 0;
-    const baseSpeed = (0.82 + difficulty * 1.5) * slow * fishBehavior.speedMult;
+    const baseSpeed = (1.18 + difficulty * 2.05) * Math.max(0.68, slow) * fishBehavior.speedMult;
+    const patienceDrainPerSec = 5.4 + difficulty * 4.8;
 
     const loop = (t: number) => {
       const dtSec = Math.min(0.05, Math.max(0.001, (t - lastT) / 1000));
       lastT = t;
       elapsedMs += dtSec * 1000;
 
-      // Pha Quẫy Mạnh (Apex Surge) dành cho Huyền Thoại / Thần Thoại: 3.2s bình thường -> 1.05s QUẪY ĐỎ -> 1.7s KIỆT SỨC ×2!
+      // Pha Quẫy Mạnh (Apex Surge) có cảnh báo sớm 0.55s: 2.25s bình thường -> 0.55s CẢNH BÁO -> 1.25s QUẪY ĐỎ -> 1.55s KIỆT SỨC ×2!
       let surgeSpeedMult = 1;
       if (fishBehavior.hasSurge) {
-        const cycleMs = elapsedMs % 5950;
-        const nextSurge: 'none' | 'danger' | 'exhausted' =
-          cycleMs >= 3200 && cycleMs < 4250 ? 'danger' : cycleMs >= 4250 ? 'exhausted' : 'none';
+        const cycleMs = elapsedMs % 5600;
+        const nextSurge: 'none' | 'warning' | 'danger' | 'exhausted' =
+          cycleMs >= 2250 && cycleMs < 2800
+            ? 'warning'
+            : cycleMs >= 2800 && cycleMs < 4050
+              ? 'danger'
+              : cycleMs >= 4050
+                ? 'exhausted'
+                : 'none';
         if (nextSurge !== surgeStateRef.current) {
           surgeStateRef.current = nextSurge;
           setSurgeState(nextSurge);
@@ -1259,30 +1552,57 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
             setBossShakeSeq((s) => s + 1);
           }
         }
-        if (nextSurge === 'danger') surgeSpeedMult = 1.45;
-        else if (nextSurge === 'exhausted') surgeSpeedMult = 0.62;
+        if (nextSurge === 'warning') surgeSpeedMult = 1.15;
+        else if (nextSurge === 'danger') surgeSpeedMult = 1.62;
+        else if (nextSurge === 'exhausted') surgeSpeedMult = 0.66;
+      }
+
+      // Vùng xanh trôi nhẹ theo dòng nước trên cá Sử Thi / Huyền Thoại / Thần Thoại (tạm đứng yên lúc cá Kiệt Sức!)
+      if (sweetDriftSpeed > 0 && surgeStateRef.current !== 'exhausted') {
+        const minX = 0.06;
+        const maxX = Math.max(minX + 0.04, 0.94 - zoneW);
+        let nx = zoneXRef.current + zoneDriftDirRef.current * sweetDriftSpeed * dtSec;
+        if (nx <= minX) {
+          nx = minX;
+          zoneDriftDirRef.current = 1;
+        } else if (nx >= maxX) {
+          nx = maxX;
+          zoneDriftDirRef.current = -1;
+        }
+        zoneXRef.current = nx;
+        setZoneX(nx);
+      }
+
+      // Thanh Kiên Nhẫn / Giữ Cá giảm dần liên tục — buộc người chơi canh nhịp chủ động thay vì đứng chờ vô hạn!
+      const drainMult = surgeStateRef.current === 'danger' ? 0.55 : surgeStateRef.current === 'exhausted' ? 0.45 : 1;
+      escapePctRef.current = Math.max(0, escapePctRef.current - patienceDrainPerSec * drainMult * dtSec);
+      setEscapePct(escapePctRef.current);
+      if (escapePctRef.current <= 0 && !escapedTriggeredRef.current) {
+        escapedTriggeredRef.current = true;
+        lose('🐟 Cá vùng vẫy quá lâu và tuột khỏi lưỡi câu rồi — hãy bắt nhịp kéo dứt khoát hơn!');
+        return;
       }
 
       // Tính tốc độ tức thời theo tính cách từng loài cá
       let instMult = 1;
       if (fishBehavior.id === 'dart') {
-        const pulse = (elapsedMs % 1400) / 1400;
-        instMult = pulse < 0.34 ? 1.65 : 0.52;
+        const pulse = (elapsedMs % 1200) / 1200;
+        instMult = pulse < 0.36 ? 1.85 : 0.56;
       } else if (fishBehavior.id === 'erratic') {
-        instMult = 0.85 + 0.55 * Math.sin(elapsedMs * 0.0047);
+        instMult = 0.94 + 0.68 * Math.sin(elapsedMs * 0.0056);
       } else if (fishBehavior.id === 'sinker') {
         const edgePull = Math.abs(needleRef.current - 0.5) * 2;
-        instMult = 0.68 + edgePull * 0.72;
+        instMult = 0.74 + edgePull * 0.88;
       }
 
       phaseRad += dtSec * baseSpeed * instMult * surgeSpeedMult * Math.PI;
       let v = (Math.sin(phaseRad) + 1) / 2;
       if (fishBehavior.id === 'erratic') {
-        v = Math.max(0.03, Math.min(0.97, v + Math.sin(phaseRad * 2.3) * 0.07));
+        v = Math.max(0.03, Math.min(0.97, v + Math.sin(phaseRad * 2.5) * 0.095));
       } else if (fishBehavior.id === 'sinker') {
         // Nặng trì hay ghì sát 2 mép
         const centered = v * 2 - 1;
-        v = (Math.sign(centered) * Math.pow(Math.abs(centered), 0.78) + 1) / 2;
+        v = (Math.sign(centered) * Math.pow(Math.abs(centered), 0.72) + 1) / 2;
       }
 
       const dir: 1 | -1 = v >= prevNeedleRef.current ? 1 : -1;
@@ -1295,9 +1615,9 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
       reelAngleRef.current += (reelTargetRef.current - reelAngleRef.current) * 0.22;
       setReelAngle(reelAngleRef.current);
 
-      const baseFloor = 0.18 + difficulty * 0.22;
-      const wave = Math.sin(elapsedMs / 220) * 0.04;
-      tensionRef.current = Math.max(baseFloor, tensionRef.current - 0.0028);
+      const baseFloor = 0.24 + difficulty * 0.28;
+      const wave = Math.sin(elapsedMs / 200) * 0.045;
+      tensionRef.current = Math.max(baseFloor, tensionRef.current - 0.0014);
       const liveTension = Math.max(0.1, Math.min(1, tensionRef.current + wave));
       setTension(liveTension);
 
@@ -1314,7 +1634,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [phase, difficulty, slow, fishBehavior]);
+  }, [phase, difficulty, slow, fishBehavior, sweetDriftSpeed, zoneW]);
 
   // Dọn sạch khi đóng
   useEffect(
@@ -1325,6 +1645,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
       clearTimeout(popTimer.current);
       clearTimeout(perfectTimer.current);
       clearTimeout(loseEndTimer.current);
+      clearFakeNibbleTimers();
       window.clearInterval(liveWaitTimerRef.current);
       if (activeLiveDuelIdRef.current) clearActiveLiveDuel();
       abandon();
@@ -1364,8 +1685,24 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     }
     if (phase === 'bite') {
       clearTimeout(timer.current);
+      // Trường hợp Mắc Rong Rêu / Vướng Rác Đáy: vớt lên ngay với thưởng tái chế vàng/XP & cơ hội nhặt Sò!
+      const plan = encounterPlanRef.current;
+      if (plan?.kind === 'snag_junk' && plan.junkItem) {
+        const junk = plan.junkItem;
+        const snagRes = apply((st) => resolveSnagJunkCatch(st, junk));
+        if (snagRes?.rodWear) notifyRodWear(snagRes.rodWear);
+        useGame.getState().saveNow();
+        void pushAll();
+        audio.reelClick(0.6);
+        const shellTxt = snagRes && snagRes.bonusShell > 0 ? ' · +1 🐚 Sò Biển!' : '';
+        const wearTxt = junk.heavySnag ? ' · (-1 độ bền cần)' : '';
+        const snagMsg = `${junk.emoji} Mắc phải ${junk.name}! ${junk.desc} (+🪙${junk.gold} · +${junk.xp} XP${shellTxt}${wearTxt})`;
+        useGame.getState().toast(`${junk.emoji} Vớt được ${junk.name}: +🪙${junk.gold} tái chế${shellTxt}`);
+        endSoftOutcome(snagMsg, 'snag');
+        return;
+      }
       if (cast?.emptyBite) {
-        lose('🪱 Cá ranh mãnh rỉa sạch mồi rồi lặn mất… (nâng Cần & Máy câu để hạn chế)');
+        lose('🪱 Cá ranh mãnh rỉa sạch mồi rồi lặn mất… (nâng Cần, Máy Câu & Phao để hạn chế)');
         return;
       }
       const reactionMs = performance.now() - biteStartRef.current;
@@ -1384,6 +1721,9 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
       }
       reelTargetRef.current += isPerfectHook ? 165 : 110;
       tensionRef.current = 0.35 + difficulty * 0.2;
+      escapePctRef.current = 100;
+      escapedTriggeredRef.current = false;
+      setEscapePct(100);
       setPhase('reel');
       emitFx({ type: 'tension', tension: tensionRef.current, progress: 0 });
       return;
@@ -1391,51 +1731,62 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     if (phase !== 'reel' || !cast || (!useSrv && !roll)) return;
 
     const v = needleRef.current;
+    const liveZoneX = zoneXRef.current;
+    const highTierFish = currentFishRarity === 'legendary' || currentFishRarity === 'mythic' || Boolean(roll?.isSuperRare);
     reelTargetRef.current += 135;
 
-    // Kiểm tra pha QUẪY MẠNH đỏ của Thủy Quái: giật lúc cá đang quẫy dữ sẽ gây giật ngược!
+    // Kiểm tra pha QUẪY MẠNH đỏ của Thủy Quái: giật lúc cá đang quẫy dữ sẽ gây giật ngược & căng dây cực mạnh!
     if (surgeStateRef.current === 'danger') {
       audio.snap();
-      flashFeedback('miss', v, '⚡ CÁ ĐANG QUẪY MẠNH!');
+      const nextH = highTierFish ? Math.max(0, hits - 1) : hits;
+      hitsRef.current = nextH;
+      setHits(nextH);
+      flashFeedback('miss', v, highTierFish && nextH < hits ? '⚡ QUẪY MẠNH (-1)!' : '⚡ CÁ ĐANG QUẪY MẠNH!');
       setBossShakeSeq((s) => s + 1);
       const m = misses + 1;
-      tensionRef.current = Math.min(1, tensionRef.current + 0.34);
+      tensionRef.current = Math.min(1, tensionRef.current + 0.42);
       setTension(tensionRef.current);
+      escapePctRef.current = Math.max(0, escapePctRef.current - 16);
+      setEscapePct(escapePctRef.current);
       setMisses(m);
-      emitFx({ type: 'tension', tension: tensionRef.current, progress: hits / Math.max(1, needHits) });
-      if (m >= 3) lose('💥 Giật ngược pha Quẫy Mạnh — Thủy Quái giật đứt dây cước!');
+      emitFx({ type: 'tension', tension: tensionRef.current, progress: nextH / Math.max(1, needHits) });
+      if (m >= 3 || tensionRef.current >= 0.99 || escapePctRef.current <= 0) {
+        lose('💥 Giật ngược pha Quẫy Mạnh — Thủy Quái giật đứt dây cước!', true);
+      }
       return;
     }
 
     // Móc trúng Rương Báu Dưới Nước (nếu bóng cá đang lướt qua biểu tượng 🧰)!
     const curChest = chestPosRef.current;
-    if (curChest !== null && !chestCaughtRef.current && Math.abs(v - curChest) <= 0.085) {
+    if (curChest !== null && !chestCaughtRef.current && Math.abs(v - curChest) <= 0.072) {
       chestCaughtRef.current = true;
       setChestCaught(true);
       audio.treasure();
       flashFeedback('perfect', curChest, '🧰 MÓC TRÚNG RƯƠNG BÁU!');
-      // Nếu nằm ngoài vùng xanh, vẫn cho ăn Rương Báu mà không phạt trượt!
-      if (v < zoneX || v > zoneX + zoneW) {
+      if (v < liveZoneX || v > liveZoneX + zoneW) {
         return;
       }
     }
 
-    if (v >= zoneX && v <= zoneX + zoneW) {
-      const centerDist = Math.abs(v - (zoneX + zoneW / 2));
-      const deadCenter = centerDist <= zoneW * 0.24;
+    if (v >= liveZoneX && v <= liveZoneX + zoneW) {
+      const centerDist = Math.abs(v - (liveZoneX + zoneW / 2));
+      const deadCenter = centerDist <= zoneW * 0.19;
       const inExhausted = surgeStateRef.current === 'exhausted';
       let gain = inExhausted ? 2 : 1;
       if (deadCenter) {
         centerStreakRef.current += 1;
         setCenterStreak(centerStreakRef.current);
-        // Cứ 2 lần Chuẩn Tâm liên tiếp tặng thêm +1 nhịp kéo thần tốc!
-        if (!inExhausted && centerStreakRef.current % 2 === 0) gain = 2;
+        // Cần 3 lần Chuẩn Tâm liên tiếp mới thưởng +1 nhịp kéo thần tốc!
+        if (!inExhausted && centerStreakRef.current % 3 === 0) gain = 2;
       } else {
         centerStreakRef.current = 0;
         setCenterStreak(0);
       }
 
       const h = Math.min(needHits, hits + gain);
+      // Mỗi nhịp kéo trúng hồi thanh Giữ Cá (+14%, hoặc +22% Chuẩn Tâm / Kiệt Sức)!
+      escapePctRef.current = Math.min(100, escapePctRef.current + (deadCenter || inExhausted ? 22 : 14));
+      setEscapePct(escapePctRef.current);
       audio.reelHit(h, deadCenter || inExhausted);
       const hitLabel = inExhausted
         ? '💫 KIỆT SỨC ×2!'
@@ -1446,14 +1797,63 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
           : '✨ CHUẨN!';
       flashFeedback(deadCenter || inExhausted ? 'perfect' : 'hit', v, hitLabel);
       const prog = Math.min(1, h / Math.max(1, needHits));
-      tensionRef.current = Math.min(0.84, Math.max(0.28, tensionRef.current + (deadCenter ? 0.05 : 0.1)));
-      if (difficulty >= 0.8 || roll?.isSuperRare) {
+      tensionRef.current = Math.min(0.88, Math.max(0.28, tensionRef.current + (deadCenter ? 0.04 : 0.12)));
+      if (difficulty >= 0.72 || roll?.isSuperRare) {
         setBossShakeSeq((s) => s + 1);
       }
       hitsRef.current = h;
       setHits(h);
       emitFx({ type: 'hit', tension: tensionRef.current, progress: prog });
-      setZoneX(0.1 + Math.random() * Math.max(0.12, 0.8 - zoneW));
+      const nextZoneX = 0.08 + Math.random() * Math.max(0.12, 0.84 - zoneW);
+      zoneXRef.current = nextZoneX;
+      zoneDriftDirRef.current = Math.random() < 0.5 ? 1 : -1;
+      setZoneX(nextZoneX);
+
+      // 🦈 BIẾN CỐ GIỮA CHỪNG: CÁ LỚN CƯỚP MỒI! (khi đang kéo cá Thường/Hiếm đạt nửa chặng)
+      if (
+        !useSrv &&
+        roll &&
+        !duelOpponent &&
+        !ambushTriggeredRef.current &&
+        h >= 2 &&
+        h < needHits &&
+        (currentFishRarity === 'common' || currentFishRarity === 'rare') &&
+        Math.random() < (encounterPlanRef.current?.ambushChance ?? 0)
+      ) {
+        const nowAmbush = Date.now();
+        const ambushW = getEffectiveWeather(zoneInfo.mapId, nowAmbush, isNight(nowAmbush));
+        const pred = pickPredatorAmbushFish(
+          roll.zoneId,
+          roll.season,
+          roll.weatherId ?? ambushW.id,
+          ambushW.isNightNow,
+          null,
+          roll.fish.id,
+        );
+        if (pred) {
+          ambushTriggeredRef.current = true;
+          const predPct = Math.min(0.99, 0.48 + Math.random() * 0.48);
+          const predCm = Math.round((pred.cm[0] + (pred.cm[1] - pred.cm[0]) * predPct) * 10) / 10;
+          setRoll({
+            ...roll,
+            fish: pred,
+            cm: predCm,
+            pct: predPct,
+            tier: sizeTierOf(predPct),
+          });
+          setExtraNeedHits((x) => x + 2);
+          escapePctRef.current = Math.min(100, escapePctRef.current + 36);
+          setEscapePct(escapePctRef.current);
+          setBossShakeSeq((s) => s + 1);
+          sfx.lineStress();
+          audio.biteSplash();
+          const aMsg = `🦈 CÁ LỚN CƯỚP MỒI! ${pred.emoji} ${pred.name} vừa đớp mất mồi trên dây (+2 nhịp kéo)!`;
+          setAmbushBanner(aMsg);
+          flashFeedback('perfect', 0.5, '🦈 CƯỚP MỒI!');
+          useGame.getState().toast(aMsg, 'ok');
+          return;
+        }
+      }
 
       if (h >= needHits) {
         if (useSrv) {
@@ -1462,9 +1862,11 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
         }
         if (!roll) return;
 
-        // Công bằng & hào hứng: Kéo chuẩn 0-1 lỗi sẽ lên cá chắc chắn; chỉ trượt nhiều (misses >= 2) mới có rủi ro nhỏ đứt cước!
-        if (misses >= 2 && Math.random() < lineSnapChance(roll.pct, cast.miss) * 0.45) {
-          lose(`💥 Cước quá căng do giật hụt nhiều nhịp! ${roll.fish.name} (${roll.cm}cm) vùng thoát…`);
+        // Kéo 0 lỗi chắc chắn lên cá; trượt 1 nhịp trên cá quý hoặc ≥2 nhịp sẽ có rủi ro đứt dây thực sự!
+        const spRaritySnap = SPECIES_BY_ID[roll.fish.id]?.rarity ?? 'common';
+        const riskyMiss = misses >= 2 || (misses >= 1 && (spRaritySnap === 'epic' || spRaritySnap === 'legendary' || spRaritySnap === 'mythic' || roll.isSuperRare));
+        if (riskyMiss && Math.random() < lineSnapChance(roll.pct, cast.miss) * (misses >= 2 ? 0.85 : 0.35)) {
+          lose(`💥 Cước căng cực đại do trượt nhịp! ${roll.fish.name} (${roll.cm}cm) giật đứt dây thoát mất…`, true);
           return;
         }
 
@@ -1497,6 +1899,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
               depth,
               onBoat: isOnBoat,
               partyMemberCount,
+              underTierGap,
             },
             now,
           );
@@ -1505,9 +1908,10 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
             if (topFish && topFish.priceGold > 0) {
               topFish.priceGold = Math.round(topFish.priceGold * evCatch.goldMult);
             }
-            const extraGold = Math.max(15, Math.round((topFish?.priceGold ?? roll.fish.price) * 0.25));
+            const extraGold = Math.max(10, Math.round((topFish?.priceGold ?? roll.fish.price) * 0.1));
             earnGold(st, extraGold);
-            r.msg = `${r.msg} · ⚡ Sốt Cá Vàng +50% giá & +🪙${extraGold.toLocaleString()}`;
+            const frenzyPct = Math.round((evCatch.goldMult - 1) * 100);
+            r.msg = `${r.msg} · ⚡ Sốt Cá Vàng +${frenzyPct}% giá & +🪙${extraGold.toLocaleString()}`;
           }
           if (chestCaughtRef.current) {
             treasureLoot = grantMidReelTreasure(st, roll.zoneId, now);
@@ -1527,6 +1931,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                 mutationId: r.mutation ?? null,
                 zoneId: roll.zoneId,
                 seaBossId: req.seaBossId ?? bossSched.boss.id,
+                baitId: selectedBait,
               },
               now,
             );
@@ -1539,14 +1944,29 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
         if (bossHitLocal && (bossHitLocal as ReturnType<typeof applySeaBossCatchDamage>).hit) {
           const bh = bossHitLocal as ReturnType<typeof applySeaBossCatchDamage>;
           setLastBossHit({ seq: Date.now(), damage: bh.damage, crit: bh.crit, justDefeated: bh.justDefeated });
-          setWinBossDmg({ damage: bh.damage, crit: bh.crit, justDefeated: bh.justDefeated });
+          setWinBossDmg({ damage: bh.damage, crit: bh.crit, justDefeated: bh.justDefeated, bonusDrops: bh.bonusDrops });
           setRemoteBossHpSync({ bossId: bh.bossId, hp: bh.bossHp });
           broadcastSeaBossHit(bh.bossId, bh.damage, bh.bossHp, bh.bossMaxHp);
           if (bh.justDefeated) {
             sfx.levelUp();
-            useGame.getState().toast(`👑 ĐÃ HẠ GỤC ${bh.bossName}! Mở Sự Kiện → Thủy Quái nhận rương lớn!`, 'ok');
+            useGame.getState().toast(`👑 Đã hạ gục ${bh.bossName}! Vào Sự Kiện để nhận rương thưởng!`, 'ok');
+          } else if (bh.weaknessHit) {
+            useGame.getState().toast(`🎯 KHẮC HỆ +35% DMG! Gây -${bh.damage.toLocaleString()} lên ${bh.bossName} [${bh.phaseLabel}]!`, 'ok');
           } else if (bh.newlyUnlockedMilestones.length > 0) {
             useGame.getState().toast(`🎁 Đã mở khóa Mốc Rương ${bh.bossName} — bấm 🎁 nhận thưởng!`, 'ok');
+          }
+          if (bh.bonusDrops.length > 0) {
+            const rodDrop = bh.bonusDrops.find((d) => d.kind === 'rod');
+            const summary = formatBossBonusDropsSummary(bh.bonusDrops);
+            if (rodDrop) {
+              sfx.rarityCatch(rodDrop.rarity === 'MYTHIC' ? 'mythic' : 'legendary', true);
+              const playerName = useGame.getState().game.profile?.name || 'Cần Thủ';
+              broadcastCatchAlert(`🐉 ${playerName} đánh ${bh.bossName} rơi thẳng ${rodDrop.emoji} ${rodDrop.name} [${rodDrop.rarity}]!`, {
+                emoji: rodDrop.emoji,
+                rarity: rodDrop.rarity === 'MYTHIC' ? 'mythic' : 'legendary',
+              });
+            }
+            useGame.getState().toast(`🌟 BOSS RƠI KHO BÁU: ${summary}!`, 'ok');
           }
         }
         reportPartyCatch(roll.fish.name, spRar);
@@ -1574,17 +1994,59 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
             useGame.getState().toast(`🎉 BỨT PHÁ TOP ${ro.newRank} BẢNG CÂU CÁ! Nhận danh hiệu « ${ro.title.name} »!`);
           }
           if (res.relicDropped) {
-            useGame.getState().toast('🔮 MAY MẮN! Nhặt thêm +1 Cổ Vật Phù Phép — ghé Tiệm Ông Năm → Phù Phép ngay!', 'ok');
+            useGame.getState().toast('🔮 Nhặt được +1 Cổ Vật Phù Phép!', 'ok');
           }
           if (res.speciesStarUp && res.speciesStar) {
             useGame.getState().toast(
-              `⭐ THĂNG CẤP TINH THÔNG LOÀI: ${roll.fish.name} đạt ${'★'.repeat(res.speciesStar)} (+${res.speciesStar === 3 ? '32' : res.speciesStar === 2 ? '18' : '8'}% giá bán & tăng đột biến)!`,
+              `⭐ THĂNG CẤP TINH THÔNG LOÀI: ${roll.fish.name} đạt ${'★'.repeat(res.speciesStar)} (+${res.speciesStar === 3 ? '16' : res.speciesStar === 2 ? '9' : '4'}% giá bán & tăng đột biến)!`,
               'ok',
             );
           }
           if (res.bottleFound) {
             audio.bottle();
             useGame.getState().toast(`🍾 Vớt được Chai Thư "${res.bottleFound.title}"! Mở Kho Báu/Chai Thư để đọc & săn kho báu!`, 'ok');
+          }
+          // 🎉 KÉO ĐÔI THẦN SẦU: Giật Hoàn Hảo + kéo 0 lỗi (hoặc hưởng chỉ số VIP Kéo Đôi Song Ngư!)
+          if (
+            shouldTriggerDoubleCatch({
+              perfectHook: perfectHookRef.current,
+              misses,
+              hotspot: hotspotActive,
+              weatherId: roll.weatherId ?? liveWeather.id,
+              isDuel: Boolean(duelOpponent),
+              extraChance: activeTackle(useGame.getState().game).enchantDoubleCatchChance,
+            })
+          ) {
+            const nowD = Date.now();
+            const dW = getEffectiveWeather(zoneInfo.mapId, nowD, isNight(nowD));
+            const bonusFish = pickDoubleCatchBonusFish(roll.zoneId, roll.season, dW.id, dW.isNightNow, null);
+            if (bonusFish) {
+              const bPct = 0.25 + Math.random() * 0.6;
+              const bCm = Math.round((bonusFish.cm[0] + (bonusFish.cm[1] - bonusFish.cm[0]) * bPct) * 10) / 10;
+              apply((st, now) => {
+                catchFish(
+                  st,
+                  {
+                    id: bonusFish.id,
+                    cm: bCm,
+                    pct: bPct,
+                    zoneId: roll.zoneId,
+                    season: roll.season,
+                    perfectHook: true,
+                    hotspot: hotspotActive,
+                    depth,
+                    onBoat: isOnBoat,
+                  },
+                  now,
+                );
+              });
+              useGame.getState().saveNow();
+              void pushAll();
+              const dMsg = `🎉 KÉO ĐÔI THẦN SẦU! Trúng thêm ${bonusFish.emoji} ${bonusFish.name} (${bCm}cm) vào Giỏ Cá!`;
+              setDoubleCatchMsg(dMsg);
+              audio.comboMilestone();
+              useGame.getState().toast(dMsg, 'ok');
+            }
           }
           if (res.treasureClaimedMsg) {
             audio.treasure();
@@ -1594,13 +2056,18 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
             useGame.getState().toast((treasureLoot as MidReelTreasureLoot).summary, 'ok');
           }
           useGame.getState().toast(res.msg);
+          notifyRodWear(res.rodWear);
+          notifyTackleWear(res.reelWear);
+          notifyTackleWear(res.bobberWear);
           for (const id of res.titles) {
-            useGame.getState().toast(`🏷️ Danh hiệu mới: ${TITLE_BY_ID[id].name} — chọn ở 👤 Nhân vật`);
+            const t = TITLE_BY_ID[id];
+            if (t) useGame.getState().toast(`🏷️ Danh hiệu mới: ${t.name} — chọn ở 👤 Nhân vật`);
           }
         }
         if (spRar === 'mythic' || spRar === 'legendary' || Boolean(res?.mutation)) {
           const playerName = useGame.getState().game.profile?.name || 'Cần Thủ';
-          const mutLabel = res?.mutation ? ` · ${FISH_MUTATIONS[res.mutation].emoji} ${FISH_MUTATIONS[res.mutation].shortName}` : '';
+          const winMut = res?.mutation ? FISH_MUTATIONS[res.mutation] : undefined;
+          const mutLabel = winMut ? ` · ${winMut.emoji} ${winMut.shortName}` : '';
           broadcastCatchAlert(`🎉 ${playerName} vừa câu được ${formatFishNameWithEmoji(roll.fish.name, roll.fish.emoji)} ${roll.cm}cm${mutLabel}!`, {
             emoji: roll.fish.emoji,
             rarity: spRar,
@@ -1612,14 +2079,21 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
       }
     } else {
       audio.snap();
-      flashFeedback('miss', v, '💥 TRƯỢT!');
+      const nextH = highTierFish ? Math.max(0, hits - 1) : hits;
+      hitsRef.current = nextH;
+      setHits(nextH);
+      flashFeedback('miss', v, highTierFish && nextH < hits ? '💥 TRƯỢT (-1)!' : '💥 TRƯỢT!');
       setBossShakeSeq((s) => s + 1);
       const m = misses + 1;
-      tensionRef.current = Math.min(1, tensionRef.current + 0.28);
+      tensionRef.current = Math.min(1, tensionRef.current + 0.32);
       setTension(tensionRef.current);
+      escapePctRef.current = Math.max(0, escapePctRef.current - 14);
+      setEscapePct(escapePctRef.current);
       setMisses(m);
-      emitFx({ type: 'tension', tension: tensionRef.current, progress: hits / Math.max(1, needHits) });
-      if (m >= 3) lose('🎣 Dây chùng đột ngột — cá quẫy mạnh thoát khỏi lưỡi câu!');
+      emitFx({ type: 'tension', tension: tensionRef.current, progress: nextH / Math.max(1, needHits) });
+      if (m >= 3 || tensionRef.current >= 0.99 || escapePctRef.current <= 0) {
+        lose('💥 Cước quá căng — cá quẫy mạnh giật đứt lưỡi câu thoát mất!', true);
+      }
     }
   };
 
@@ -1786,7 +2260,6 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
   const timedMapStatus = isTimedMap(zoneInfo.mapId)
     ? getTimedMapStatus(zoneInfo.mapId, nowTick, g.mapPasses)
     : null;
-  const activeTotem = getActiveTotem(g, nowTick);
   // Phase 7: World Sea Boss Raid & Điểm Câu Hoàng Kim
   const activeSeaBossSched = getActiveSeaBossSchedule(nowTick);
   const isSeaBossActive =
@@ -1832,9 +2305,10 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
     const found = (g.memories ?? []).find((m) => m.id === winMoment.id);
     return Boolean(found ? found.pinned : winMoment.pinned);
   }, [g.memories, winMoment]);
-  // Đồng bộ Ngày/Đêm & Mưa trực tiếp theo đồng hồ thế giới + Vật Tổ (không bị kẹt 🌙 Đêm khi trời sáng!)
-  const effectiveRain = (isRaining(nowTick) || Boolean(activeTotem?.forceRain)) && activeTotem?.id !== 'totem_sun';
-  const effectiveNight = (isNight(nowTick) || Boolean(activeTotem?.forceNight)) && activeTotem?.id !== 'totem_sun';
+  // Đồng bộ Ngày/Đêm & Thời tiết ngẫu nhiên toàn thế giới theo bản đồ hiện tại
+  const liveWeather = getEffectiveWeather(zoneInfo.mapId, nowTick, isNight(nowTick));
+  const effectiveRain = liveWeather.isRainNow;
+  const effectiveNight = liveWeather.isNightNow;
   const microEvent = getActiveMicroEvent(nowTick);
   const chumCount = Math.floor(Number(g.chumBuckets) || 0);
   const goldenTide = getGoldenTideStatus(nowTick);
@@ -1875,7 +2349,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
   const winTreasureClaimed = useSrv ? srvCatchMeta?.treasureClaimedMsg : result?.treasureClaimedMsg;
   const inPerfectBiteWindow = phase === 'bite' && biteElapsedMs <= effectivePerfectHookMs;
   const perfectRingPct = Math.max(0, 1 - biteElapsedMs / effectivePerfectHookMs);
-  const perfectBarSpanPct = Math.min(80, Math.round((effectivePerfectHookMs / BITE_WINDOW_MS) * 100));
+  const perfectBarSpanPct = Math.min(80, Math.round((effectivePerfectHookMs / effectiveBiteWindowMs) * 100));
   const isBossFight = phase === 'reel' && (difficulty >= 0.8 || Boolean(roll?.isSuperRare) || tension >= 0.78);
 
   const winTier = useMemo(() => {
@@ -1969,7 +2443,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
             zoneId={zoneInfo.id}
             night={effectiveNight}
             rain={effectiveRain}
-            frenzy={inFrenzy || isGoldenSpotActive || Boolean(timedMapStatus?.open) || activeTotem?.id === 'totem_mutation'}
+            frenzy={inFrenzy || isGoldenSpotActive || Boolean(timedMapStatus?.open)}
             phase={phase}
             height={phase === 'wait' || phase === 'win' ? 46 : 54}
             className="fg-hero-svg"
@@ -1997,7 +2471,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
               {isGoldenSpotActive && (
                 <span
                   className="fg-micro-pill frenzy"
-                  title={`Điểm Câu Hoàng Kim: ×2.2 cá hiếm, ×2.6 Thần Ngư & +55% Đột Biến!${activeGoldenSpot ? ` Còn ${formatEventCountdown(Math.max(0, activeGoldenSpot.until - nowTick))}` : ''}`}
+                  title={`Điểm Câu Hoàng Kim: +32% cá hiếm, +45% Thần Ngư & +22% Đột Biến!${activeGoldenSpot ? ` Còn ${formatEventCountdown(Math.max(0, activeGoldenSpot.until - nowTick))}` : ''}`}
                 >
                   🌟 Điểm Vàng
                 </span>
@@ -2005,17 +2479,21 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
               {hotspotActive && !isGoldenSpotActive && (
                 <span
                   className="fg-micro-pill hotspot"
-                  title="Điểm Sủi Bọt Cá Hiếm: Cắn nhanh · +40% hiếm & đột biến"
+                  title={
+                    deepHotspotActive
+                      ? 'Vùng Nước Cá Hiếm Ngoài Khơi: Cắn nhanh -22% · +38% cá hiếm & +12% cỡ cá!'
+                      : 'Điểm Sủi Bọt Cá Hiếm: Cắn nhanh -18% · +22% hiếm & đột biến'
+                  }
                 >
-                  ✨
+                  {deepHotspotActive ? '✨🐟 +38%' : '✨'}
                 </span>
               )}
               {inFrenzy && (
                 <span
                   className="fg-micro-pill frenzy"
-                  title={`Sốt Cá Vàng ×2 tại vùng này · còn ${formatEventCountdown(liveEvent.remainingMs)}`}
+                  title={`Sốt Cá Vàng +${Math.round((liveEvent.rareMult - 1) * 100)}% Hiếm · +${Math.round((liveEvent.goldMult - 1) * 100)}% giá · còn ${formatEventCountdown(liveEvent.remainingMs)}`}
                 >
-                  ⚡ ×2
+                  ⚡ Sốt Cá
                 </span>
               )}
               {!duelOpponent && (
@@ -2023,13 +2501,24 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                   className={`fg-rod-rec ${rodReady ? 'ready' : 'warn'}`}
                   title={
                     rodReady
-                      ? `Cần hiện tại (Lv.${playerRodLevel}) đủ sức cho V${zoneInfo.id} (đề xuất Lv.${recRodLevel} · ${recTier.label})`
-                      : `Đề xuất Cần Lv.${recRodLevel} (${recTier.label}) — Cần hiện tại Lv.${playerRodLevel} (${rod.rarity})`
+                      ? `Cần hiện tại (${rod.rarity}) đủ sức cho V${zoneInfo.id} (đề xuất ${recTier.label})`
+                      : `Vượt Cấp! V${zoneInfo.id} đề xuất Cần ${recTier.label} (hiện tại ${rod.rarity}) — cá giằng mạnh hơn nhưng thưởng +20% XP!`
                   }
                 >
-                  {rodReady ? '✓' : '⚠'} Lv.{recRodLevel}
+                  {rodReady ? '✓' : '🔥'} {recTier.label}{!rodReady ? ' +20% XP' : ''}
                 </span>
               )}
+              <span
+                className="fg-micro-pill"
+                style={{
+                  borderColor: `${liveWeather.def.color}88`,
+                  background: liveWeather.def.bg,
+                  color: '#f8fafc',
+                }}
+                title={`${liveWeather.displayEmoji} ${liveWeather.displayName} (đổi sau ${liveWeather.remainingText} → ${liveWeather.nextDisplayEmoji} ${liveWeather.nextDisplayName})\n• ${liveWeather.def.summary}\n• Độ khó kéo: +${Math.round(liveWeather.def.diffBonus * 100)}%\n• Cá ưa thích: ${liveWeather.def.fishHint}`}
+              >
+                {liveWeather.displayEmoji} {liveWeather.displayName}
+              </span>
               <span
                 className="fg-species-pill"
                 title={`Đã khám phá ${zoneSpeciesStats.discovered}/${zoneSpeciesStats.total} loài tại ${zoneInfo.name}${mythicTeaserText ? ` · Thần Ngư: ${mythicTeaserText}` : ''}`}
@@ -2073,8 +2562,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
         )}
 
         {/* ==================== 2. DẢI BUFF NGỮ CẢNH (CHỈ HIỆN KHI THỰC SỰ KÍCH HOẠT) ==================== */}
-        {(activeTotem ||
-          nearCampfire ||
+        {(nearCampfire ||
           nearbyPeers > 0 ||
           Boolean(activeBlessingDef) ||
           partyBonus.active ||
@@ -2082,9 +2570,6 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
           Boolean(petBonuses.petId && petBonuses.level >= 1) ||
           (timedMapStatus && timedMapStatus.open && !inFrenzy)) && (
           <div className="fg-phase4-buff-strip">
-            {activeTotem && (
-              <WeatherTotemBadge totemId={activeTotem.id} remainingMs={activeTotem.remainingMs} size="xs" />
-            )}
             {activeBlessingDef && activeRoomBlessing && (
               <span
                 className="fg-campfire-pill"
@@ -2107,15 +2592,20 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                 🤝 Tổ Đội
               </span>
             )}
-            {isOnBoat && (
-              <span
-                className="fg-campfire-pill"
-                style={{ borderColor: `${equippedBoat.glowColor}88`, background: `${equippedBoat.accentColor}26`, color: '#e0f2fe' }}
-                title={`${equippedBoat.name}: Tốc độ ×${equippedBoat.speedMult} · Cá sâu +${Math.round(equippedBoat.deepRareBonus * 100)}%`}
-              >
-                ⛵ {equippedBoat.deepRareBonus > 0 ? `+${Math.round(equippedBoat.deepRareBonus * 100)}%` : 'Thuyền'}
-              </span>
-            )}
+            {isOnBoat && (() => {
+              const bs = getBoatStats(g);
+              const totalRare = Math.round((equippedBoat.deepRareBonus + bs.boatRareUpgradeBonus) * 100);
+              const totalSize = Math.round((equippedBoat.boatSizeBonus + bs.boatSizeUpgradeBonus) * 100);
+              return (
+                <span
+                  className="fg-campfire-pill"
+                  style={{ borderColor: `${equippedBoat.glowColor}88`, background: `${equippedBoat.accentColor}26`, color: '#e0f2fe' }}
+                  title={`${equippedBoat.name}: Tốc độ ×${equippedBoat.speedMult} · Cá hiếm +${totalRare}% · Cỡ cá +${totalSize}%`}
+                >
+                  ⛵ +{totalRare}% Hiếm{totalSize > 0 ? ` · +${totalSize}% Cỡ` : ''}
+                </span>
+              );
+            })()}
             {petBonuses.petId && petBonuses.level >= 1 && (
               <span
                 className="fg-campfire-pill"
@@ -2124,17 +2614,17 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                   background: petBonuses.evoTier >= 2 ? 'rgba(234, 179, 8, 0.24)' : 'rgba(147, 51, 234, 0.22)',
                   color: petBonuses.evoTier >= 2 ? '#fef08a' : '#e9d5ff',
                 }}
-                title={`Thú Cưng Lv.${petBonuses.level}: +${Math.round(petBonuses.rareBonus * 100)}% Hiếm · +${Math.round(petBonuses.sellBonus * 100)}% Bán cá · +${Math.round(petBonuses.bossDmgBonus * 100)}% DMG Boss`}
+                title={`Thú Cưng ★${petBonuses.level}: +${Math.round(petBonuses.rareBonus * 100)}% Hiếm · +${Math.round(petBonuses.sellBonus * 100)}% Bán cá · +${Math.round(petBonuses.bossDmgBonus * 100)}% DMG Boss`}
               >
-                🐾 Pet Lv.{petBonuses.level}
+                🐾 Pet ★{petBonuses.level}
               </span>
             )}
             {nearCampfire && (
               <span
                 className="fg-campfire-pill"
-                title="Gần Lửa Trại: +15% cá hiếm & cắn nhanh hơn 15%"
+                title="Gần Lửa Trại: +8% cá hiếm & cắn nhanh hơn 10%"
               >
-                🔥 Lửa trại +15%
+                🔥 Lửa trại +8%
               </span>
             )}
             {nearbyPeers > 0 && !partyBonus.active && (
@@ -2158,17 +2648,28 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
           </div>
         )}
 
-        {/* ==================== 3. THANH CẦN CÂU SIÊU GỌN 1 DÒNG ==================== */}
-        {!showDuelSummary && phase !== 'wait' && phase !== 'win' && (
+        {/* ==================== 3. THANH CẦN CÂU SIÊU GỌN 1 DÒNG (KÈM ĐỘ BỀN CẦN / MÁY / PHAO) ==================== */}
+        {!showDuelSummary && phase !== 'wait' && phase !== 'win' && (() => {
+          const rodSt = getRodStatus(g, rod.id);
+          const reelSt = getReelStatus(g, reel.id);
+          const bobberSt = getBobberStatus(g, bobber.id);
+          const anyCrit = rodSt.isCritical || reelSt.isCritical || bobberSt.isCritical;
+          const anyLow = rodSt.isLow || reelSt.isLow || bobberSt.isLow;
+          const minPct = Math.min(rodSt.pct, reelSt.pct, bobberSt.pct);
+          return (
           <div
             className="fg-tackle-bar"
-            title={`${rod.name} (${rod.rarity} · Lv.${playerRodLevel})${tackle.enchant ? ` · ${tackle.enchant.emoji} ${tackle.enchant.name}: ${tackle.enchant.summary}` : ''} · ⚙️ ${reel.name} · 🎈 ${bobber.name} · Thu hút: ${getRareTier(tackle.rare)} · Cỡ: ${getSizeTier(tackle.size)}`}
+            title={`${rod.name} [${rod.rarity}]${rodSt.plus > 0 ? ` (+${rodSt.plus})` : ''} · 🛡️ Cần ${rodSt.curDur}/${rodSt.maxDur}${tackle.enchantLines.length > 0 ? ` · 🔮 ${summarizeRodEnchantLines(tackle.enchantLines)}` : ''} · ⚙️ ${reel.name} (${reelSt.curDur}/${reelSt.maxDur}) · 🎈 ${bobber.name} (${bobberSt.curDur}/${bobberSt.maxDur}) · Thu hút: ${getRareTier(tackle.rare)} · Cỡ: ${getSizeTier(tackle.size)}`}
           >
             <div className="fg-tackle-left">
               <div
                 className="fg-tackle-preview"
                 style={{
-                  borderColor: tackle.enchant ? `${tackle.enchant.color}bb` : `${RARITY_COLOR[rod.rarity]}66`,
+                  borderColor: anyCrit
+                    ? '#f43f5e'
+                    : tackle.enchant
+                      ? `${tackle.enchant.color}bb`
+                      : `${RARITY_COLOR[rod.rarity]}66`,
                   boxShadow: tackle.enchant ? `0 0 10px ${tackle.enchant.glow}` : undefined,
                 }}
               >
@@ -2176,14 +2677,34 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
               </div>
               <div className="fg-rod-name">
                 <span>{rod.name}</span>
+                {rodSt.plus > 0 && <span className="fg-plus-tag">+{rodSt.plus}</span>}
                 <span className="fg-rarity-tag" style={{ color: RARITY_COLOR[rod.rarity], borderColor: `${RARITY_COLOR[rod.rarity]}66` }}>
                   {rod.rarity}
                 </span>
-                {tackle.enchant && <RodEnchantBadge enchantId={tackle.enchant.id} size="xs" />}
+                {(tackle.enchantLines.length > 0 || tackle.enchant) && (
+                  <RodEnchantBadge lines={tackle.enchantLines} enchantId={tackle.enchant?.id} size="xs" />
+                )}
               </div>
             </div>
 
             <div className="fg-tackle-actions">
+              <button
+                type="button"
+                className={`fg-dur-pill ${anyCrit ? 'crit' : anyLow ? 'low' : 'ok'}`}
+                onClick={() => {
+                  sfx.open();
+                  emitFx({ type: 'end' });
+                  onClose();
+                  const openTackle = !rodSt.isLow && (reelSt.isLow || bobberSt.isLow);
+                  bus.emit('rodshop_tab', openTackle ? { tab: 'tackle' } : { tab: 'upgrade', rodId: rod.id });
+                }}
+                title={`Độ bền: 🎣 Cần ${rodSt.curDur}/${rodSt.maxDur} (${rodSt.pct}%) · ⚙️ Máy ${reelSt.curDur}/${reelSt.maxDur} (${reelSt.pct}%) · 🎈 Phao ${bobberSt.curDur}/${bobberSt.maxDur} (${bobberSt.pct}%) · Về 0 sẽ vỡ mất! Bấm để sửa ngay`}
+              >
+                <span>{anyCrit ? '⚠️' : '🛡️'} {rodSt.curDur}/{rodSt.maxDur} · ⚙️{reelSt.pct}% · 🎈{bobberSt.pct}%</span>
+                <i className="fg-dur-track">
+                  <b style={{ width: `${Math.max(4, minPct)}%` }} />
+                </i>
+              </button>
               {phase === 'bait' && chumCount > 0 && !hotspotActive && (
                 <button
                   type="button"
@@ -2198,28 +2719,15 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                       useGame.getState().toast(res.msg, 'ok');
                     }
                   }}
-                  title="Rải 1 Xô Thính tạo Điểm Sủi Bọt Cá Hiếm (+40% hiếm, 3 phút)"
+                  title="Rải 1 Xô Thính tạo Điểm Sủi Bọt Cá Hiếm (+22% hiếm, -18% chờ, 3 phút)"
                 >
                   🫧 ×{chumCount}
                 </button>
               )}
-              <button
-                type="button"
-                className="fg-shop-mini-btn"
-                onClick={() => {
-                  sfx.click();
-                  emitFx({ type: 'end' });
-                  onClose();
-                  bus.emit('shop_tab', 'bait');
-                  bus.emit('panel', 'fishing');
-                }}
-                title="Mở Tiệm Câu Cá Ông Năm → tab Mồi Câu"
-              >
-                🏪 Mồi
-              </button>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* ==================== 4. NỘI DUNG TỪNG PHA CÂU CÁ ==================== */}
         <div className="fg-body">
@@ -2248,19 +2756,8 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
               {baits.length === 0 && (
                 <div className="fg-empty-bait">
                   <span style={{ fontSize: 11.5, color: '#fecaca', fontWeight: 700 }}>
-                    ⚠️ Hết mồi câu
+                    ⚠️ Đã hết mồi câu — chọn <b>🪝 Không mồi</b> hoặc ghé <b>Tiệm Mồi Ông Năm</b>.
                   </span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="btn sm gold"
-                      disabled={g.gold < quickWormDef.price}
-                      onClick={handleQuickBuyWorm}
-                      title={`Mua nhanh ${quickWormDef.qty} ${quickWormDef.name}`}
-                    >
-                      🪱 +{quickWormDef.qty} Giun ({quickWormDef.price}🪙)
-                    </button>
-                  </div>
                 </div>
               )}
 
@@ -2283,7 +2780,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                       >
                         <span>{d.emoji} {d.shortName}</span>
                         <small style={{ color: active ? d.color : '#94a3b8' }}>
-                          {d.id === 'surface' ? 'Nhanh' : d.id === 'mid' ? 'Cân bằng' : '+45% Hiếm'}
+                          {d.id === 'surface' ? 'Nhanh · Êm' : d.id === 'mid' ? 'Cân bằng' : '+24% Hiếm · Khó'}
                         </small>
                       </button>
                     );
@@ -2437,7 +2934,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                 </div>
                 {castQuality === 'perfect' && (
                   <div style={{ fontSize: 11, fontWeight: 800, color: '#fde047' }}>
-                    ✨ Cú quăng HOÀN HẢO! (+25% cá hiếm & cá cắn nhanh)
+                    ✨ Cú quăng HOÀN HẢO! (+15% cá hiếm & cá cắn nhanh)
                   </div>
                 )}
               </div>
@@ -2467,7 +2964,9 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                 />
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: 13, fontWeight: 800, color: nibble ? '#fde047' : '#f0f9ff' }}>
-                    {nibble ? '👀 Phao khẽ rung… chờ ❗ đỏ!' : '🌊 Đang chờ cá cắn…'}
+                    {nibble
+                      ? `🫧 Phao nhấp thăm dò (nhịp ${Math.max(1, nibbleCountSeen)})… ĐỪNG GIẬT!`
+                      : '🌊 Đang chờ cá cắn…'}
                   </div>
                   <div className="fg-wait-sub">
                     <span style={{ color: depthDef.color, fontWeight: 800 }}>
@@ -2545,7 +3044,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                     <div className="fg-bite-sub">
                       {inPerfectBiteWindow ? (
                         <span style={{ color: '#fef08a', fontWeight: 800 }}>
-                          ✨ Nhịp vàng {effectivePerfectHookMs}ms · +20% thưởng
+                          ✨ Nhịp vàng {effectivePerfectHookMs}ms · +16% thưởng
                         </span>
                       ) : (
                         <>Chạm hoặc <b>[Space]</b> ngay!</>
@@ -2612,6 +3111,21 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
 
               {/* PHẢI: Thước Đấu Cá Mang Cảnh Sắc Vùng + Sức Căng + Tiến Độ */}
               <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                {ambushBanner && (
+                  <div
+                    style={{
+                      padding: '4px 9px',
+                      borderRadius: 9,
+                      background: 'linear-gradient(90deg, rgba(225, 29, 72, 0.3), rgba(245, 158, 11, 0.25))',
+                      border: '1px solid rgba(251, 113, 133, 0.7)',
+                      color: '#fef08a',
+                      fontSize: 11.5,
+                      fontWeight: 800,
+                    }}
+                  >
+                    {ambushBanner}
+                  </div>
+                )}
                 <div className="fg-reel-head">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
                     <span
@@ -2621,14 +3135,28 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                     >
                       {fishBehavior.emoji} {fishBehavior.name}
                     </span>
-                    <span style={{ fontWeight: 900, color: surgeState === 'danger' ? '#fda4af' : surgeState === 'exhausted' ? '#fde047' : '#fef08a' }}>
+                    <span
+                      style={{
+                        fontWeight: 900,
+                        color:
+                          surgeState === 'danger'
+                            ? '#fda4af'
+                            : surgeState === 'warning'
+                              ? '#fdba74'
+                              : surgeState === 'exhausted'
+                                ? '#fde047'
+                                : '#fef08a',
+                      }}
+                    >
                       {surgeState === 'danger'
-                        ? '⚠️ QUẪY MẠNH! CHỜ DỨT CƠN ĐỪNG GIẬT!'
-                        : surgeState === 'exhausted'
-                          ? '💫 CÁ KIỆT SỨC! GIẬT NGAY ×2 TIẾN ĐỘ!'
-                          : winTier && roll && roll.tier >= 2
-                            ? `${winTier.emoji} Cá ${winTier.name.toLowerCase()} đang giằng co dữ dội!`
-                            : '🎣 Canh bóng cá vào vùng sáng để quay lẫy!'}
+                        ? '🔴 QUẪY MẠNH! CHỜ DỨT CƠN ĐỪNG GIẬT!'
+                        : surgeState === 'warning'
+                          ? '⚡ CÁ SẮP QUẪY! CHUẨN BỊ NGỪNG GIẬT!'
+                          : surgeState === 'exhausted'
+                            ? '💫 CÁ KIỆT SỨC! GIẬT NGAY ×2 TIẾN ĐỘ!'
+                            : winTier && roll && roll.tier >= 2
+                              ? `${winTier.emoji} Cá ${winTier.name.toLowerCase()} đang giằng co dữ dội!`
+                              : '🎣 Canh bóng cá vào vùng sáng để quay lẫy!'}
                     </span>
                     {perfectHooked && (
                       <span className={`fg-perfect-chip ${perfectFlash ? 'flash' : ''}`}>
@@ -2657,9 +3185,18 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
 
                 {/* Thanh Đấu Cá Mặt Nước theo Palette Vùng + Rương Báu + Pha Quẫy Mạnh */}
                 <div
-                  className={`fg-fight-track ${sparkFlash !== 'none' ? `flash-${sparkFlash}` : ''} ${isBossFight ? 'is-boss' : ''} ${surgeState === 'danger' ? 'is-surge-danger' : surgeState === 'exhausted' ? 'is-surge-exhausted' : ''}`}
+                  className={`fg-fight-track ${sparkFlash !== 'none' ? `flash-${sparkFlash}` : ''} ${isBossFight ? 'is-boss' : ''} ${surgeState === 'danger' ? 'is-surge-danger' : surgeState === 'warning' ? 'is-surge-warning' : surgeState === 'exhausted' ? 'is-surge-exhausted' : ''}`}
                   onPointerDown={press}
-                  style={{ borderColor: surgeState === 'danger' ? '#ef4444' : surgeState === 'exhausted' ? '#fde047' : `${zoneTheme.accent}77` }}
+                  style={{
+                    borderColor:
+                      surgeState === 'danger'
+                        ? '#ef4444'
+                        : surgeState === 'warning'
+                          ? '#f59e0b'
+                          : surgeState === 'exhausted'
+                            ? '#fde047'
+                            : `${zoneTheme.accent}77`,
+                  }}
                 >
                   <ZoneWaterTrackArt zoneId={zoneInfo.id} frenzy={inFrenzy} />
 
@@ -2676,7 +3213,7 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
 
                   {/* Vùng Mục Tiêu (Sweet-Spot) */}
                   <div
-                    className="fg-sweet-zone"
+                    className={`fg-sweet-zone ${sweetDriftSpeed > 0 ? 'drifting' : ''}`}
                     style={{
                       left: `${zoneX * 100}%`,
                       width: `${zoneW * 100}%`,
@@ -2733,11 +3270,11 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                   )}
                 </div>
 
-                {/* Sức Căng Dây & Tiến Độ Kéo */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                {/* Sức Căng Dây · Giữ Cá (Chống AFK) · Tiến Độ Kéo */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
                   <div>
                     <div className="fg-meter-head">
-                      <span style={{ color: '#bae6fd' }}>⚡ Sức căng dây</span>
+                      <span style={{ color: '#bae6fd' }}>⚡ Căng dây</span>
                       <span style={{ color: tensionColor }}>{tensionPct}%</span>
                     </div>
                     <div className={`fg-meter-bar ${tension >= 0.75 ? 'danger' : ''}`}>
@@ -2757,7 +3294,29 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                   </div>
                   <div>
                     <div className="fg-meter-head">
-                      <span style={{ color: '#bae6fd' }}>🐟 Tiến độ kéo</span>
+                      <span style={{ color: '#bae6fd' }}>⏱️ Giữ cá</span>
+                      <span style={{ color: escapePct <= 25 ? '#f87171' : escapePct <= 48 ? '#fbbf24' : '#38bdf8' }}>
+                        {Math.round(escapePct)}%
+                      </span>
+                    </div>
+                    <div className={`fg-meter-bar ${escapePct <= 25 ? 'danger' : ''}`}>
+                      <div
+                        style={{
+                          width: `${Math.max(0, Math.min(100, escapePct))}%`,
+                          background:
+                            escapePct <= 25
+                              ? 'linear-gradient(90deg, #ef4444, #fb7185)'
+                              : escapePct <= 48
+                                ? 'linear-gradient(90deg, #f59e0b, #fde047)'
+                                : 'linear-gradient(90deg, #0ea5e9, #38bdf8, #34d399)',
+                          transition: 'width 0.08s linear',
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <div className="fg-meter-head">
+                      <span style={{ color: '#bae6fd' }}>🐟 Tiến độ</span>
                       <span style={{ color: '#fde047' }}>{progressPct}%</span>
                     </div>
                     <div className={`fg-meter-bar ${progressPct >= 66 ? 'hot-progress' : ''}`}>
@@ -2781,7 +3340,25 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
 
           {/* -------------------- PHASE 7: CHIẾN LỢI PHẨM (PHASE 7 CATCH SHOWCASE CARD) -------------------- */}
           {phase === 'win' && ((useSrv && srvRes) || (!useSrv && roll)) && (
-            <CatchShowcaseCard
+            <>
+              {(ambushBanner || doubleCatchMsg) && (
+                <div
+                  style={{
+                    marginBottom: 6,
+                    padding: '6px 10px',
+                    borderRadius: 10,
+                    background: 'linear-gradient(90deg, rgba(16, 185, 129, 0.22), rgba(250, 204, 21, 0.22))',
+                    border: '1px solid rgba(250, 204, 21, 0.6)',
+                    color: '#fef9c3',
+                    fontSize: 11.8,
+                    fontWeight: 800,
+                    textAlign: 'center',
+                  }}
+                >
+                  {doubleCatchMsg ?? '🦈 Hạ gục thành công cá lớn CƯỚP MỒI giữa chừng!'}
+                </div>
+              )}
+              <CatchShowcaseCard
               fishProp={
                 useSrv && srvRes
                   ? { id: srvRes.fish_id, name: srvRes.name, rarity: srvRes.rarity as any, mutation: winMutation }
@@ -2812,11 +3389,12 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
               goldenSpotActive={isGoldenSpotActive}
               bossDamage={winBossDmg}
               duelRoundScore={winDuelRound}
-              titles={(useSrv ? srvTitles : result?.titles ?? []).map((id) => ({
-                id,
-                name: TITLE_BY_ID[id].name,
-                color: TIER_COLOR[TITLE_BY_ID[id].tier],
-              }))}
+              titles={(useSrv ? srvTitles : result?.titles ?? [])
+                .map((id) => {
+                  const t = TITLE_BY_ID[id];
+                  return t ? { id, name: t.name, color: TIER_COLOR[t.tier] } : null;
+                })
+                .filter((x): x is { id: string; name: string; color: string } => x !== null)}
               sellGold={quickSellCalc?.finalGold ?? caughtBagItem?.priceGold ?? 0}
               sellGems={caughtBagItem?.priceGems ?? 0}
               hotFishMult={quickSellCalc?.hotFishMult}
@@ -2870,19 +3448,33 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                 bus.emit('events_tab', 'boss');
               }}
             />
+            </>
           )}
 
-          {/* -------------------- PHASE 8: SỔNG CÁ (LOSE) -------------------- */}
+          {/* -------------------- PHASE 8: SỔNG CÁ / LẶNG SÓNG / MẮC RÁC (LOSE) -------------------- */}
           {phase === 'lose' && (
-            <div className="fg-lose-box">
+            <div
+              className="fg-lose-box"
+              style={
+                loseKind === 'snag'
+                  ? { borderColor: 'rgba(52, 211, 153, 0.55)', background: 'rgba(6, 78, 59, 0.35)' }
+                  : loseKind === 'no_bite'
+                    ? { borderColor: 'rgba(56, 189, 248, 0.5)', background: 'rgba(12, 74, 110, 0.35)' }
+                    : undefined
+              }
+            >
               <div className="fg-lose-main">
-                <SplashBurstSvg color="#f87171" accent="#fca5a5" size={32} />
+                <SplashBurstSvg
+                  color={loseKind === 'snag' ? '#34d399' : loseKind === 'no_bite' ? '#38bdf8' : '#f87171'}
+                  accent={loseKind === 'snag' ? '#a7f3d0' : loseKind === 'no_bite' ? '#bae6fd' : '#fca5a5'}
+                  size={32}
+                />
                 <span>{loseMsg}</span>
               </div>
-              {!rodReady && !duelOpponent && (
+              {!rodReady && !duelOpponent && loseKind === 'fail' && (
                 <div className="fg-lose-tip">
                   <span>
-                    💡 V{zoneInfo.id} đề xuất Cần <b>Lv.{recRodLevel} ({recTier.label})</b>
+                    V{zoneInfo.id} đề xuất Cần bậc <b>{recTier.label}</b>
                   </span>
                 </div>
               )}
@@ -2905,18 +3497,6 @@ export function FishingGame({ req, onClose }: { req: FishingRequest; onClose: ()
                         : `⚔️ Lượt ${Math.min(DUEL_ROUNDS, duelRounds.length + 1)}/${DUEL_ROUNDS} [Space]`
                       : '🎣 Thử lại [Space]'}
                   </button>
-                  {!rodReady && !duelOpponent && (
-                    <button
-                      className="btn sm outline"
-                      onClick={() => {
-                        emitFx({ type: 'end' });
-                        onClose();
-                        bus.emit('panel', 'fishing');
-                      }}
-                    >
-                      🏪 Nâng Cần
-                    </button>
-                  )}
                   {!duelOpponent && (
                     <button
                       className="btn sm outline"
@@ -2975,15 +3555,12 @@ div.fish-hud.fg-hud {
   bottom: calc(10px + env(safe-area-inset-bottom)) !important;
   transform: translateX(-50%) !important;
   width: min(680px, calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right))) !important;
-  max-height: min(86vh, 600px) !important;
-  max-height: min(86dvh, 600px) !important;
-  overflow-y: auto !important;
-  touch-action: pan-y;
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
+  max-height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) !important;
+  overflow: visible !important;
+  display: flex;
+  flex-direction: column;
   pointer-events: none;
   transition: width 0.22s ease;
-  scrollbar-width: thin;
 }
 
 div.fish-hud.fg-hud.is-wait {
@@ -3001,7 +3578,13 @@ div.fishing.compact.fg-shell {
   backdrop-filter: blur(14px) !important;
   -webkit-backdrop-filter: blur(14px) !important;
   color: #f0f9ff !important;
-  overflow: hidden;
+  max-height: min(600px, calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom))) !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  scrollbar-width: thin;
   transition: border-color 0.18s ease, box-shadow 0.2s ease;
 }
 
@@ -3043,6 +3626,60 @@ div.fishing.compact.fg-shell.is-boss-tug {
   background: linear-gradient(135deg, #e11d48, #f97316, #facc15);
   box-shadow: 0 0 16px rgba(250, 204, 21, 0.72);
 }
+.fg-plus-tag {
+  font-size: 9.8px;
+  font-weight: 900;
+  color: #1c1002;
+  background: linear-gradient(135deg, #fde047, #f59e0b);
+  padding: 1px 5.5px;
+  border-radius: 999px;
+  line-height: 1.25;
+}
+.fg-dur-pill {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2.5px;
+  padding: 3.5px 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(52, 211, 153, 0.48);
+  background: rgba(6, 20, 34, 0.78);
+  color: #a7f3d0;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+.fg-dur-pill:hover { transform: translateY(-1px); border-color: #fde047; }
+.fg-dur-pill.low {
+  border-color: rgba(251, 146, 60, 0.76);
+  color: #fed7aa;
+  background: rgba(124, 45, 18, 0.45);
+}
+.fg-dur-pill.crit {
+  border-color: rgba(244, 63, 94, 0.92);
+  color: #fecdd3;
+  background: rgba(136, 19, 55, 0.56);
+  animation: fgBitePulse 0.75s ease-in-out infinite alternate;
+}
+.fg-dur-track {
+  display: block;
+  width: 58px;
+  height: 3.5px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.15);
+  overflow: hidden;
+}
+.fg-dur-track b {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #34d399, #2dd4bf);
+}
+.fg-dur-pill.low .fg-dur-track b { background: linear-gradient(90deg, #f59e0b, #fb923c); }
+.fg-dur-pill.crit .fg-dur-track b { background: linear-gradient(90deg, #f43f5e, #fb7185); }
 @keyframes fgComboPop {
   0% { transform: scale(0.84); filter: brightness(1.35); }
   55% { transform: scale(1.1); filter: brightness(1.18); }
@@ -3112,7 +3749,8 @@ div.fishing.compact.fg-shell.is-boss-tug {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   padding: 4.5px 14px;
   background: linear-gradient(90deg, rgba(192, 132, 252, 0.2), rgba(251, 146, 60, 0.22), rgba(56, 189, 248, 0.2));
   border-bottom: 1px solid rgba(253, 224, 71, 0.45);
@@ -3461,10 +4099,11 @@ div.fishing.compact.fg-shell.is-boss-tug {
 .fg-tackle-stats {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 5px 8px;
   font-size: 10.5px;
   color: #cbd5e1;
-  flex-shrink: 0;
+  flex-shrink: 1;
 }
 
 /* ---- 4. BODY & PHASES ---- */
@@ -3657,6 +4296,10 @@ div.fishing.compact.fg-shell.is-boss-tug {
 @keyframes fgChestBob {
   0%, 100% { transform: translate(-50%, -56%) scale(1); }
   50% { transform: translate(-50%, -44%) scale(1.12); }
+}
+.fg-fight-track.is-surge-warning {
+  box-shadow: 0 0 22px rgba(245, 158, 11, 0.8), inset 0 0 14px rgba(251, 191, 36, 0.35) !important;
+  animation: fgDangerPulse 0.45s ease-in-out infinite;
 }
 .fg-fight-track.is-surge-danger {
   box-shadow: 0 0 24px rgba(239, 68, 68, 0.85), inset 0 0 18px rgba(239, 68, 68, 0.45) !important;
@@ -4078,6 +4721,9 @@ div.fishing.compact.fg-shell.is-boss-tug {
   border: 2px solid;
   transition: left 0.16s ease-out;
   z-index: 2;
+}
+.fg-sweet-zone.drifting {
+  transition: none;
 }
 .fg-fish-needle {
   position: absolute;
@@ -4528,8 +5174,14 @@ div.fishing.compact.fg-shell.is-boss-tug {
   .fg-key-cap {
     display: none;
   }
+  .fg-shop-mini-btn,
+  .fg-album-chip-btn,
+  .fg-dur-pill {
+    min-height: 30px;
+    padding: 4px 10px;
+  }
 }
-@media (max-width: 560px) {
+@media (max-width: 640px) {
   .fg-hero-content {
     padding: 7px 10px;
     flex-wrap: wrap;
@@ -4611,25 +5263,78 @@ div.fishing.compact.fg-shell.is-boss-tug {
     bottom: calc(6px + env(safe-area-inset-bottom)) !important;
     max-height: calc(100dvh - 12px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) !important;
   }
-  .fg-hero-content {
-    padding: 5px 10px;
+  div.fishing.compact.fg-shell {
+    max-height: calc(100dvh - 12px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) !important;
+    border-radius: 14px !important;
   }
-  .fg-tackle-bar {
+  .fg-hero,
+  .fg-hero.compact {
+    min-height: 36px;
+  }
+  .fg-hero-content {
     padding: 4px 10px;
   }
-  .fg-body {
-    padding: 7px 10px 8px;
+  .fg-zone-label {
+    font-size: 12.5px;
+  }
+  .fg-phase4-buff-strip {
+    padding: 2px 10px;
+    gap: 4px;
+  }
+  .fg-tackle-bar {
+    padding: 3px 10px;
     gap: 6px;
   }
+  .fg-tackle-preview {
+    padding: 1px 4px;
+  }
+  .fg-body {
+    padding: 5px 10px 6px;
+    gap: 5px;
+  }
+  .fg-depth-strip {
+    padding: 3px 5px;
+    gap: 4px;
+  }
+  .fg-depth-pills {
+    gap: 4px;
+    min-width: 0;
+  }
+  .fg-depth-btn {
+    flex-direction: row;
+    justify-content: center;
+    gap: 4px;
+    padding: 3px 5px;
+    font-size: 10px;
+  }
+  .fg-bait-strip {
+    grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+    gap: 5px;
+    padding: 1px 0 2px;
+  }
+  .fg-bait-card {
+    padding: 4px 5px;
+    gap: 1px;
+    border-radius: 10px;
+  }
+  .fg-bait-card svg {
+    width: 24px !important;
+    height: 24px !important;
+  }
+  .fg-bait-name {
+    font-size: 10.5px;
+  }
   .fg-reel-dial {
-    width: 68px;
-    height: 68px;
+    width: 64px;
+    height: 64px;
   }
   .fg-fight-track {
-    height: 40px;
+    height: 38px;
   }
   .fg-footer {
-    padding: 6px 10px;
+    margin-top: 5px;
+    padding: 0;
+    gap: 6px;
   }
 }
 `;

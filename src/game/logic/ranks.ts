@@ -1,6 +1,12 @@
 import { BOT_NAMES } from '../config/meta';
 import {
-  BOARDS, TIER_ORDER, TITLE_BY_ID, TOP_TITLE_COUNT, topTitleId, type BoardId,
+  ACTIVE_TITLE_BOARDS,
+  MIN_BOARD_SCORE_FOR_TITLE,
+  TIER_ORDER,
+  TITLE_BY_ID,
+  TOP_TITLE_COUNT,
+  topTitleId,
+  type BoardId,
 } from '../config/titles';
 import type { GameState } from '../types';
 import { WEEK_MS, hashStr, mulberry32, weekKey, weekStart } from '../utils';
@@ -80,6 +86,7 @@ function weeklyScore(g: GameState, id: 'farm' | 'hunt' | 'kite') {
 export function playerRank(g: GameState, now: number, id: BoardId): number {
   const list = boardEntries(g, now, id);
   const i = list.findIndex((e) => e.isPlayer);
+  if (i < 0 || !list[i]) return 0;
   return list[i].score > 0 ? i + 1 : 0;
 }
 
@@ -109,13 +116,31 @@ export function weekStatsRollover(g: GameState, now: number) {
   g.weekStats = { key: wk, harvest: 0, kills: 0, kites: 0, kiteBest: 0, mineBest: 0, last };
 }
 
-/** những danh hiệu Top mà người chơi đang được giữ (luân chuyển theo thời gian thực) */
+/** Điểm hiện tại của người chơi trên 1 bảng xếp hạng (dùng kiểm tra ngưỡng tối thiểu để vinh danh Top) */
+export function boardScoreForTitle(g: GameState, id: BoardId): number {
+  if (id === 'fish') return Math.max(0, Math.floor(g.fishing?.week?.points ?? 0));
+  if (id === 'gold') return Math.max(0, Math.floor(g.week?.gold ?? 0));
+  if (id === 'level') return g.player?.level ?? 1;
+  return weeklyScore(g, id);
+}
+
+/** Kiểm tra người chơi có đạt đủ điểm tối thiểu cho hạng Top [1..3] hay chưa (tránh bảng trống ăn danh hiệu miễn phí!) */
+export function meetsTopTitleThreshold(g: GameState, id: BoardId, rank: number): boolean {
+  if (!ACTIVE_TITLE_BOARDS.includes(id)) return false;
+  if (rank < 1 || rank > TOP_TITLE_COUNT) return false;
+  const thresholds = MIN_BOARD_SCORE_FOR_TITLE[id];
+  if (!thresholds) return true;
+  const minRequired = thresholds[rank - 1] ?? thresholds[thresholds.length - 1] ?? 0;
+  return boardScoreForTitle(g, id) >= minRequired;
+}
+
+/** những danh hiệu Top 1–3 mà người chơi đang được giữ (phải đạt đồng thời thứ hạng + ngưỡng điểm tối thiểu!) */
 export function heldTopTitles(g: GameState, now: number): Set<string> {
   const held = new Set<string>();
-  for (const b of BOARDS) {
-    const curRank = playerRank(g, now, b.id);
-    if (curRank >= 1 && curRank <= TOP_TITLE_COUNT) {
-      held.add(topTitleId(b.id, curRank));
+  for (const boardId of ACTIVE_TITLE_BOARDS) {
+    const curRank = playerRank(g, now, boardId);
+    if (curRank >= 1 && curRank <= TOP_TITLE_COUNT && meetsTopTitleThreshold(g, boardId, curRank)) {
+      held.add(topTitleId(boardId, curRank));
     }
   }
   return held;

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
-import { EMOTE_LIST, QUICK_CHAT_PHRASES } from '../game/config/enchants';
-import { selectSocialAlertCount, useSocialStore } from '../services/socialApi';
+import { EMOTE_LIST } from '../game/config/enchants';
 import { bus, worldInfo } from '../world/bus';
 import { sfx } from '../world/sfx';
 
@@ -27,13 +26,10 @@ export const useEmoteWheel = create<EmoteWheelStore>((set) => ({
   close: () => set({ open: false }),
 }));
 
-const QUICK_CHAT_EMOJIS = ['👑', '🎣', '🔥', '✨', '⛵', '📸'];
-
-/** Bánh xe Biểu Cảm, Chat Nhanh & Lửa Trại Ấm Cúng (T) — WEBFISHING inspired */
+/** Bảng Biểu Cảm & Tiện Ích Ven Hồ tinh gọn (T) — không trùng lặp Chat / Online / Bạn Bè trên HUD */
 export function EmoteWheel() {
   const open = useEmoteWheel((s) => s.open);
   const close = useEmoteWheel((s) => s.close);
-  const socialAlertCount = useSocialStore(selectSocialAlertCount);
   const panelRef = useRef<HTMLDivElement>(null);
   const [fireState, setFireState] = useState<{ near: boolean; leftMs: number }>({
     near: false,
@@ -125,16 +121,16 @@ export function EmoteWheel() {
   const fireCountdown = fireLeftMs > 0 ? fmtMmSs(fireLeftMs) : '';
 
   return (
-    <div className="ew-anchor" role="dialog" aria-label="Biểu cảm, chat nhanh và lửa trại">
+    <div className="ew-anchor" role="dialog" aria-label="Biểu cảm và tiện ích ven hồ">
       <style>{EMOTE_WHEEL_CSS}</style>
       <div className="ew-card" ref={panelRef}>
         <header className="ew-head">
           <div className="ew-head-left">
-            <span className="ew-title">😄 Biểu Cảm &amp; Giao Lưu</span>
+            <span className="ew-title">😄 Biểu Cảm</span>
             <kbd className="ew-kbd">T</kbd>
             {nearFire && (
               <span className="ew-warm-chip">
-                🔥 Đang ấm lửa trại{fireCountdown ? ` · ${fireCountdown}` : ''}
+                🔥 Ấm lửa{fireCountdown ? ` · ${fireCountdown}` : ''}
               </span>
             )}
           </div>
@@ -143,7 +139,7 @@ export function EmoteWheel() {
           </button>
         </header>
 
-        {/* 8 Expressive Emote Buttons */}
+        {/* 8 Biểu Cảm Nhân Vật (4×2 gọn gàng) */}
         <div className="ew-emote-grid" role="group" aria-label="8 biểu cảm nhanh">
           {EMOTE_LIST.map((em) => (
             <button
@@ -161,117 +157,37 @@ export function EmoteWheel() {
           ))}
         </div>
 
-        {/* 6 Quick Vietnamese Fishing Chat Chips */}
-        <div className="ew-sec-lbl">💬 Chat Nhanh Cần Thủ</div>
-        <div className="ew-chat-grid" role="group" aria-label="Chat nhanh cộng đồng">
-          {QUICK_CHAT_PHRASES.map((phrase, idx) => {
-            const ico = QUICK_CHAT_EMOJIS[idx] ?? '💬';
-            return (
-              <button
-                key={phrase}
-                type="button"
-                className="ew-chat-chip"
-                onClick={() => fireEmote(ico, phrase)}
-                title={`Nói: "${phrase}"`}
-              >
-                <span className="ew-chat-ico" aria-hidden="true">
-                  {ico}
-                </span>
-                <span className="ew-chat-txt">{phrase}</span>
-              </button>
-            );
-          })}
-        </div>
+        {/* 2 Tiện Ích Ven Hồ độc quyền (chỉ có tại đây: Lửa Trại & Đàn Kalimba) */}
+        <div className="ew-sec-lbl">🏕️ Tiện Ích Ven Hồ</div>
+        <div className="ew-tools-grid">
+          <button
+            type="button"
+            className={`ew-tool-card is-fire ${nearFire ? 'is-warm' : ''}`}
+            onClick={deployCampfire}
+            title="Nhóm Lửa Trại ngay bên bờ — tỏa ấm 3 phút (+15% cá hiếm & cắn câu nhanh hơn)"
+          >
+            <div className="ew-tool-top">
+              <span className="ew-tool-ico" aria-hidden="true">🔥</span>
+              <span className="ew-tool-pill">{fireCountdown ? fireCountdown : 'Đặt Ngay'}</span>
+            </div>
+            <b>Lửa Trại</b>
+            <small>{fireCountdown ? 'Đang cháy · Thắp mới' : '+15% Cá Hiếm · 3p'}</small>
+          </button>
 
-        {/* Cozy Campfire Deploy Action */}
-        <button
-          type="button"
-          className={`ew-campfire-btn ${nearFire ? 'is-warm' : ''}`}
-          onClick={deployCampfire}
-          title="Nhóm Lửa Trại ngay bên cạnh trên mặt đất — tỏa ấm 3 phút (+15% tỉ lệ cá hiếm & cắn câu nhanh hơn)"
-        >
-          <span className="ew-cf-ico" aria-hidden="true">
-            🔥
-          </span>
-          <span className="ew-cf-body">
+          <button
+            type="button"
+            className="ew-tool-card is-kalimba"
+            onClick={openKalimba}
+            title="Mở Đàn Kalimba Ven Hồ [I] — gảy 8 phím nhạc gỗ & nhận buff +12% May Mắn Hoà Âm"
+          >
+            <div className="ew-tool-top">
+              <span className="ew-tool-ico" aria-hidden="true">🎸</span>
+              <span className="ew-tool-pill">Chơi Đàn</span>
+            </div>
             <b>
-              {fireCountdown
-                ? `Lửa Trại Đang Cháy (còn ${fireCountdown})`
-                : 'Nhóm Lửa Trại (+15% Hiếm · 3p)'}
+              Đàn Kalimba <kbd className="ew-kbd">I</kbd>
             </b>
-            <small>Đặt bếp lửa ấm bên bờ · tăng tỉ lệ cá hiếm &amp; cắn câu nhanh hơn quanh lửa</small>
-          </span>
-          <span className="ew-cf-cta">{fireCountdown ? 'Thắp Mới' : 'Đặt Ngay'}</span>
-        </button>
-
-        {/* Webfishing-style Playable Kalimba Shortcut */}
-        <button
-          type="button"
-          className="ew-campfire-btn is-kalimba"
-          onClick={openKalimba}
-          title="Mở Đàn Kalimba Ven Hồ [I] — gảy nhạc pentatonic & nhận buff +12% May Mắn Hoà Âm!"
-        >
-          <span className="ew-cf-ico" aria-hidden="true">
-            🎸
-          </span>
-          <span className="ew-cf-body">
-            <b>Đàn Kalimba Ven Hồ [I] · +12% Hoà Âm</b>
-            <small>Gảy 8 phím nhạc gỗ tương tác · bạn bè đứng gần cũng nghe thấy giai điệu!</small>
-          </span>
-          <span className="ew-cf-cta">Chơi Đàn</span>
-        </button>
-
-        {/* Live Multiplayer Shortcuts: Room Chat, Online Roster & Friends Hub */}
-        <div className="ew-social-row is-3">
-          <button
-            type="button"
-            className="ew-social-btn"
-            onClick={() => {
-              sfx.click();
-              close();
-              bus.emit('open_chat', { focus: true });
-            }}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-              <path d="M8 9h8M8 13h5" />
-            </svg>
-            <span>Chat</span>
-            <kbd className="ew-kbd">Enter</kbd>
-          </button>
-          <button
-            type="button"
-            className="ew-social-btn"
-            onClick={() => {
-              sfx.open();
-              close();
-              bus.emit('open_online_list', true);
-            }}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-              <circle cx="9" cy="7" r="4" />
-              <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-              <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-            </svg>
-            <span>Online</span>
-            <kbd className="ew-kbd">U</kbd>
-          </button>
-          <button
-            type="button"
-            className="ew-social-btn is-friends"
-            onClick={() => {
-              sfx.open();
-              close();
-              bus.emit('panel', 'friends');
-            }}
-          >
-            <span>🤝 Bạn Bè</span>
-            {socialAlertCount > 0 ? (
-              <em className="ew-alert-badge">{socialAlertCount > 9 ? '9+' : socialAlertCount}</em>
-            ) : (
-              <kbd className="ew-kbd">H</kbd>
-            )}
+            <small>+12% Hoà Âm · 8 phím</small>
           </button>
         </div>
       </div>
@@ -286,7 +202,7 @@ const EMOTE_WHEEL_CSS = `
   bottom: calc(84px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   z-index: 34;
-  width: min(456px, 94vw);
+  width: min(392px, 94vw);
   pointer-events: none;
 }
 
@@ -463,184 +379,102 @@ const EMOTE_WHEEL_CSS = `
 }
 
 .ew-sec-lbl {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 800;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: #fde68a;
   opacity: 0.85;
-  padding: 1px 2px 0;
+  padding: 2px 2px 0;
 }
 
-.ew-chat-grid {
+.ew-tools-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
-.ew-chat-chip {
-  display: flex;
-  align-items: center;
   gap: 7px;
-  padding: 7px 10px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.10);
-  background: rgba(15, 23, 42, 0.78);
-  color: #e2e8f0;
-  font: inherit;
-  font-size: 11.2px;
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-  min-width: 0;
-  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
 }
-.ew-chat-chip:hover {
-  background: rgba(24, 34, 62, 0.95);
-  border-color: rgba(250, 204, 21, 0.56);
-  color: #fef9c3;
-  transform: translateY(-1px);
-}
-.ew-chat-ico {
-  font-size: 13.5px;
-  flex-shrink: 0;
-  line-height: 1;
-}
-.ew-chat-txt {
-  white-space: normal;
-  line-height: 1.32;
-  overflow-wrap: break-word;
-}
-
-.ew-campfire-btn {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 10px 12px;
-  border-radius: 14px;
-  border: 1px solid rgba(251, 146, 60, 0.56);
-  background: linear-gradient(135deg, rgba(234, 88, 12, 0.28) 0%, rgba(245, 158, 11, 0.22) 60%, rgba(124, 45, 18, 0.36) 100%);
-  color: #fff7ed;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  box-shadow:
-    0 10px 24px rgba(234, 88, 12, 0.22),
-    inset 0 1px 0 rgba(254, 215, 170, 0.28);
-  transition: transform 0.14s ease, filter 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-}
-.ew-campfire-btn:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.08);
-  border-color: rgba(253, 186, 116, 0.84);
-  box-shadow:
-    0 12px 28px rgba(249, 115, 22, 0.34),
-    inset 0 1px 0 rgba(254, 240, 138, 0.38);
-}
-.ew-campfire-btn:active {
-  transform: translateY(0) scale(0.99);
-}
-.ew-cf-ico {
-  font-size: 22px;
-  line-height: 1;
-  filter: drop-shadow(0 0 10px rgba(251, 146, 60, 0.8));
-  flex-shrink: 0;
-}
-.ew-cf-body {
-  flex: 1;
-  min-width: 0;
+.ew-tool-card {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+  padding: 9px 10px;
+  border-radius: 14px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s ease, filter 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
-.ew-cf-body b {
-  font-size: 12.2px;
-  font-weight: 800;
-  color: #fef3c7;
-  font-variant-numeric: tabular-nums;
+.ew-tool-card:hover {
+  transform: translateY(-1.5px);
+  filter: brightness(1.08);
 }
-.ew-cf-body small {
-  font-size: 10.5px;
-  color: #fed7aa;
-  opacity: 0.92;
-  white-space: normal;
-  line-height: 1.35;
+.ew-tool-card:active {
+  transform: scale(0.98);
 }
-.ew-cf-cta {
-  flex-shrink: 0;
-  padding: 5px 10px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, #fb923c, #f59e0b);
-  color: #1c1004;
-  font-size: 10.8px;
-  font-weight: 900;
-  box-shadow: 0 3px 10px rgba(249, 115, 22, 0.42);
+.ew-tool-card.is-fire {
+  border: 1px solid rgba(251, 146, 60, 0.54);
+  background: linear-gradient(145deg, rgba(234, 88, 12, 0.28) 0%, rgba(124, 45, 18, 0.34) 100%);
+  color: #fff7ed;
+  box-shadow: 0 8px 20px rgba(234, 88, 12, 0.2), inset 0 1px 0 rgba(254, 215, 170, 0.24);
 }
-.ew-campfire-btn.is-kalimba {
-  border-color: rgba(52, 211, 153, 0.54);
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.24) 0%, rgba(14, 165, 233, 0.18) 60%, rgba(6, 78, 59, 0.34) 100%);
-  box-shadow:
-    0 10px 24px rgba(16, 185, 129, 0.18),
-    inset 0 1px 0 rgba(167, 243, 208, 0.24);
+.ew-tool-card.is-fire.is-warm {
+  border-color: rgba(253, 186, 116, 0.82);
 }
-.ew-campfire-btn.is-kalimba .ew-cf-ico {
-  filter: drop-shadow(0 0 10px rgba(52, 211, 153, 0.8));
+.ew-tool-card.is-kalimba {
+  border: 1px solid rgba(52, 211, 153, 0.52);
+  background: linear-gradient(145deg, rgba(16, 185, 129, 0.24) 0%, rgba(6, 78, 59, 0.34) 100%);
+  color: #ecfdf5;
+  box-shadow: 0 8px 20px rgba(16, 185, 129, 0.18), inset 0 1px 0 rgba(167, 243, 208, 0.22);
 }
-.ew-campfire-btn.is-kalimba .ew-cf-body small {
-  color: #a7f3d0;
-}
-.ew-campfire-btn.is-kalimba .ew-cf-cta {
-  background: linear-gradient(135deg, #34d399, #10b981);
-  color: #022c22;
-  box-shadow: 0 3px 10px rgba(16, 185, 129, 0.4);
-}
-.ew-social-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+.ew-tool-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 6px;
+  margin-bottom: 1px;
 }
-.ew-social-row.is-3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+.ew-tool-ico {
+  font-size: 19px;
+  line-height: 1;
 }
-.ew-social-btn.is-friends {
-  border-color: rgba(52, 211, 153, 0.44);
-  background: rgba(16, 185, 129, 0.16);
-  color: #a7f3d0;
+.ew-tool-card.is-fire .ew-tool-ico {
+  filter: drop-shadow(0 0 8px rgba(251, 146, 60, 0.75));
 }
-.ew-alert-badge {
-  font-style: normal;
+.ew-tool-card.is-kalimba .ew-tool-ico {
+  filter: drop-shadow(0 0 8px rgba(52, 211, 153, 0.75));
+}
+.ew-tool-pill {
+  padding: 2.5px 8px;
+  border-radius: 999px;
   font-size: 9.8px;
   font-weight: 900;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: #f43f5e;
-  color: #ffffff;
-  display: inline-grid;
-  place-items: center;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.ew-social-btn {
+.ew-tool-card.is-fire .ew-tool-pill {
+  background: linear-gradient(135deg, #fb923c, #f59e0b);
+  color: #1c1004;
+}
+.ew-tool-card.is-kalimba .ew-tool-pill {
+  background: linear-gradient(135deg, #34d399, #10b981);
+  color: #022c22;
+}
+.ew-tool-card b {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 34px;
-  border-radius: 12px;
-  border: 1px solid rgba(56, 189, 248, 0.34);
-  background: rgba(14, 165, 233, 0.14);
-  color: #e0f2fe;
-  font: inherit;
-  font-size: 11.4px;
+  gap: 5px;
+  font-size: 12.2px;
   font-weight: 800;
-  cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+  color: #ffffff;
 }
-.ew-social-btn:hover {
-  background: rgba(14, 165, 233, 0.26);
-  border-color: rgba(125, 211, 252, 0.72);
-  transform: translateY(-1px);
+.ew-tool-card small {
+  font-size: 10.2px;
+  font-weight: 600;
+  opacity: 0.9;
+  line-height: 1.3;
 }
+.ew-tool-card.is-fire small { color: #fed7aa; }
+.ew-tool-card.is-kalimba small { color: #a7f3d0; }
 
 @media (pointer: coarse) {
   .ew-kbd {
@@ -659,9 +493,9 @@ const EMOTE_WHEEL_CSS = `
     max-height: calc(100dvh - 80px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   }
   .ew-close {
-    width: 36px;
-    height: 36px;
-    font-size: 13px;
+    width: 34px;
+    height: 34px;
+    font-size: 12.5px;
   }
   .ew-emote-btn {
     padding: 6px 3px 5px;
@@ -669,34 +503,24 @@ const EMOTE_WHEEL_CSS = `
   .ew-emote-ico {
     font-size: 19px;
   }
-  .ew-chat-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 5px;
-  }
-  .ew-chat-chip {
-    padding: 7px 8px;
-    font-size: 10.8px;
-  }
-  .ew-campfire-btn {
-    padding: 8px 10px;
-    gap: 8px;
-  }
-  .ew-social-btn {
-    height: 38px;
+  .ew-tool-card {
+    padding: 8px 9px;
   }
 }
 @media (max-height: 500px) {
   .ew-anchor {
     bottom: calc(64px + env(safe-area-inset-bottom));
-    width: min(460px, calc(100vw - 24px));
+    width: min(392px, calc(100vw - 24px));
   }
   .ew-card {
     max-height: calc(100dvh - 76px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
     padding: 9px 11px 10px;
     gap: 7px;
   }
-  .ew-chat-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .ew-close {
+    width: 34px;
+    height: 34px;
+    font-size: 13px;
   }
 }
 `;

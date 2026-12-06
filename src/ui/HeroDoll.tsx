@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   FRAME_H,
   FRAME_W,
@@ -77,8 +77,47 @@ const SPARKLE_RAYS: { x: number; y: number; dx: number; dy: number; size: number
   { x: 50, y: 46, dx: 30, dy: -54, size: 10, delay: 85, col: '#c4b5fd' },
 ];
 
+const HERO_DOLL_KEYFRAMES = `
+@keyframes hdAuraPulse {
+  0%, 100% { transform: translate(-50%, -50%) scale(0.95); opacity: 0.56; }
+  50% { transform: translate(-50%, -50%) scale(1.06); opacity: 0.88; }
+}
+@keyframes hdAuraSpin {
+  0% { transform: translate(-50%, -50%) rotate(0deg); }
+  100% { transform: translate(-50%, -50%) rotate(360deg); }
+}
+@keyframes hdAuraSpinRev {
+  0% { transform: translate(-50%, -50%) rotate(360deg); }
+  100% { transform: translate(-50%, -50%) rotate(0deg); }
+}
+@keyframes hdMoteTwinkle {
+  0%, 100% { transform: scale(0.72); opacity: 0.55; }
+  50% { transform: scale(1.25); opacity: 1; }
+}
+@keyframes hdRingPop {
+  0% { transform: translate(-50%, -50%) scale(0.45); opacity: 0.92; }
+  100% { transform: translate(-50%, -50%) scale(1.38); opacity: 0; }
+}
+@keyframes hdSparkleFly {
+  0% { transform: translate(-50%, -50%) scale(0.2) rotate(0deg); opacity: 0; }
+  22% { opacity: 1; }
+  100% { transform: translate(calc(-50% + var(--hd-dx)), calc(-50% + var(--hd-dy))) scale(1.1) rotate(95deg); opacity: 0; }
+}
+`;
+
+let heroDollStyleInjected = false;
+function ensureHeroDollStyles() {
+  if (heroDollStyleInjected || typeof document === 'undefined') return;
+  heroDollStyleInjected = true;
+  if (document.getElementById('htb-herodoll-kf')) return;
+  const el = document.createElement('style');
+  el.id = 'htb-herodoll-kf';
+  el.textContent = HERO_DOLL_KEYFRAMES;
+  document.head.appendChild(el);
+}
+
 /** Canvas vẽ cánh vector vỗ êm mượt HiDPI phía sau vai nhân vật 2D Chibi */
-function WingsCanvas({ wingsId, view, scale }: { wingsId: string; view: DollView; scale: number }) {
+const WingsCanvas = memo(function WingsCanvas({ wingsId, view, scale }: { wingsId: string; view: DollView; scale: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const w = Math.round(FRAME_W * scale * 1.48);
   const h = Math.round(FRAME_H * scale * 0.68);
@@ -86,7 +125,7 @@ function WingsCanvas({ wingsId, view, scale }: { wingsId: string; view: DollView
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const dpr = Math.min(2.5, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+    const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
     el.width = Math.max(1, Math.round(w * dpr));
     el.height = Math.max(1, Math.round(h * dpr));
     const ctx = el.getContext('2d');
@@ -108,7 +147,7 @@ function WingsCanvas({ wingsId, view, scale }: { wingsId: string; view: DollView
     };
     draw(t0);
     const loop = (now: number) => {
-      if (now - lastDraw >= 22) {
+      if (!document.hidden && now - lastDraw >= 34) {
         lastDraw = now;
         draw(now);
       }
@@ -134,10 +173,10 @@ function WingsCanvas({ wingsId, view, scale }: { wingsId: string; view: DollView
       }}
     />
   );
-}
+});
 
 /** Canvas vẽ thú cưng vector nhún nhảy sinh động bên chân cần thủ */
-function PetCanvas({
+const PetCanvas = memo(function PetCanvas({
   petId,
   scale,
   onLeft,
@@ -152,7 +191,7 @@ function PetCanvas({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const dpr = Math.min(2.5, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+    const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
     el.width = Math.max(1, Math.round(sz * dpr));
     el.height = Math.max(1, Math.round(sz * dpr));
     const ctx = el.getContext('2d');
@@ -169,7 +208,7 @@ function PetCanvas({
     };
     draw(t0);
     const loop = (now: number) => {
-      if (now - lastDraw >= 22) {
+      if (!document.hidden && now - lastDraw >= 34) {
         lastDraw = now;
         draw(now);
       }
@@ -193,7 +232,7 @@ function PetCanvas({
       }}
     />
   );
-}
+});
 
 export interface HeroDollProps {
   look: AvatarLook;
@@ -248,7 +287,7 @@ const GLASS_TURN_BTN: CSSProperties = {
  * - Tự động bung hiệu ứng sao lấp lánh thay đồ (`sparkleKey` hoặc khi đổi trang phục) + hào quang phẩm cấp `rarityAura`
  * - Cánh vector vỗ mềm (zIndex 1) + Thú cưng nhún nhảy bên chân (zIndex 4) + Cần câu gắn trực tiếp khớp tay!
  */
-export function HeroDoll({
+export const HeroDoll = memo(function HeroDoll({
   look,
   chibiId,
   tone: _tone,
@@ -269,6 +308,7 @@ export function HeroDoll({
   showControls = true,
   showPoseToggle = false,
 }: HeroDollProps) {
+  ensureHeroDollStyles();
   const [innerDir, setInnerDir] = useState<DollView>('down');
   const [innerMode, setInnerMode] = useState<'idle' | 'walk' | 'sprint' | 'cast' | 'reel'>('idle');
   const [burstId, setBurstId] = useState(0);
@@ -351,34 +391,6 @@ export function HeroDoll({
         background: 'transparent',
       }}
     >
-      <style>{`
-        @keyframes hdAuraPulse {
-          0%, 100% { transform: translate(-50%, -50%) scale(0.95); opacity: 0.56; }
-          50% { transform: translate(-50%, -50%) scale(1.06); opacity: 0.88; }
-        }
-        @keyframes hdAuraSpin {
-          0% { transform: translate(-50%, -50%) rotate(0deg); }
-          100% { transform: translate(-50%, -50%) rotate(360deg); }
-        }
-        @keyframes hdAuraSpinRev {
-          0% { transform: translate(-50%, -50%) rotate(360deg); }
-          100% { transform: translate(-50%, -50%) rotate(0deg); }
-        }
-        @keyframes hdMoteTwinkle {
-          0%, 100% { transform: scale(0.72); opacity: 0.55; }
-          50% { transform: scale(1.25); opacity: 1; }
-        }
-        @keyframes hdRingPop {
-          0% { transform: translate(-50%, -50%) scale(0.45); opacity: 0.92; }
-          100% { transform: translate(-50%, -50%) scale(1.38); opacity: 0; }
-        }
-        @keyframes hdSparkleFly {
-          0% { transform: translate(-50%, -50%) scale(0.2) rotate(0deg); opacity: 0; }
-          22% { opacity: 1; }
-          100% { transform: translate(calc(-50% + var(--hd-dx)), calc(-50% + var(--hd-dy))) scale(1.1) rotate(95deg); opacity: 0; }
-        }
-      `}</style>
-
       <div
         style={{
           position: 'relative',
@@ -434,11 +446,11 @@ export function HeroDoll({
                   borderRadius: '50%',
                   background:
                     auraMeta.tier === 'MYTHIC'
-                      ? `radial-gradient(circle, ${auraMeta.color}58 0%, ${auraMeta.ringSecondary}34 42%, transparent 72%)`
-                      : `radial-gradient(circle, ${auraMeta.color}55 0%, ${auraMeta.color}24 44%, transparent 72%)`,
-                  filter: 'blur(8px)',
+                      ? `radial-gradient(circle, ${auraMeta.color}4e 0%, ${auraMeta.ringSecondary}28 40%, transparent 72%)`
+                      : `radial-gradient(circle, ${auraMeta.color}48 0%, ${auraMeta.color}1e 42%, transparent 72%)`,
                   zIndex: 0,
                   pointerEvents: 'none',
+                  willChange: 'transform, opacity',
                   animation: 'hdAuraPulse 2.8s ease-in-out infinite',
                 }}
               />
@@ -695,4 +707,4 @@ export function HeroDoll({
       )}
     </div>
   );
-}
+});

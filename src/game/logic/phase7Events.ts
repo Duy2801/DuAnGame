@@ -1,5 +1,7 @@
-import { COSMETIC_BY_ID, ROD_BY_ID, fitsGender } from '../config/shops';
-import { ROD_ENCHANT_BY_ID } from '../config/enchants';
+import { getActiveDailyEventBuff, getTodayDailyEvent } from '../config/dailyEvents';
+import { BAIT_BY_ID, COSMETIC_BY_ID, ROD_BY_ID, fitsGender } from '../config/shops';
+import { aggregateRodEnchantLines, migrateLegacyEnchantToLines } from '../config/enchants';
+import { ROD_MATERIAL_BY_ID, type RodMaterialId } from '../config/rodUpgrade';
 import {
   EVENT_ZONE_TELEPORT,
   MAP_DISPLAY_NAME,
@@ -17,8 +19,14 @@ import {
   EVENT_SHOP_BY_ID,
   GOLDEN_SPOT_DURATION_MS,
   SEA_BOSS_BY_ID,
+  getActiveDuelModifier,
   getActiveSeaBossSchedule,
   getDriftingSalvageWave,
+  getSeaBossPhase,
+  getSeaBossRank,
+  type BossBonusDropEntry,
+  type BossLootTableDef,
+  type BossRareItemEntry,
   type EventRewardBundle,
 } from '../config/phase7Events';
 import { PET_EVO_TIER1_LV, PET_EVO_TIER2_LV, PET_MAX_LEVEL } from '../config/phase8Features';
@@ -33,9 +41,11 @@ import type {
   PlayableChibiId,
   WorldSeaBossState,
 } from '../types';
-import { fmt, hashStr, mulberry32 } from '../utils';
-import { addItem, earnGold, earnShells } from './core';
-import { grantTitle } from './titles';
+import { dayKey, fmt, hashStr, mulberry32 } from '../utils';
+import { addItem, earnGold, earnShells, giveReward, track } from './core';
+import { addToHotbar } from './hotbar';
+import { checkHardcoreTitles, grantTitle } from './titles';
+import { TITLE_BY_ID } from '../config/titles';
 
 // ============================================================================
 // 🎫 1. VÉ SỰ KIỆN MÙA (EVENT PASS 10 MỐC) & SHOP XU SỰ KIỆN
@@ -118,10 +128,10 @@ function applyEventRewardBundle(g: GameState, bundle: EventRewardBundle, now: nu
     }
   }
   if (bundle.totemId && (bundle.totemQty ?? 1) > 0) {
-    if (!g.totems) g.totems = {};
-    const q = bundle.totemQty ?? 1;
-    g.totems[bundle.totemId] = (g.totems[bundle.totemId] ?? 0) + q;
-    parts.push(`+${q}🗿 Vật Tổ`);
+    // Tương thích cũ: quy đổi thưởng Vật Tổ cũ sang Cổ Vật Phù Phép
+    const q = Math.max(1, bundle.totemQty ?? 1) * 2;
+    g.enchantRelics = Math.max(0, Math.floor(Number(g.enchantRelics) || 0)) + q;
+    parts.push(`+${q}🔮 Cổ Vật`);
   }
   if (bundle.warpMapId) {
     if (!g.mapPasses) g.mapPasses = {};
@@ -157,7 +167,8 @@ export function grantEventProgress(
 ): { points: number; tokens: number; newlyReadyTiers: number[] } {
   const ep = ensureEventPassState(g, now);
   const prevPts = ep.points;
-  const addPts = Math.max(0, Math.floor(points));
+  const dailyEvBonus = 1 + (getActiveDailyEventBuff(now).eventProgressBonus ?? 0);
+  const addPts = Math.max(0, Math.floor(points * dailyEvBonus));
   const addTok = Math.max(0, Math.floor(tokens));
   ep.points += addPts;
   ep.tokens += addTok;
@@ -189,6 +200,27 @@ export function claimEventPassTier(
   ep.claimedTiers.push(def.tier);
   const parts = applyEventRewardBundle(g, def.reward, now);
   return { ok: true, msg: `🎫 Đã nhận Mốc ${def.tier + 1} · ${def.emoji} ${def.name}: ${parts.join(' · ')}!` };
+}
+
+/** Nhận nhanh toàn bộ các mốc Vé Sự Kiện đã đủ điểm nhưng chưa nhận */
+export function claimAllReadyEventPassTiers(
+  g: GameState,
+  now: number = Date.now(),
+): { ok: boolean; count: number; msg: string } {
+  const ep = ensureEventPassState(g, now);
+  const ready = EVENT_PASS_TIERS.filter((t) => ep.points >= t.pointsReq && !ep.claimedTiers.includes(t.tier));
+  if (ready.length === 0) return { ok: false, count: 0, msg: 'Chưa có mốc Vé Sự Kiện nào sẵn sàng nhận!' };
+  const allParts: string[] = [];
+  for (const def of ready) {
+    ep.claimedTiers.push(def.tier);
+    const parts = applyEventRewardBundle(g, def.reward, now);
+    allParts.push(...parts);
+  }
+  return {
+    ok: true,
+    count: ready.length,
+    msg: `🎁 Đã nhận nhanh ${ready.length} mốc Vé Sự Kiện: ${allParts.slice(0, 6).join(' · ')}${allParts.length > 6 ? '…' : ''}!`,
+  };
 }
 
 /** Mua vật phẩm trong Shop Xu Sự Kiện */
@@ -254,6 +286,7 @@ export interface SeaBossDamageInput {
   mutationId?: string | null;
   zoneId?: number;
   seaBossId?: string;
+  baitId?: string | null;
 }
 
 export interface SeaBossDamageResult {
@@ -262,6 +295,9 @@ export interface SeaBossDamageResult {
   bossName: string;
   damage: number;
   crit: boolean;
+  weaknessHit: boolean;
+  phase: 1 | 2 | 3;
+  phaseLabel: string;
   bossHp: number;
   bossMaxHp: number;
   myDamage: number;
@@ -270,15 +306,281 @@ export interface SeaBossDamageResult {
   newlyUnlockedMilestones: number[];
   eventPointsEarned: number;
   tokensEarned: number;
+  bonusDrops: BossBonusDropEntry[];
+}
+
+function pickWeightedBossItem(items: BossRareItemEntry[]): BossRareItemEntry | null {
+  if (!items.length) return null;
+  const total = items.reduce((s, it) => s + Math.max(1, it.weight), 0);
+  let r = Math.random() * total;
+  for (const it of items) {
+    r -= Math.max(1, it.weight);
+    if (r <= 0) return it;
+  }
+  return items[items.length - 1];
+}
+
+function grantBossRareItem(g: GameState, entry: BossRareItemEntry): BossBonusDropEntry {
+  if (entry.kind === 'material') {
+    const matId = entry.id as RodMaterialId;
+    const def = ROD_MATERIAL_BY_ID[matId];
+    giveReward(g, { rodMaterials: { [matId]: entry.qty } });
+    return {
+      kind: 'material',
+      id: entry.id,
+      name: def?.name ?? entry.label,
+      emoji: def?.emoji ?? entry.emoji,
+      rarity: def?.rarity ?? entry.rarity,
+      qty: entry.qty,
+    };
+  }
+  if (entry.kind === 'enchant_relic') {
+    g.enchantRelics = Math.max(0, Math.floor(Number(g.enchantRelics) || 0)) + entry.qty;
+    return {
+      kind: 'enchant_relic',
+      id: entry.id,
+      name: entry.label,
+      emoji: entry.emoji,
+      rarity: entry.rarity,
+      qty: entry.qty,
+    };
+  }
+  if (entry.kind === 'cosmic_relic') {
+    g.cosmicRelics = Math.max(0, Math.floor(Number(g.cosmicRelics) || 0)) + entry.qty;
+    return {
+      kind: 'cosmic_relic',
+      id: entry.id,
+      name: entry.label,
+      emoji: entry.emoji,
+      rarity: entry.rarity,
+      qty: entry.qty,
+    };
+  }
+  if (entry.kind === 'chum') {
+    g.chumBuckets = Math.max(0, Math.floor(Number(g.chumBuckets) || 0)) + entry.qty;
+    return {
+      kind: 'chum',
+      id: entry.id,
+      name: entry.label,
+      emoji: entry.emoji,
+      rarity: entry.rarity,
+      qty: entry.qty,
+    };
+  }
+  if (entry.kind === 'totem') {
+    const q = Math.max(1, entry.qty) * 2;
+    g.enchantRelics = Math.max(0, Math.floor(Number(g.enchantRelics) || 0)) + q;
+    return {
+      kind: 'enchant_relic',
+      id: 'enchant_relic',
+      name: 'Cổ Vật Phù Phép',
+      emoji: '🔮',
+      rarity: entry.rarity,
+      qty: q,
+    };
+  }
+  // bait
+  addItem(g, entry.id, entry.qty);
+  const bDef = BAIT_BY_ID[entry.id];
+  return {
+    kind: 'bait',
+    id: entry.id,
+    name: bDef?.name ?? entry.label,
+    emoji: bDef?.emoji ?? entry.emoji,
+    rarity: entry.rarity,
+    qty: entry.qty,
+  };
+}
+
+function grantBossRareRod(g: GameState, rodPool: string[]): BossBonusDropEntry | null {
+  const validIds = rodPool.filter((id) => Boolean(ROD_BY_ID[id]));
+  if (!validIds.length) return null;
+  const owned = new Set(g.fishingGear?.rods ?? []);
+  const unowned = validIds.filter((id) => !owned.has(id));
+  const pool = unowned.length > 0 ? unowned : validIds;
+  const chosenId = pool[Math.floor(Math.random() * pool.length)];
+  const rod = ROD_BY_ID[chosenId];
+  if (!rod) return null;
+
+  const isNew = !owned.has(chosenId);
+  if (isNew) {
+    giveReward(g, { rod: chosenId });
+    addToHotbar(g, chosenId, false);
+    return {
+      kind: 'rod',
+      id: rod.id,
+      name: rod.name,
+      emoji: rod.emoji,
+      rarity: rod.rarity,
+      qty: 1,
+      isNew: true,
+    };
+  }
+  // Đã sở hữu vĩnh viễn: quy đổi hậu hĩnh sang Kim Cương + 1 Cổ Vật Phù Phép
+  const dupGems = rod.rarity === 'MYTHIC' ? 650 : rod.rarity === 'UR' ? 380 : rod.rarity === 'SSR' ? 220 : 120;
+  g.gems = Math.max(0, Math.floor(Number(g.gems) || 0)) + dupGems;
+  g.enchantRelics = Math.max(0, Math.floor(Number(g.enchantRelics) || 0)) + 1;
+  return {
+    kind: 'rod',
+    id: rod.id,
+    name: rod.name,
+    emoji: rod.emoji,
+    rarity: rod.rarity,
+    qty: 1,
+    isNew: false,
+    convertedText: `Đã sở hữu → +${fmt(dupGems)}💎 & +1🔮`,
+  };
+}
+
+function grantBossRareCosmetic(g: GameState, cosmeticPool: string[]): BossBonusDropEntry | null {
+  const validIds = cosmeticPool.filter((id) => {
+    const c = COSMETIC_BY_ID[id];
+    return Boolean(c && fitsGender(c.id, g.profile?.gender ?? 'f'));
+  });
+  if (!validIds.length) return null;
+  const owned = new Set(g.cosmetics?.owned ?? []);
+  const unowned = validIds.filter((id) => !owned.has(id));
+  const pool = unowned.length > 0 ? unowned : validIds;
+  const chosenId = pool[Math.floor(Math.random() * pool.length)];
+  const c = COSMETIC_BY_ID[chosenId];
+  if (!c) return null;
+
+  const isNew = !owned.has(chosenId);
+  if (isNew) {
+    g.cosmetics.owned.push(chosenId);
+    if (g.itemExpiry?.[chosenId]) delete g.itemExpiry[chosenId];
+    return {
+      kind: 'cosmetic',
+      id: c.id,
+      name: c.name,
+      emoji: c.emoji,
+      rarity: c.rarity,
+      qty: 1,
+      isNew: true,
+    };
+  }
+  const dupGems = c.rarity === 'MYTHIC' ? 320 : c.rarity === 'UR' ? 220 : c.rarity === 'SSR' ? 140 : 90;
+  g.gems = Math.max(0, Math.floor(Number(g.gems) || 0)) + dupGems;
+  return {
+    kind: 'cosmetic',
+    id: c.id,
+    name: c.name,
+    emoji: c.emoji,
+    rarity: c.rarity,
+    qty: 1,
+    isNew: false,
+    convertedText: `Đã sở hữu → +${fmt(dupGems)}💎`,
+  };
+}
+
+/**
+ * Roll kho báu Cần Hiếm & Vật Phẩm Quý rơi từ Thủy Quái (câu Boss, mở rương mốc, hoặc hạ gục Boss).
+ * Tỉ lệ giữ cân bằng chuẩn hiếm: không spam nhưng mỗi cú câu & trận săn Boss đều có cảm giác săn đồ hồi hộp!
+ */
+export function rollBossBonusDrops(
+  g: GameState,
+  table: BossLootTableDef,
+  opts: {
+    mode: 'catch_hit' | 'milestone' | 'defeat';
+    milestoneIndex?: number;
+    luckMult?: number;
+  },
+): BossBonusDropEntry[] {
+  const drops: BossBonusDropEntry[] = [];
+  const luck = Math.max(0.85, Math.min(1.5, opts.luckMult ?? 1));
+
+  // Helper chọn 1 phẩm cấp cần theo tỉ trọng chuẩn từ rodDrops
+  const rollTieredRod = (scaleFactor: number): BossBonusDropEntry | null => {
+    const roll = Math.random();
+    let acc = 0;
+    // Kiểm tra từ phẩm cao xuống thấp để không bị nuốt tỉ lệ MYTHIC/UR
+    const ordered = [...table.rodDrops].reverse();
+    for (const tierDrop of ordered) {
+      acc += tierDrop.chance * scaleFactor * luck;
+      if (roll < acc) {
+        return grantBossRareRod(g, tierDrop.rodIds);
+      }
+    }
+    return null;
+  };
+
+  if (opts.mode === 'catch_hit') {
+    const totalBase = Math.max(0.0001, table.rodDrops.reduce((s, r) => s + r.chance, 0));
+    const scale = table.catchHitRodChance / totalBase;
+    const rodDrop = rollTieredRod(scale);
+    if (rodDrop) drops.push(rodDrop);
+
+    if (Math.random() < Math.min(0.32, table.catchHitItemChance * luck)) {
+      const itemPick = pickWeightedBossItem(table.rareItems);
+      if (itemPick) drops.push(grantBossRareItem(g, itemPick));
+    }
+    return drops;
+  }
+
+  if (opts.mode === 'milestone') {
+    const idx = opts.milestoneIndex ?? 0;
+    const rodChance = idx >= 2 ? 0.035 : idx === 1 ? 0.018 : 0;
+    const itemChance = idx >= 2 ? 0.78 : idx === 1 ? 0.48 : 0.28;
+    if (rodChance > 0) {
+      const totalBase = Math.max(0.0001, table.rodDrops.reduce((s, r) => s + r.chance, 0));
+      const rodDrop = rollTieredRod(rodChance / totalBase);
+      if (rodDrop) drops.push(rodDrop);
+    }
+    if (Math.random() < Math.min(0.95, itemChance * luck)) {
+      const itemPick = pickWeightedBossItem(table.rareItems);
+      if (itemPick) drops.push(grantBossRareItem(g, itemPick));
+    }
+    return drops;
+  }
+
+  // mode === 'defeat' (Rương Lớn Hạ Boss Thế Giới hoặc Chiến Thắng Phòng Săn Boss Riêng)
+  const rodDrop = rollTieredRod(1);
+  if (rodDrop) drops.push(rodDrop);
+
+  if (table.cosmeticIds.length > 0 && Math.random() < Math.min(0.2, table.cosmeticChance * luck)) {
+    const cosDrop = grantBossRareCosmetic(g, table.cosmeticIds);
+    if (cosDrop) drops.push(cosDrop);
+  }
+
+  const usedIds = new Set<string>();
+  const itemRolls = Math.max(1, table.defeatItemRolls);
+  for (let i = 0; i < itemRolls; i++) {
+    const candidates = table.rareItems.filter((it) => !usedIds.has(it.id));
+    const pick = pickWeightedBossItem(candidates.length > 0 ? candidates : table.rareItems);
+    if (pick) {
+      usedIds.add(pick.id);
+      drops.push(grantBossRareItem(g, pick));
+    }
+  }
+  return drops;
+}
+
+export function formatBossBonusDropsSummary(drops: BossBonusDropEntry[]): string {
+  if (!drops.length) return '';
+  return drops
+    .map((d) => {
+      if (d.kind === 'rod') {
+        return d.isNew
+          ? `🎣 CẦN HIẾM [${d.rarity}] ${d.emoji} ${d.name} (VĨNH VIỄN!)`
+          : `🎣 [${d.rarity}] ${d.name} (${d.convertedText ?? 'quy đổi'})`;
+      }
+      if (d.kind === 'cosmetic') {
+        return d.isNew
+          ? `✨ TRANG BỊ [${d.rarity}] ${d.emoji} ${d.name}`
+          : `✨ ${d.name} (${d.convertedText ?? 'quy đổi'})`;
+      }
+      return `${d.emoji} +${d.qty} ${d.name}`;
+    })
+    .join(' · ');
 }
 
 const BOSS_BASE_DMG: Record<'N' | 'R' | 'SR' | 'SSR' | 'UR' | 'MYTHIC', number> = {
-  N: 115,
-  R: 195,
-  SR: 320,
-  SSR: 500,
-  UR: 650,
-  MYTHIC: 860,
+  N: 95,
+  R: 165,
+  SR: 270,
+  SSR: 420,
+  UR: 550,
+  MYTHIC: 740,
 };
 
 /** Gây sát thương lên Thủy Quái Đại Dương đang hoạt động mỗi khi câu thành công tại vùng Boss */
@@ -296,6 +598,8 @@ export function applySeaBossCatchDamage(
     catchInfo.zoneId === boss.zoneId ||
     (catchInfo.seaBossId === undefined && catchInfo.zoneId === undefined);
 
+  const phaseInfo = getSeaBossPhase(st.hp, st.maxHp);
+
   if (!zoneMatches || st.defeated) {
     return {
       hit: false,
@@ -303,6 +607,9 @@ export function applySeaBossCatchDamage(
       bossName: boss.name,
       damage: 0,
       crit: false,
+      weaknessHit: false,
+      phase: phaseInfo.phase,
+      phaseLabel: phaseInfo.shortLabel,
       bossHp: st.hp,
       bossMaxHp: st.maxHp,
       myDamage: st.myDamage,
@@ -311,35 +618,57 @@ export function applySeaBossCatchDamage(
       newlyUnlockedMilestones: [],
       eventPointsEarned: 0,
       tokensEarned: 0,
+      bonusDrops: [],
     };
   }
 
   const rk = normalizeRarityKey(catchInfo.rarity);
   const baseDmg = BOSS_BASE_DMG[rk];
   const sizeBonus = Math.min(200, Math.round(Math.max(10, catchInfo.sizeCm ?? 30) * 0.48));
-  const perfectMult = catchInfo.perfectHook ? 1.35 : 1;
+  const weaknessHit = Boolean(catchInfo.baitId && boss.weakBaitIds.includes(catchInfo.baitId));
+  const weaknessMult = weaknessHit ? 1.35 : 1;
+  const perfectMult = catchInfo.perfectHook ? (phaseInfo.phase === 2 ? 1.45 : 1.32) : 1;
   const comboStreak = Math.max(0, catchInfo.comboStreak ?? g.fishingCombo?.streak ?? 0);
-  const comboMult = 1 + Math.min(0.45, comboStreak * 0.04);
-  const mutMult = catchInfo.mutationId ? 1.25 : 1;
+  const comboMult = 1 + Math.min(0.28, comboStreak * 0.025);
+  const mutMult = catchInfo.mutationId ? 1.24 : 1;
 
   const activeRodId = g.fishingGear?.rod || 'rod_bamboo';
-  const enchantId = g.rodEnchants?.[activeRodId];
-  const enchantDef = enchantId ? ROD_ENCHANT_BY_ID[enchantId] : undefined;
-  const enchantMult = 1 + (enchantDef?.rareBonus ?? 0) * 0.35 + (enchantDef?.goldBonus ?? 0) * 0.25;
+  const storedLines = g.rodEnchantLines?.[activeRodId];
+  const enchantLines =
+    Array.isArray(storedLines) && storedLines.length > 0
+      ? storedLines
+      : g.rodEnchants?.[activeRodId]
+        ? migrateLegacyEnchantToLines(g.rodEnchants[activeRodId], ROD_BY_ID[activeRodId]?.rarity ?? 'N')
+        : [];
+  const encBonus = aggregateRodEnchantLines(enchantLines);
+  const enchantMult = 1 + encBonus.bossDmgBonus + encBonus.rareBonus * 0.25 + encBonus.goldBonus * 0.15;
 
-  // Cộng sát thương Boss từ Thú Cưng Tiến Hóa đang đeo (Phase 8)
+  // Cộng sát thương Boss từ Thú Cưng Tiến Hóa đang đeo (đồng bộ công thức Phase 8 mới)
   let petBossMult = 1;
   const equippedPet = g.cosmetics?.pet;
   if (equippedPet) {
     const petLv = Math.min(PET_MAX_LEVEL, Math.max(1, Math.floor(Number(g.petLevels?.[equippedPet]?.level) || 1)));
-    const evoExtra = petLv >= PET_EVO_TIER2_LV ? 0.15 : petLv >= PET_EVO_TIER1_LV ? 0.06 : 0;
-    petBossMult = 1 + (petLv - 1) * 0.045 + evoExtra;
+    const evoExtra = petLv >= PET_EVO_TIER2_LV ? 0.08 : petLv >= PET_EVO_TIER1_LV ? 0.03 : 0;
+    petBossMult = 1 + (petLv - 1) * 0.025 + evoExtra;
   }
 
-  const crit = Boolean(catchInfo.perfectHook || catchInfo.mutationId || rk === 'SSR' || rk === 'MYTHIC');
+  const crit = Boolean(weaknessHit || catchInfo.perfectHook || catchInfo.mutationId || rk === 'SSR' || rk === 'MYTHIC');
+  // Cơ chế 3 pha Boss Raid: Pha II/III có giáp giảm sâu đòn thường, thưởng lớn cho đòn Phá Giáp (Hoàn Hảo / Khắc Hệ / Đột Biến)!
+  const phaseMult =
+    phaseInfo.phase === 3
+      ? crit
+        ? 1.55
+        : 0.65
+      : phaseInfo.phase === 2
+        ? catchInfo.perfectHook || weaknessHit
+          ? 1.2
+          : 0.78
+        : 1;
+
+  const dailyBossMult = 1 + (getActiveDailyEventBuff(now).bossDmgBonus ?? 0);
   const damage = Math.max(
-    40,
-    Math.round((baseDmg + sizeBonus) * perfectMult * comboMult * mutMult * enchantMult * petBossMult),
+    45,
+    Math.round((baseDmg + sizeBonus) * perfectMult * comboMult * mutMult * weaknessMult * phaseMult * enchantMult * petBossMult * dailyBossMult),
   );
 
   const prevDmg = st.myDamage;
@@ -357,9 +686,28 @@ export function applySeaBossCatchDamage(
     }
   }
 
-  const eventPointsEarned = 25 + (crit ? 15 : 0) + (justDefeated ? 120 : 0);
-  const tokensEarned = 5 + (crit ? 3 : 0) + (justDefeated ? 25 : 0);
+  const eventPointsEarned = 15 + (crit ? 8 : 0) + (weaknessHit ? 6 : 0) + (justDefeated ? 100 : 0);
+  const tokensEarned = 3 + (crit ? 2 : 0) + (weaknessHit ? 1 : 0) + (justDefeated ? 20 : 0);
   grantEventProgress(g, eventPointsEarned, tokensEarned, now);
+  track(g, 'event_play');
+  // Ghi nhận tiến độ nhiệm vụ Săn Thủy Quái của Sự Kiện 1 Ngày (vd Thứ 5)
+  const todayEv = getTodayDailyEvent(now);
+  const todayKeyStr = dayKey(now);
+  if (g.dailyEvent && g.dailyEvent.dayKey === todayKeyStr && g.dailyEvent.eventId === todayEv.id) {
+    for (const m of todayEv.missions) {
+      if (m.track === 'boss_hit' && !g.dailyEvent.claimedMissions.includes(m.id)) {
+        g.dailyEvent.missionProgress[m.id] = Math.min(m.target, (g.dailyEvent.missionProgress[m.id] ?? 0) + 1);
+      }
+    }
+  }
+  const afterPhase = getSeaBossPhase(st.hp, st.maxHp);
+
+  // Tỉ lệ rơi trực tiếp Cần Hiếm & Vật Phẩm Quý ngay lúc câu trúng Thủy Quái!
+  const hitLuck = 1 + (crit ? 0.2 : 0) + (weaknessHit ? 0.15 : 0) + (phaseInfo.phase === 3 ? 0.12 : 0);
+  const bonusDrops = rollBossBonusDrops(g, boss.lootTable, {
+    mode: 'catch_hit',
+    luckMult: hitLuck,
+  });
 
   return {
     hit: true,
@@ -367,6 +715,9 @@ export function applySeaBossCatchDamage(
     bossName: boss.name,
     damage,
     crit,
+    weaknessHit,
+    phase: afterPhase.phase,
+    phaseLabel: afterPhase.shortLabel,
     bossHp: st.hp,
     bossMaxHp: st.maxHp,
     myDamage: st.myDamage,
@@ -375,6 +726,7 @@ export function applySeaBossCatchDamage(
     newlyUnlockedMilestones,
     eventPointsEarned,
     tokensEarned,
+    bonusDrops,
   };
 }
 
@@ -383,7 +735,7 @@ export function claimSeaBossMilestone(
   g: GameState,
   index: number,
   now: number = Date.now(),
-): { ok: boolean; msg: string } {
+): { ok: boolean; msg: string; bonusDrops?: BossBonusDropEntry[] } {
   const st = ensureSeaBossState(g, now);
   const boss = SEA_BOSS_BY_ID[st.bossId];
   const m = boss?.milestones.find((x) => x.index === index);
@@ -399,9 +751,17 @@ export function claimSeaBossMilestone(
   earnGold(g, m.gold);
   addItem(g, m.baitId, m.baitQty);
   grantEventProgress(g, m.points, m.tokens, now);
+
+  const bonusDrops = rollBossBonusDrops(g, boss.lootTable, {
+    mode: 'milestone',
+    milestoneIndex: m.index,
+  });
+  const dropText = formatBossBonusDropsSummary(bonusDrops);
+
   return {
     ok: true,
-    msg: `🎁 Mở rương ${m.label} (${boss.name}): +${fmt(m.gold)}🪙 · +${m.tokens}🎫 · +${m.points}đ · +${m.baitQty} mồi hiếm!`,
+    bonusDrops,
+    msg: `🎁 Mở rương ${m.label} (${boss.name}): +${fmt(m.gold)}🪙 · +${m.tokens}🎫 · +${m.points}đ · +${m.baitQty} mồi hiếm${dropText ? ` · 🌟 RƠI THÊM: ${dropText}` : ''}!`,
   };
 }
 
@@ -409,7 +769,7 @@ export function claimSeaBossMilestone(
 export function claimSeaBossDefeatReward(
   g: GameState,
   now: number = Date.now(),
-): { ok: boolean; msg: string } {
+): { ok: boolean; msg: string; bonusDrops?: BossBonusDropEntry[] } {
   const st = ensureSeaBossState(g, now);
   const boss = SEA_BOSS_BY_ID[st.bossId];
   if (!boss) return { ok: false, msg: 'Không tìm thấy Thủy Quái hiện tại!' };
@@ -418,6 +778,13 @@ export function claimSeaBossDefeatReward(
   }
   if (st.defeatClaimed) {
     return { ok: false, msg: `Bạn đã nhận rương hạ gục ${boss.name} trong chu kỳ này rồi!` };
+  }
+  const minDmgReq = Math.max(120, Math.round(st.maxHp * 0.03));
+  if (st.myDamage < minDmgReq) {
+    return {
+      ok: false,
+      msg: `Cần gây ít nhất ${fmt(minDmgReq)} sát thương lên ${boss.name} mới đủ điều kiện nhận rương hạ gục (hiện ${fmt(st.myDamage)})!`,
+    };
   }
   st.defeatClaimed = true;
   const r = boss.defeatReward;
@@ -428,9 +795,22 @@ export function claimSeaBossDefeatReward(
   g.bossHuntWins = Math.max(0, Math.floor(Number(g.bossHuntWins) || 0)) + 1;
   grantEventProgress(g, r.points, r.tokens, now);
 
+  // Hạng sát thương SS / S tăng nhẹ tỉ lệ rơi Cần Hiếm & Vật Phẩm Quý!
+  const rank = getSeaBossRank(st.myDamage, st.maxHp).rank;
+  const rankLuck = rank === 'SS' ? 1.22 : rank === 'S' ? 1.12 : rank === 'A' ? 1.05 : 1;
+  const bonusDrops = rollBossBonusDrops(g, boss.lootTable, {
+    mode: 'defeat',
+    luckMult: rankLuck,
+  });
+  const dropText = formatBossBonusDropsSummary(bonusDrops);
+
+  const newTitles = checkHardcoreTitles(g);
+  const tNote = newTitles.length ? ` · 🏷️ Mở danh hiệu « ${TITLE_BY_ID[newTitles[0]]?.name ?? newTitles[0]} »!` : '';
+
   return {
     ok: true,
-    msg: `👑 HẠ GỤC ${boss.name.toUpperCase()}: +${fmt(r.gold)}🪙 · +${r.gems}💎 · +${r.bossScales}🐉 Vảy · +${r.enchantRelics}🔮 · +${r.tokens}🎫!`,
+    bonusDrops,
+    msg: `👑 HẠ GỤC ${boss.name.toUpperCase()}: +${fmt(r.gold)}🪙 · +${r.gems}💎 · +${r.bossScales}🐉 Vảy · +${r.enchantRelics}🔮 · +${r.tokens}🎫${dropText ? ` · 🌟 RƠI THÊM: ${dropText}` : ''}!${tNote}`,
   };
 }
 
@@ -523,7 +903,7 @@ export function buildDuelOpponentFromProfile(
   const rod = ROD_BY_ID[profile.rodId];
   const rodPow = rod ? (ROD_POWER_MAP[rod.rarity] ?? 1.2) : 1.15;
   const lvPow = Math.min(0.65, Math.max(0, (profile.level - 1) * 0.012));
-  const power = Number(Math.min(3.0, Math.max(0.95, rodPow * 0.85 + lvPow)).toFixed(2));
+  const power = Number(Math.min(3.3, Math.max(0.95, rodPow * 0.88 + lvPow)).toFixed(2));
   const gender: 'm' | 'f' = profile.gender === 'f' || profile.gender === 'female' ? 'f' : 'm';
 
   const cleanCos: Partial<Record<CosmeticSlot, string | null>> = {};
@@ -580,19 +960,25 @@ const DUEL_RARITY_BASE: Record<'N' | 'R' | 'SR' | 'SSR' | 'UR' | 'MYTHIC', numbe
   MYTHIC: 880,
 };
 
-/** Chấm điểm công bằng cho 1 lượt câu trong Đấu Trường 1v1 */
-export function scoreDuelCatch(catchInfo: {
-  rarity: string;
-  sizeCm: number;
-  perfectHook?: boolean;
-  mutationId?: string | null;
-}): number {
+/** Chấm điểm công bằng cho 1 lượt câu trong Đấu Trường 1v1 (tích hợp Luật Đấu Trường xoay vòng mỗi giờ) */
+export function scoreDuelCatch(
+  catchInfo: {
+    rarity: string;
+    sizeCm: number;
+    perfectHook?: boolean;
+    mutationId?: string | null;
+  },
+  now: number = Date.now(),
+): number {
+  const mod = getActiveDuelModifier(now);
   const rk = normalizeRarityKey(catchInfo.rarity);
   const base = DUEL_RARITY_BASE[rk];
-  const sizePts = Math.round(Math.max(5, Number(catchInfo.sizeCm) || 20) * 1.45);
-  const perfMult = catchInfo.perfectHook ? 1.25 : 1;
-  const mutMult = catchInfo.mutationId ? 1.3 : 1;
-  return Math.round((base + sizePts) * perfMult * mutMult);
+  const sizeMult = mod.id === 'titan_scale' ? 1.4 : 1;
+  const sizePts = Math.round(Math.max(5, Number(catchInfo.sizeCm) || 20) * 1.45 * sizeMult);
+  const perfMult = catchInfo.perfectHook ? (mod.id === 'reflex_storm' ? 1.5 : 1.25) : 1;
+  const mutMult = catchInfo.mutationId ? (mod.id === 'mutant_hunt' ? 1.65 : 1.3) : 1;
+  const apexMult = mod.id === 'apex_clash' && rk !== 'N' ? 1.22 : 1;
+  return Math.round((base + sizePts) * perfMult * mutMult * apexMult);
 }
 
 export interface DuelOpponentCatchRoll {
@@ -639,13 +1025,13 @@ export function rollDuelOpponentCatch(
 ): DuelOpponentCatchRoll {
   const s = (Math.floor(seed) ^ hashStr(`${opponent.id}:r${round}`) ^ (round * 2654435761)) >>> 0;
   const rnd = mulberry32(s || 1);
-  const p = Math.max(0.8, Math.min(3.2, opponent.power || 1.2));
+  const p = Math.max(0.8, Math.min(3.4, opponent.power || 1.2));
 
   // Xác suất phẩm chất tỉ lệ hợp lý với power để người chơi có cơ hội vượt bằng Perfect Hook!
   const roll = rnd();
-  const mythicP = Math.max(0, (p - 2.15) * 0.09);
-  const legP = Math.max(0.02, (p - 1.2) * 0.14);
-  const epicP = Math.min(0.42, 0.12 + (p - 0.9) * 0.14);
+  const mythicP = Math.max(0, (p - 1.95) * 0.13);
+  const legP = Math.max(0.04, (p - 1.05) * 0.18);
+  const epicP = Math.min(0.48, 0.17 + (p - 0.88) * 0.16);
   const rareP = 0.34;
 
   let rarity: DuelOpponentCatchRoll['rarity'] = 'common';
@@ -656,10 +1042,10 @@ export function rollDuelOpponentCatch(
 
   const pool = OPP_FISH_POOL[rarity];
   const pick = pool[Math.floor(rnd() * pool.length) % pool.length];
-  const sizePct = Math.min(1, rnd() ** (1 / (0.85 + p * 0.28)));
+  const sizePct = Math.min(1, rnd() ** (1 / (1.0 + p * 0.34)));
   const sizeCm = Math.round((pick.cm[0] + (pick.cm[1] - pick.cm[0]) * sizePct) * 10) / 10;
-  const perfectHook = rnd() < Math.min(0.42, 0.1 + p * 0.1);
-  const score = scoreDuelCatch({ rarity, sizeCm, perfectHook });
+  const perfectHook = rnd() < Math.min(0.62, 0.18 + p * 0.14);
+  const score = scoreDuelCatch({ rarity, sizeCm, perfectHook }, Date.now());
 
   return {
     fishName: pick.name,
@@ -702,26 +1088,49 @@ export function resolveDuelMatch(
   let eventPointsEarned = 0;
   let tokensEarned = 0;
 
+  const todayKeyStr = dayKey(now);
+  let freeCapNote = '';
+
   if (outcome === 'win') {
     stats.wins += 1;
     stats.streak += 1;
     stats.bestStreak = Math.max(stats.bestStreak, stats.streak);
-    const baseBonus = 260 + Math.round((opponent.power || 1) * 180);
-    const winGold = stake + baseBonus;
-    earnGold(g, winGold);
-    goldDelta = winGold;
-    trophiesDelta = 18 + Math.round((opponent.power || 1) * 10) + Math.min(15, stats.streak * 3);
-    stats.trophies += trophiesDelta;
-    eventPointsEarned = 90 + Math.min(30, stats.streak * 5);
-    tokensEarned = 18 + (stake >= 2000 ? 10 : stake >= 500 ? 5 : 0);
+    if (stake === 0) {
+      // Kèo giao hữu 0 vàng: giới hạn tối đa 5 trận có thưởng/ngày (tránh spam kèo 0 rủi ro)
+      const curFree = g.duelFreeDaily?.dayKey === todayKeyStr ? g.duelFreeDaily.count : 0;
+      if (curFree < 5) {
+        g.duelFreeDaily = { dayKey: todayKeyStr, count: curFree + 1 };
+        const freeGold = 90 + Math.round((opponent.power || 1) * 45);
+        earnGold(g, freeGold);
+        goldDelta = freeGold;
+        eventPointsEarned = 22;
+        tokensEarned = 4;
+      } else {
+        goldDelta = 0;
+        eventPointsEarned = 0;
+        tokensEarned = 0;
+        freeCapNote = ' (hết 5/5 lượt thưởng giao hữu 0🪙 hôm nay — đặt cược Vàng để nhận thưởng đầy đủ!)';
+      }
+      trophiesDelta = 8 + Math.min(8, stats.streak * 2);
+      stats.trophies += trophiesDelta;
+    } else {
+      const baseBonus = 140 + Math.round((opponent.power || 1) * 90);
+      const winGold = stake + baseBonus;
+      earnGold(g, winGold);
+      goldDelta = winGold;
+      trophiesDelta = 18 + Math.round((opponent.power || 1) * 10) + Math.min(15, stats.streak * 3);
+      stats.trophies += trophiesDelta;
+      eventPointsEarned = 55 + Math.min(20, stats.streak * 3) + (stake >= 5000 ? 20 : 0);
+      tokensEarned = 10 + (stake >= 5000 ? 10 : stake >= 2000 ? 6 : stake >= 500 ? 3 : 0);
+    }
   } else if (outcome === 'draw') {
-    const drawBonus = 120;
-    earnGold(g, drawBonus);
+    const drawBonus = stake > 0 ? 60 : 0;
+    if (drawBonus > 0) earnGold(g, drawBonus);
     goldDelta = drawBonus;
-    trophiesDelta = 5;
+    trophiesDelta = 3;
     stats.trophies += trophiesDelta;
-    eventPointsEarned = 45;
-    tokensEarned = 8;
+    eventPointsEarned = stake > 0 ? 15 : 0;
+    tokensEarned = stake > 0 ? 2 : 0;
   } else {
     stats.losses += 1;
     stats.streak = 0;
@@ -729,21 +1138,31 @@ export function resolveDuelMatch(
     if (lost > 0) g.gold = Math.max(0, g.gold - lost);
     goldDelta = -lost;
     const prevT = stats.trophies;
-    stats.trophies = Math.max(0, stats.trophies - 8);
+    stats.trophies = Math.max(0, stats.trophies - 10);
     trophiesDelta = stats.trophies - prevT;
-    eventPointsEarned = 25;
-    tokensEarned = 5;
+    // Thua kèo 0 vàng không còn thưởng miễn phí (chặn spam cố tình thua cày Pass)
+    eventPointsEarned = stake > 0 ? 10 : 0;
+    tokensEarned = 0;
   }
 
   stats.lastPlayedAt = now;
-  grantEventProgress(g, eventPointsEarned, tokensEarned, now);
+  if (eventPointsEarned > 0 || tokensEarned > 0) {
+    grantEventProgress(g, eventPointsEarned, tokensEarned, now);
+  }
+  if (outcome === 'win' || stake > 0) {
+    track(g, 'event_play');
+  }
+  const unlockedTitles = outcome === 'win' ? checkHardcoreTitles(g) : [];
+  const duelTitleNote = unlockedTitles.length
+    ? ` · 🏷️ Mở danh hiệu « ${TITLE_BY_ID[unlockedTitles[0]]?.name ?? unlockedTitles[0]} »!`
+    : '';
 
   const msg =
     outcome === 'win'
-      ? `🏆 CHIẾN THẮNG ${opponent.name} (${fmt(myScore)} – ${fmt(oppScore)})! +${fmt(goldDelta)}🪙 · +${trophiesDelta}🏆 · Chuỗi ×${stats.streak} · +${tokensEarned}🎫!`
+      ? `🏆 CHIẾN THẮNG ${opponent.name} (${fmt(myScore)} – ${fmt(oppScore)})!${goldDelta > 0 ? ` +${fmt(goldDelta)}🪙 ·` : ''} +${trophiesDelta}🏆 · Chuỗi ×${stats.streak}${tokensEarned > 0 ? ` · +${tokensEarned}🎫` : ''}!${freeCapNote}${duelTitleNote}`
       : outcome === 'draw'
-        ? `🤝 HÒA KỊCH TÍNH với ${opponent.name} (${fmt(myScore)} – ${fmt(oppScore)})! Hoàn cược · +${goldDelta}🪙 · +${trophiesDelta}🏆!`
-        : `⚔️ Thua sát nút ${opponent.name} (${fmt(myScore)} – ${fmt(oppScore)})${goldDelta < 0 ? ` · ${fmt(goldDelta)}🪙` : ''} · +${eventPointsEarned}đ Sự Kiện!`;
+        ? `🤝 HÒA KỊCH TÍNH với ${opponent.name} (${fmt(myScore)} – ${fmt(oppScore)})! Hoàn cược${goldDelta > 0 ? ` · +${goldDelta}🪙` : ''} · +${trophiesDelta}🏆!`
+        : `⚔️ Thua sát nút ${opponent.name} (${fmt(myScore)} – ${fmt(oppScore)})${goldDelta < 0 ? ` · ${fmt(goldDelta)}🪙` : ''}${eventPointsEarned > 0 ? ` · +${eventPointsEarned}đ Sự Kiện` : ''}!`;
 
   return {
     outcome,
@@ -799,19 +1218,54 @@ const SALVAGE_BAIT_POOL = [
 ];
 
 /** Thu thập 1 Rương Chìm / Chai Thư Trôi Dạt trên bản đồ (nhấn [F] hoặc câu trúng) */
+export const SALVAGE_DAILY_CAP = 10;
+
 export function collectDriftingSalvage(
   g: GameState,
   kind: 'chest' | 'bottle',
   mapId: FishingMapId,
   now: number = Date.now(),
+  salvageKey?: string,
 ): DriftingSalvageResult {
+  if (salvageKey) {
+    if (!g.claimedSalvageKeys) g.claimedSalvageKeys = [];
+    if (g.claimedSalvageKeys.includes(salvageKey)) {
+      return {
+        kind,
+        gold: 0,
+        salvageParts: 0,
+        tokens: 0,
+        points: 0,
+        surgeActive: false,
+        msg: 'Vật phẩm ven bờ này đã được nhặt rồi!',
+      };
+    }
+    g.claimedSalvageKeys.push(salvageKey);
+    if (g.claimedSalvageKeys.length > 48) g.claimedSalvageKeys = g.claimedSalvageKeys.slice(-48);
+  }
+  const dk = dayKey(now);
+  const curDayCount = g.salvageDaily?.dayKey === dk ? g.salvageDaily.count : 0;
+  if (curDayCount >= SALVAGE_DAILY_CAP) {
+    return {
+      kind,
+      gold: 0,
+      salvageParts: 0,
+      tokens: 0,
+      points: 0,
+      surgeActive: false,
+      msg: `🛟 Đã đạt giới hạn nhặt vật phẩm ven bờ hôm nay (${SALVAGE_DAILY_CAP}/${SALVAGE_DAILY_CAP}) — mai tiếp tục nhé!`,
+    };
+  }
+  g.salvageDaily = { dayKey: dk, count: curDayCount + 1 };
+
   const wave = getDriftingSalvageWave(now);
   const mult = wave.surgeMult;
 
-  const gold = Math.round((kind === 'chest' ? 280 + Math.random() * 240 : 180 + Math.random() * 180) * mult);
-  const salvageParts = (kind === 'chest' ? 2 : 1) * mult;
-  const tokens = (kind === 'chest' ? 10 : 8) * mult;
-  const points = (kind === 'chest' ? 45 : 35) * mult;
+  const gold = Math.round((kind === 'chest' ? 90 + Math.random() * 90 : 60 + Math.random() * 60) * mult);
+  const dailySalvageMult = getActiveDailyEventBuff(now).salvageMult ?? 1;
+  const salvageParts = Math.max(1, Math.round((kind === 'chest' ? 1.5 : 1) * dailySalvageMult));
+  const tokens = (kind === 'chest' ? 3 : 2) * (wave.surgeActive ? 2 : 1);
+  const points = (kind === 'chest' ? 14 : 10) * (wave.surgeActive ? 2 : 1);
 
   earnGold(g, gold);
   g.salvageParts = Math.max(0, Math.floor(Number(g.salvageParts) || 0)) + salvageParts;
@@ -821,16 +1275,17 @@ export function collectDriftingSalvage(
     bottlesFound: (g.fishingStats?.bottlesFound ?? 0) + (kind === 'bottle' ? 1 : 0),
   };
   grantEventProgress(g, points, tokens, now);
+  track(g, 'event_play');
 
   let baitId: string | undefined;
   let baitQty: number | undefined;
   let baitLabel = '';
-  if (Math.random() < (wave.surgeActive ? 0.8 : 0.55)) {
+  if (Math.random() < (wave.surgeActive ? 0.35 : 0.2)) {
     const pick = SALVAGE_BAIT_POOL[Math.floor(Math.random() * SALVAGE_BAIT_POOL.length)];
     baitId = pick.id;
-    baitQty = pick.qty;
-    baitLabel = ` · +${pick.qty} ${pick.label}`;
-    addItem(g, pick.id, pick.qty);
+    baitQty = Math.min(2, pick.qty);
+    baitLabel = ` · +${baitQty} ${pick.label}`;
+    addItem(g, pick.id, baitQty);
   }
 
   let goldenSpotUnlocked: GoldenSpotBuffState | undefined;
@@ -851,7 +1306,7 @@ export function collectDriftingSalvage(
   const prefix = kind === 'chest' ? '🏴‍☠️ Rương Trôi Dạt' : '🍾 Chai Thư Biển';
   const surgeTag = wave.surgeActive ? ' [SÓNG ×2]' : '';
   const goldenTag = goldenSpotUnlocked
-    ? ` · ✨ BẬT ĐIỂM HOÀNG KIM tại ${goldenSpotUnlocked.zoneName} (3 phút +120% Hiếm/Mythic)!`
+    ? ` · ✨ BẬT ĐIỂM HOÀNG KIM tại ${goldenSpotUnlocked.zoneName} (3 phút +32% Hiếm · +45% Thần Thoại)!`
     : '';
 
   return {
@@ -873,7 +1328,7 @@ export function collectDriftingSalvage(
 // ============================================================================
 
 export type LiveEventBannerKind = 'boss' | 'golden_spot' | 'salvage' | 'timed_map' | 'golden_tide';
-export type EventsHubTabId = 'boss' | 'duel' | 'salvage' | 'pass';
+export type EventsHubTabId = 'boss' | 'salvage' | 'pass';
 
 export interface TopLiveEventBanner {
   kind: LiveEventBannerKind;
@@ -894,7 +1349,7 @@ export function getTopLiveEventBanner(g: GameState, now: number = Date.now()): T
       kind: 'golden_spot',
       icon: '✨',
       label: `Hoàng Kim · ${gs.zoneName}`,
-      sub: `${formatEventCountdown(gs.until - now)} · +120% Hiếm`,
+      sub: `${formatEventCountdown(gs.until - now)} · +32% Hiếm`,
       color: '#f59e0b',
       tab: 'salvage',
       teleport: { map: gs.mapId, zoneId: gs.zoneId, label: gs.zoneName },
@@ -970,7 +1425,7 @@ export function getTopLiveEventBanner(g: GameState, now: number = Date.now()): T
       kind: 'golden_tide',
       icon: '⚡',
       label: `Sốt Cá · V${frenzy.zoneId}`,
-      sub: `${formatEventCountdown(frenzy.remainingMs)} · ×2 Hiếm`,
+      sub: `${formatEventCountdown(frenzy.remainingMs)} · +28% Hiếm`,
       color: frenzy.color,
       tab: 'salvage',
       teleport: { map: frenzy.mapId, zoneId: frenzy.zoneId, label: frenzy.zoneName },

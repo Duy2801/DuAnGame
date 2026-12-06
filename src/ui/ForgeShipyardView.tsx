@@ -301,8 +301,24 @@ export function ForgeShipyardView({
           >
             <span>🐾 Tiến Hóa Thú Cưng</span>
             {activePetBonuses.petId && (
-              <em className="f8-tab-cnt f8-num">Lv.{activePetBonuses.level}</em>
+              <em className="f8-tab-cnt f8-num">Bậc {activePetBonuses.level}</em>
             )}
+          </button>
+
+          <button
+            type="button"
+            className="f8-tab"
+            style={{
+              borderColor: 'rgba(251, 191, 36, 0.5)',
+              color: '#fde68a',
+            }}
+            onClick={() => {
+              sfx.open();
+              bus.emit('rodshop_tab', { tab: 'upgrade' });
+            }}
+            title="Mở Xưởng Cải Tiến Cần Câu, Sửa Độ Bền & Tiệm Vật Liệu / Nhiên Liệu (Z)"
+          >
+            <span>⚒️ Cải Tiến Cần →</span>
           </button>
         </nav>
 
@@ -328,7 +344,7 @@ export function ForgeShipyardView({
       {tab === 'shipyard' && (
         <div className="f8-body">
           <div className="f8-sub-strip">
-            <span>⛵ Đóng thuyền cao cấp để tăng tốc lướt sóng, mở rộng tầm Radar Sonar &amp; buff cá hiếm biển sâu!</span>
+            <span>⛵ Đóng thuyền cao cấp để lướt sóng nhanh hơn, tăng tỉ lệ cá hiếm &amp; cỡ cá khi câu trên thuyền và ra vùng nước cá hiếm ngoài khơi!</span>
             <span className="f8-sub-note">Ra sát thuyền bến gỗ nhấn [V] để hạ thủy</span>
           </div>
 
@@ -386,9 +402,9 @@ export function ForgeShipyardView({
                   {/* 3 Stat Chips */}
                   <div className="f8-stat-chips f8-num">
                     <span className="f8-stat-chip">⚡ Tốc ×{boat.speedMult.toFixed(2)}</span>
-                    <span className="f8-stat-chip">📡 Sonar ×{boat.sonarRangeMult.toFixed(2)}</span>
+                    <span className="f8-stat-chip">⚖️ Cỡ cá +{Math.round(boat.boatSizeBonus * 100)}%</span>
                     <span className="f8-stat-chip is-hi">
-                      🐟 Cá sâu +{Math.round(boat.deepRareBonus * 100)}%
+                      🐟 Cá hiếm +{Math.round(boat.deepRareBonus * 100)}%
                     </span>
                   </div>
 
@@ -537,8 +553,8 @@ export function ForgeShipyardView({
               <div className="f8-pe-ico">🐾</div>
               <h3>Chưa có Thú Cưng Đồng Hành!</h3>
               <p>
-                Sở hữu 1 thú cưng tại Tủ Đồ để cho ăn nâng cấp Lv.1→10, nhận kỹ năng bị động câu cá &amp; mở
-                Hào Quang Tinh Tú (Lv.5) / Huyền Thoại (Lv.10)!
+                Sở hữu 1 thú cưng tại Tủ Đồ để cho ăn tiến hóa ★1→10, nhận kỹ năng bị động câu cá &amp; mở
+                Hào Quang Tinh Tú (★5) / Huyền Thoại (★10)!
               </p>
               <div className="f8-pe-preview">
                 {showcasePets.map((pet) => (
@@ -548,17 +564,19 @@ export function ForgeShipyardView({
                   </div>
                 ))}
               </div>
-              <button
-                type="button"
-                className="f8-action-btn is-craft"
-                onClick={() => {
-                  sfx.open();
-                  onClose?.();
-                  bus.emit('panel', 'pets');
+              <div
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: 12,
+                  background: 'rgba(250, 204, 21, 0.14)',
+                  border: '1px solid rgba(250, 204, 21, 0.38)',
+                  color: '#fef08a',
+                  fontSize: 12.5,
+                  fontWeight: 800,
                 }}
               >
-                👗 Mở Tủ Đồ Chọn Thú Cưng
-              </button>
+                🏪 Hãy ghé Tiệm Thời Trang Cô Linh trên bản đồ để chọn &amp; sở hữu Thú Cưng!
+              </div>
             </section>
           ) : (
             <div className="f8-pet-layout">
@@ -566,7 +584,7 @@ export function ForgeShipyardView({
               <aside className={`f8-pet-stage ${evoFlash ? 'is-flash' : ''}`}>
                 <div className="f8-ps-top">
                   <span className="f8-ps-lv f8-num">
-                    Lv.{selectedPetInfo?.level ?? 1}/{PET_MAX_LEVEL}
+                    Bậc {selectedPetInfo?.level ?? 1}/{PET_MAX_LEVEL}
                   </span>
                   <span
                     className={`f8-ps-tier tier-${selectedPetInfo?.evoTier ?? 0}`}
@@ -620,7 +638,7 @@ export function ForgeShipyardView({
                       (selectedPetInfo?.level ?? 1) >= PET_EVO_TIER1_LV ? 'is-on' : ''
                     }`}
                   >
-                    <span>✨ Lv.{PET_EVO_TIER1_LV}</span>
+                    <span>✨ Bậc {PET_EVO_TIER1_LV}</span>
                     <b>Vòng Tinh Tú</b>
                   </div>
                   <div
@@ -628,7 +646,7 @@ export function ForgeShipyardView({
                       (selectedPetInfo?.level ?? 1) >= PET_EVO_TIER2_LV ? 'is-on' : ''
                     }`}
                   >
-                    <span>👑 Lv.{PET_EVO_TIER2_LV}</span>
+                    <span>👑 Bậc {PET_EVO_TIER2_LV}</span>
                     <b>Hào Quang Huyền Thoại</b>
                   </div>
                 </div>
@@ -661,7 +679,7 @@ export function ForgeShipyardView({
                           <div className="f8-pp-meta">
                             <b>{pet.name}</b>
                             <small className="f8-num">
-                              Lv.{lvInfo.level} {isWear ? '· Đang đeo' : ''}
+                              ★{lvInfo.level} {isWear ? '· Đang đeo' : ''}
                             </small>
                           </div>
                         </button>
@@ -738,7 +756,7 @@ export function ForgeShipyardView({
                 {selectedPetInfo && (
                   <div className="f8-card">
                     <div className="f8-card-head">
-                      <h4>🍖 Cho Ăn &amp; Tiến Hóa (+1 Cấp)</h4>
+                      <h4>🍖 Cho Ăn &amp; Tiến Hóa (+1 Bậc)</h4>
                       <span className="f8-num">
                         {selectedPetInfo.isMax
                           ? '👑 Đã đạt đỉnh tiến hóa!'
@@ -748,7 +766,7 @@ export function ForgeShipyardView({
 
                     {selectedPetInfo.isMax ? (
                       <div className="f8-max-banner">
-                        👑 {selectedPetDef?.name} đã đạt cấp tối đa Lv.{PET_MAX_LEVEL} — Hào Quang Huyền Thoại rực sáng!
+                        👑 {selectedPetDef?.name} đã đạt bậc tối đa ★{PET_MAX_LEVEL} — Hào Quang Huyền Thoại rực sáng!
                       </div>
                     ) : (
                       <div className="f8-feed-grid f8-num">

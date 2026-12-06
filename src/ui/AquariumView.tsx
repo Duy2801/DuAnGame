@@ -479,6 +479,11 @@ export function AquariumView({ onTankChange }: AquariumViewProps) {
     let prev = performance.now();
 
     const frame = (ts: number) => {
+      if (document.hidden) {
+        prev = ts;
+        rafId = window.requestAnimationFrame(frame);
+        return;
+      }
       const dt = Math.min(0.05, Math.max(0.001, (ts - prev) / 1000));
       prev = ts;
       const t = ts * 0.001;
@@ -848,6 +853,8 @@ export function AquariumView({ onTankChange }: AquariumViewProps) {
     return () => {
       window.cancelAnimationFrame(rafId);
       ro.disconnect();
+      canvasEl.width = 0;
+      canvasEl.height = 0;
     };
   }, []);
 

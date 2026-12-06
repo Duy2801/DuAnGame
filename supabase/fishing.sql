@@ -158,21 +158,21 @@ on conflict (id) do update set
   name = excluded.name, emoji = excluded.emoji, rarity = excluded.rarity, mult = excluded.mult,
   minutes = excluded.minutes, descr = excluded.descr, sort = excluded.sort;
 
--- ODDS_1/2/3 trong src/game/config/shops.ts
+-- ODDS_1/2/3 trong src/game/config/shops.ts (đã cân bằng lại để đồ Hiếm/Huyền Thoại thực sự quý giá)
 insert into public.box_defs (id, kind, name, emoji, price_gold, price_gems, odds, sort) values
-  ('box_wood',   'rod',  'Hộp Cần Câu Gỗ',            '📦', 600,  0,  '{"N":0.80,"R":0.18,"SR":0.018,"SSR":0.002}', 1),
-  ('box_silver', 'rod',  'Hộp Cần Câu Bạc',           '🎁', 4000, 0,  '{"N":0.48,"R":0.38,"SR":0.12,"SSR":0.017,"UR":0.003}', 2),
-  ('box_gold',   'rod',  'Hộp Cần Câu Hoàng Kim VIP', '💝', 0,    60, '{"N":0.18,"R":0.50,"SR":0.27,"SSR":0.04,"UR":0.01}', 3),
-  ('kbox_1',     'kite', 'Túi Diều May Mắn',          '🎐', 800,  0,  '{"N":0.78,"R":0.19,"SR":0.026,"SSR":0.0035,"UR":0.0005}', 4),
-  ('kbox_2',     'kite', 'Hộp Diều Bạc',              '🎁', 5000, 0,  '{"N":0.48,"R":0.38,"SR":0.12,"SSR":0.017,"UR":0.003}', 5),
-  ('kbox_3',     'kite', 'Rương Diều Rồng VIP',       '🏮', 0,    50, '{"N":0.18,"R":0.50,"SR":0.27,"SSR":0.04,"UR":0.01}', 6)
+  ('box_wood',   'rod',  'Hộp Cần Câu Gỗ',            '📦', 2500,  0,  '{"N":0.86,"R":0.125,"SR":0.0135,"SSR":0.0013,"UR":0.0002}', 1),
+  ('box_silver', 'rod',  'Hộp Cần Câu Bạc',           '🎁', 18000, 0,  '{"N":0.62,"R":0.305,"SR":0.066,"SSR":0.008,"UR":0.001}', 2),
+  ('box_gold',   'rod',  'Hộp Cần Câu Hoàng Kim VIP', '💝', 0,     60, '{"N":0.36,"R":0.45,"SR":0.167,"SSR":0.02,"UR":0.003}', 3),
+  ('kbox_1',     'kite', 'Túi Diều May Mắn',          '🎐', 3500,  0,  '{"N":0.86,"R":0.125,"SR":0.0135,"SSR":0.0013,"UR":0.0002}', 4),
+  ('kbox_2',     'kite', 'Hộp Diều Bạc',              '🎁', 22000, 0,  '{"N":0.62,"R":0.305,"SR":0.066,"SSR":0.008,"UR":0.001}', 5),
+  ('kbox_3',     'kite', 'Rương Diều Rồng VIP',       '🏮', 0,     50, '{"N":0.36,"R":0.45,"SR":0.167,"SSR":0.02,"UR":0.003}', 6)
 on conflict (id) do update set
   kind = excluded.kind, name = excluded.name, emoji = excluded.emoji, price_gold = excluded.price_gold,
   price_gems = excluded.price_gems, odds = excluded.odds, sort = excluded.sort;
 
 insert into public.shop_items (id, name, emoji, price_gold, qty, sort) values
-  ('bait_worm',   'Mồi giun', '🪱', 40,  10, 1),
-  ('bait_shrimp', 'Mồi tôm',  '🦐', 120, 5,  2)
+  ('bait_worm',   'Mồi giun', '🪱', 150, 10, 1),
+  ('bait_shrimp', 'Mồi tôm',  '🦐', 675, 5,  2)
 on conflict (id) do update set
   name = excluded.name, emoji = excluded.emoji, price_gold = excluded.price_gold, qty = excluded.qty, sort = excluded.sort;
 
@@ -209,19 +209,19 @@ on conflict (id) do update set
 -- mythic Thủy Quái 70 / Kim Long 30.
 
 with share (rod_id, uncommon, rare, epic, legendary, mythic) as (values
-  ('rod_bamboo',   22.0, 6.5,  1.5,  0.010, 0.0005),
-  ('rod_reed',     23.0, 7.2,  1.8,  0.015, 0.0007),
-  ('rod_wood',     23.5, 7.8,  2.0,  0.020, 0.0008),
-  ('rod_iron',     25.0, 9.5,  2.6,  0.035, 0.0012),
-  ('rod_alu',      25.5, 10.2, 2.9,  0.045, 0.0015),
-  ('rod_fiber',    26.0, 11.0, 3.3,  0.060, 0.0018),
-  ('rod_carbon',   27.0, 13.0, 4.2,  0.090, 0.0025),
-  ('rod_silver',   27.5, 14.0, 4.8,  0.110, 0.0030),
-  ('rod_gold',     28.5, 16.0, 6.2,  0.160, 0.0045),
-  ('rod_jade',     29.0, 17.0, 7.0,  0.190, 0.0055),
-  ('rod_dragon',   30.0, 19.0, 8.5,  0.240, 0.0075),
-  ('rod_poseidon', 31.0, 21.0, 10.0, 0.300, 0.0100),
-  ('rod_genesis',  32.0, 26.0, 16.0, 1.500, 0.1500)
+  ('rod_bamboo',   19.0, 4.2,  0.80, 0.005, 0.0002),
+  ('rod_reed',     20.0, 4.7,  0.95, 0.008, 0.0003),
+  ('rod_wood',     20.5, 5.2,  1.10, 0.010, 0.0004),
+  ('rod_iron',     22.0, 6.2,  1.45, 0.018, 0.0006),
+  ('rod_alu',      22.5, 6.8,  1.65, 0.024, 0.0008),
+  ('rod_fiber',    23.0, 7.4,  1.90, 0.032, 0.0010),
+  ('rod_carbon',   24.0, 8.8,  2.45, 0.048, 0.0014),
+  ('rod_silver',   24.5, 9.5,  2.85, 0.060, 0.0017),
+  ('rod_gold',     25.5, 11.0, 3.65, 0.088, 0.0025),
+  ('rod_jade',     26.0, 11.8, 4.15, 0.105, 0.0030),
+  ('rod_dragon',   27.0, 13.5, 5.10, 0.135, 0.0042),
+  ('rod_poseidon', 28.0, 15.0, 6.10, 0.175, 0.0058),
+  ('rod_genesis',  29.0, 19.0, 9.50, 0.720, 0.0580)
 ), frac (fish_id, part) as (values
   ('fish_goby', 0.14), ('fish_crucian', 0.40), ('fish_perch', 0.28), ('fish_tilapia', 0.18),
   ('fish_carp', 0.45), ('fish_snakehead', 0.30), ('fish_catfish', 0.25),
@@ -787,16 +787,10 @@ begin
     raise exception 'Không đủ kim cương (cần % 💎)', cost_e using errcode = 'check_violation';
   end if;
 
+  -- Quay thuần ngẫu nhiên từng hộp — không bảo hiểm ×10 SR+
   for i in 1..n loop
     rars := rars || public.nt_roll_rarity(b.odds, 0);
   end loop;
-  -- mở ×10: chắc chắn ít nhất 1 món SR trở lên
-  if n >= 10 and not exists (select 1 from unnest(rars) x where public.nt_rarity_rank(x) >= 2) then
-    rar := public.nt_roll_rarity(b.odds, 2);
-    if rar is not null then
-      rars[n] := rar;
-    end if;
-  end if;
 
   for i in 1..n loop
     rar := rars[i];
@@ -1486,3 +1480,277 @@ grant execute on function public.fish_start(text) to authenticated;
 grant execute on function public.fish_finish(uuid, boolean) to authenticated;
 grant execute on function public.fishing_top(text) to authenticated;
 grant execute on function public.redeem_giftcode(text) to authenticated;
+
+-- =========================================================================
+-- 🤝 HỆ THỐNG TRAO ĐỔI CÁ CẦN THỦ (CHỐNG BUG / CHỐNG NHÂN BẢN / LUẬT ≥ 2 CON)
+-- Nguyên tắc bảo vệ ở cấp Database:
+--   1. Khóa dòng FOR UPDATE khi nhận/hủy/tất toán — chống race condition nhân bản cá.
+--   2. Giới hạn 5 đề nghị mỗi ngày / tài khoản + tối đa 3 đề nghị đang chờ.
+--   3. Tách riêng cờ sender_settled để hoàn trả ký quỹ hoặc nhận cá đối ứng đúng 1 lần duy nhất.
+-- =========================================================================
+
+create table if not exists public.fish_trade_offers (
+  id                uuid primary key default gen_random_uuid(),
+  sender_id         uuid not null references auth.users(id) on delete cascade,
+  sender_name       text not null default 'Cần Thủ',
+  receiver_id       uuid not null references auth.users(id) on delete cascade,
+  receiver_name     text not null default 'Cần Thủ',
+  offered_fish_id   text not null,
+  offered_fish      jsonb not null,
+  requested_fish_id text not null,
+  counter_fish      jsonb,
+  note              text not null default '',
+  status            text not null default 'pending'
+                    check (status in ('pending', 'accepted', 'declined', 'cancelled')),
+  sender_settled    boolean not null default false,
+  created_at        timestamptz not null default now(),
+  updated_at        timestamptz not null default now(),
+  constraint fish_trade_no_self check (sender_id <> receiver_id)
+);
+
+create index if not exists idx_fish_trade_sender_status
+  on public.fish_trade_offers (sender_id, status, created_at desc);
+create index if not exists idx_fish_trade_receiver_status
+  on public.fish_trade_offers (receiver_id, status, created_at desc);
+
+alter table public.fish_trade_offers enable row level security;
+revoke all on table public.fish_trade_offers from public, anon, authenticated;
+grant select on table public.fish_trade_offers to authenticated;
+
+drop policy if exists "fish_trade: chỉ xem giao dịch liên quan" on public.fish_trade_offers;
+create policy "fish_trade: chỉ xem giao dịch liên quan"
+  on public.fish_trade_offers for select to authenticated
+  using (auth.uid() = sender_id or auth.uid() = receiver_id);
+
+create or replace function public.list_fish_trades()
+returns jsonb language plpgsql security definer set search_path = ''
+as $$
+declare
+  uid uuid := public.nt_uid();
+begin
+  return coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'id', t.id,
+      'senderId', t.sender_id,
+      'senderName', t.sender_name,
+      'receiverId', t.receiver_id,
+      'receiverName', t.receiver_name,
+      'offeredFishId', t.offered_fish_id,
+      'offeredFish', t.offered_fish,
+      'requestedFishId', t.requested_fish_id,
+      'counterFish', t.counter_fish,
+      'note', t.note,
+      'status', t.status,
+      'senderSettled', t.sender_settled,
+      'createdAt', extract(epoch from t.created_at)::bigint * 1000,
+      'updatedAt', extract(epoch from t.updated_at)::bigint * 1000
+    ) order by t.created_at desc)
+    from public.fish_trade_offers t
+    where (t.sender_id = uid or t.receiver_id = uid)
+      and t.created_at > now() - interval '14 days'
+    limit 60
+  ), '[]'::jsonb);
+end $$;
+
+create or replace function public.create_fish_trade(
+  p_receiver_id uuid,
+  p_receiver_name text,
+  p_sender_name text,
+  p_offered_fish jsonb,
+  p_requested_fish_id text,
+  p_note text default ''
+)
+returns jsonb language plpgsql security definer set search_path = ''
+as $$
+declare
+  uid uuid := public.nt_uid();
+  v_offered_id text;
+  v_pending_cnt int;
+  v_today_cnt int;
+  v_row public.fish_trade_offers;
+begin
+  if p_receiver_id is null or p_receiver_id = uid then
+    raise exception 'Không thể tự trao đổi cá với chính mình' using errcode = 'check_violation';
+  end if;
+  if p_offered_fish is null or jsonb_typeof(p_offered_fish) <> 'object' then
+    raise exception 'Thiếu thông tin con cá đề nghị' using errcode = 'check_violation';
+  end if;
+  v_offered_id := nullif(trim(p_offered_fish ->> 'id'), '');
+  if v_offered_id is null or p_requested_fish_id is null or length(trim(p_requested_fish_id)) = 0 then
+    raise exception 'Loài cá trao đổi không hợp lệ' using errcode = 'check_violation';
+  end if;
+  if v_offered_id = trim(p_requested_fish_id) then
+    raise exception 'Hai loài cá trao đổi phải khác nhau' using errcode = 'check_violation';
+  end if;
+
+  -- Khóa nhẹ theo ví người gửi chống spam tạo song song vượt giới hạn
+  perform public.nt_wallet_lock(uid);
+
+  select count(*) into v_pending_cnt
+  from public.fish_trade_offers
+  where sender_id = uid and status = 'pending';
+  if v_pending_cnt >= 3 then
+    raise exception 'Tối đa 3 lời mời trao đổi đang chờ cùng lúc' using errcode = 'check_violation';
+  end if;
+
+  select count(*) into v_today_cnt
+  from public.fish_trade_offers
+  where sender_id = uid
+    and (created_at at time zone 'Asia/Ho_Chi_Minh')::date = (now() at time zone 'Asia/Ho_Chi_Minh')::date;
+  if v_today_cnt >= 5 then
+    raise exception 'Bạn đã dùng hết 5 lượt trao đổi cá hôm nay' using errcode = 'check_violation';
+  end if;
+
+  insert into public.fish_trade_offers (
+    sender_id, sender_name, receiver_id, receiver_name,
+    offered_fish_id, offered_fish, requested_fish_id, note
+  ) values (
+    uid,
+    left(coalesce(nullif(trim(p_sender_name), ''), 'Cần Thủ'), 32),
+    p_receiver_id,
+    left(coalesce(nullif(trim(p_receiver_name), ''), 'Cần Thủ'), 32),
+    v_offered_id,
+    p_offered_fish,
+    trim(p_requested_fish_id),
+    left(coalesce(trim(p_note), ''), 80)
+  )
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'ok', true,
+    'id', v_row.id,
+    'createdAt', extract(epoch from v_row.created_at)::bigint * 1000
+  );
+end $$;
+
+create or replace function public.accept_fish_trade(
+  p_trade_id uuid,
+  p_counter_fish jsonb
+)
+returns jsonb language plpgsql security definer set search_path = ''
+as $$
+declare
+  uid uuid := public.nt_uid();
+  v_row public.fish_trade_offers;
+  v_counter_id text;
+begin
+  if p_trade_id is null or p_counter_fish is null or jsonb_typeof(p_counter_fish) <> 'object' then
+    raise exception 'Dữ liệu giao dịch không hợp lệ' using errcode = 'check_violation';
+  end if;
+
+  select * into v_row from public.fish_trade_offers where id = p_trade_id for update;
+  if not found then
+    raise exception 'Không tìm thấy đề nghị trao đổi này' using errcode = 'check_violation';
+  end if;
+  if v_row.receiver_id <> uid then
+    raise exception 'Bạn không phải người nhận giao dịch này' using errcode = 'check_violation';
+  end if;
+  if v_row.status <> 'pending' then
+    raise exception 'Giao dịch này đã được xử lý trước đó' using errcode = 'check_violation';
+  end if;
+
+  v_counter_id := nullif(trim(p_counter_fish ->> 'id'), '');
+  if v_counter_id is null or v_counter_id <> v_row.requested_fish_id then
+    raise exception 'Loài cá đưa ra không khớp yêu cầu giao dịch' using errcode = 'check_violation';
+  end if;
+
+  update public.fish_trade_offers
+  set status = 'accepted',
+      counter_fish = p_counter_fish,
+      updated_at = now()
+  where id = v_row.id;
+
+  return jsonb_build_object(
+    'ok', true,
+    'id', v_row.id,
+    'offeredFish', v_row.offered_fish
+  );
+end $$;
+
+create or replace function public.cancel_fish_trade(
+  p_trade_id uuid,
+  p_action text default 'cancel'
+)
+returns jsonb language plpgsql security definer set search_path = ''
+as $$
+declare
+  uid uuid := public.nt_uid();
+  v_row public.fish_trade_offers;
+  v_next_status text;
+begin
+  if p_trade_id is null then
+    raise exception 'Thiếu mã giao dịch' using errcode = 'check_violation';
+  end if;
+  select * into v_row from public.fish_trade_offers where id = p_trade_id for update;
+  if not found then
+    raise exception 'Không tìm thấy đề nghị trao đổi' using errcode = 'check_violation';
+  end if;
+  if v_row.status <> 'pending' then
+    raise exception 'Giao dịch này đã kết thúc trước đó' using errcode = 'check_violation';
+  end if;
+
+  if p_action = 'decline' then
+    if v_row.receiver_id <> uid then
+      raise exception 'Chỉ người nhận mới có thể từ chối' using errcode = 'check_violation';
+    end if;
+    v_next_status := 'declined';
+  else
+    if v_row.sender_id <> uid then
+      raise exception 'Chỉ người gửi mới có thể hủy đề nghị' using errcode = 'check_violation';
+    end if;
+    v_next_status := 'cancelled';
+  end if;
+
+  update public.fish_trade_offers
+  set status = v_next_status,
+      sender_settled = case when uid = v_row.sender_id then true else sender_settled end,
+      updated_at = now()
+  where id = v_row.id;
+
+  return jsonb_build_object(
+    'ok', true,
+    'id', v_row.id,
+    'status', v_next_status,
+    'refundedToCaller', (uid = v_row.sender_id),
+    'offeredFish', v_row.offered_fish
+  );
+end $$;
+
+create or replace function public.settle_fish_trade_sender(p_trade_id uuid)
+returns jsonb language plpgsql security definer set search_path = ''
+as $$
+declare
+  uid uuid := public.nt_uid();
+  v_row public.fish_trade_offers;
+begin
+  select * into v_row from public.fish_trade_offers where id = p_trade_id for update;
+  if not found or v_row.sender_id <> uid then
+    return jsonb_build_object('ok', false);
+  end if;
+  if v_row.sender_settled or v_row.status = 'pending' then
+    return jsonb_build_object('ok', false, 'alreadySettled', true);
+  end if;
+
+  update public.fish_trade_offers
+  set sender_settled = true,
+      updated_at = now()
+  where id = v_row.id;
+
+  return jsonb_build_object(
+    'ok', true,
+    'status', v_row.status,
+    'fish', case when v_row.status = 'accepted' then v_row.counter_fish else v_row.offered_fish end
+  );
+end $$;
+
+revoke all on function public.list_fish_trades() from public, anon;
+revoke all on function public.create_fish_trade(uuid, text, text, jsonb, text, text) from public, anon;
+revoke all on function public.accept_fish_trade(uuid, jsonb) from public, anon;
+revoke all on function public.cancel_fish_trade(uuid, text) from public, anon;
+revoke all on function public.settle_fish_trade_sender(uuid) from public, anon;
+
+grant execute on function public.list_fish_trades() to authenticated;
+grant execute on function public.create_fish_trade(uuid, text, text, jsonb, text, text) to authenticated;
+grant execute on function public.accept_fish_trade(uuid, jsonb) to authenticated;
+grant execute on function public.cancel_fish_trade(uuid, text) to authenticated;
+grant execute on function public.settle_fish_trade_sender(uuid) to authenticated;

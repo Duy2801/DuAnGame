@@ -463,10 +463,10 @@ export function WeaponShop() {
             ) : previewRare ? (
               <button
                 className="btn sm purple"
-                disabled={g.gold < 900}
+                disabled={g.gold < (WEAPON_BOXES[0]?.cost.gold ?? 3500)}
                 onClick={() => pullBox('wbox_iron', 1)}
               >
-                🎲 Kiếm Hiếm Không Có Kiếm Ngày · Quay Random Ngay (🪙900)
+                🎲 Kiếm Hiếm Không Có Kiếm Ngày · Quay Random Ngay (🪙{fmt(WEAPON_BOXES[0]?.cost.gold ?? 3500)})
               </button>
             ) : (
               <button
@@ -495,7 +495,7 @@ export function WeaponShop() {
               </p>
             </div>
             <div className="wshop-perks">
-              <span>👑 Kiếm Hiếm UR: 0.01%</span>
+              <span>🎲 Quay thuần ngẫu nhiên · Không bảo hiểm</span>
               <span>♾️ Kiếm Hiếm = Vĩnh Viễn</span>
               <span>⏳ Kiếm Thường = Theo Ngày</span>
             </div>
@@ -534,7 +534,7 @@ export function WeaponShop() {
                       disabled={cur < unit * 10}
                       onClick={() => pullBox(b.id, 10)}
                     >
-                      <span>×10 (Bảo hiểm SR+)</span>
+                      <span>Khui ×10</span>
                       <b>
                         {sym}
                         {fmt(unit * 10)}

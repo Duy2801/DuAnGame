@@ -1,7 +1,13 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { heroLook } from '../art/heroLook';
-import { clockText, isNight, isRaining } from '../game/clock';
+import { clockText, isNight } from '../game/clock';
+import { getEffectiveWeather } from '../game/config/weather';
 import { BUFF_INFO } from '../game/config/buffs';
+import {
+  formatDailyEventClock,
+  getDailyEventRemainingMs,
+  getTodayDailyEvent,
+} from '../game/config/dailyEvents';
 import {
   TIMED_MAPS_CONFIG,
   formatEventCountdown,
@@ -16,13 +22,18 @@ import { CHESTS, DAILY_BY_ID } from '../game/config/meta';
 import { getCurrentSeason } from '../game/config/seasons';
 import { NPC_DEFS } from '../game/config/story';
 import { activeBuffs } from '../game/logic/buffs';
-import { calcAquariumPrestige, getActiveTotem } from '../game/logic/life';
-import { loginState } from '../game/logic/meta';
+import { calcAquariumPrestige } from '../game/logic/life';
+import { loginState, weeklyReadyCount } from '../game/logic/meta';
+import { countUnclaimedDailyEventRewards } from '../game/logic/dailyEvents';
+import { countReadyCollectionEvents } from '../game/logic/fishCollectionEvents';
 import { countUnclaimedPhase7Rewards, getTopLiveEventBanner } from '../game/logic/phase7Events';
 import { ROOM_BLESSING_BY_ID } from '../game/config/phase8Features';
-import { getActiveRoomBlessing } from '../game/logic/phase8Features';
-import { resolveProfileChibiId, xpToNext } from '../game/logic/player';
-import { onlineGiftReadyCount, wheelFree } from '../game/logic/rewards';
+import { getActiveRoomBlessing, getEquippedBoat } from '../game/logic/phase8Features';
+import { getAnglerCareerRank, getBoatStats } from '../game/logic/fishingFeatures';
+import { getBobberStatus, getReelStatus, getRodStatus } from '../game/logic/rodUpgrade';
+import { resolveProfileChibiId } from '../game/logic/player';
+import { TITLE_BY_ID } from '../game/config/titles';
+import { onlineGiftReadyCount } from '../game/logic/rewards';
 import { currentStory, goalText } from '../game/logic/story';
 import { fmt, fmtTime } from '../game/utils';
 import { ONLINE } from '../services/config';
@@ -39,8 +50,22 @@ import { useEmoteWheel } from './EmoteWheel';
 import { hasUnclaimedStarterVault } from './GiftcodeView';
 import { MinimapWidget } from './MinimapWidget';
 import { fishingAchClaimableCount } from './QuestsView';
+import { TitleBadge } from './TitleBadge';
 
 type MoreItemId = PanelId | 'photo' | 'settings';
+
+const SHOP_MORE_ITEMS: {
+  id: MoreItemId;
+  icon: string;
+  label: string;
+  keyLabel?: string;
+}[] = [
+  { id: 'fishmarket', icon: '🐟', label: 'Chợ Cá' },
+  { id: 'fishing', icon: '🪱', label: 'Tiệm Mồi' },
+  { id: 'gachashop', icon: '🎁', label: 'Hộp Báu' },
+  { id: 'enchantshop', icon: '🔮', label: 'Phù Phép' },
+  { id: 'rodshop', icon: '⚒️', label: 'Luyện Cần', keyLabel: 'Z' },
+];
 
 const MORE_ITEMS: {
   id: MoreItemId;
@@ -48,7 +73,6 @@ const MORE_ITEMS: {
   label: string;
   keyLabel?: string;
 }[] = [
-  { id: 'friends', icon: '🤝', label: 'Bạn Bè', keyLabel: 'H' },
   { id: 'forge', icon: '⛵', label: 'Xưởng & Rèn', keyLabel: 'O' },
   { id: 'traps', icon: '🦀', label: 'Lồng Cua' },
   { id: 'aquarium', icon: '🏛️', label: 'Thủy Cung' },
@@ -95,49 +119,6 @@ function compactMinutes(ms: number): string {
 
 /* ==================== CRISP HANDCRAFTED INLINE SVG ICONS ==================== */
 
-function IconSun() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="4.5" fill="#f59e0b" stroke="#b45309" strokeWidth="1.6" />
-      <path
-        d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"
-        stroke="#d97706"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-function IconMoon() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M19.5 14.5A7.5 7.5 0 0 1 9.5 4.5a7.5 7.5 0 1 0 10 10Z"
-        fill="#fbbf24"
-        stroke="#92400e"
-        strokeWidth="1.7"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function IconRain() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M6.5 15h11a3.5 3.5 0 0 0 .5-6.96A5 5 0 0 0 8.2 7.2 4 4 0 0 0 6.5 15Z"
-        fill="#7dd3fc"
-        stroke="#0369a1"
-        strokeWidth="1.6"
-        strokeLinejoin="round"
-      />
-      <path d="M9 18l-1 3M13 18l-1 3M17 18l-1 3" stroke="#0284c7" strokeWidth="1.8" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 function IconGoldCoin() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -177,31 +158,6 @@ function IconGemDiamond() {
   );
 }
 
-function IconRodDock() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M4 20 14.5 6.5c1.5-1.9 4.5-1.4 4.5 1v6.2" stroke="#0f766e" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M19 13.7v2.6a2.4 2.4 0 1 1-4.8 0v-.6" stroke="#b45309" strokeWidth="2" strokeLinecap="round" />
-      <circle cx="8.2" cy="14.6" r="1.9" fill="#f59e0b" stroke="#78350f" strokeWidth="1.2" />
-    </svg>
-  );
-}
-
-function IconWardrobeDock() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path
-        d="M8.5 4.5 4 7.5 6.3 11l2.2-1.2V19.5h7V9.8l2.2 1.2L20 7.5l-4.5-3a3.5 3.5 0 0 1-7 0Z"
-        fill="#fde2d2"
-        stroke="#9a3412"
-        strokeWidth="1.8"
-        strokeLinejoin="round"
-      />
-      <path d="M10 4.8a2.2 2.2 0 0 0 4 0" stroke="#c2410c" strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 function IconFishBagDock() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -232,6 +188,45 @@ function IconEventsDock() {
   );
 }
 
+function IconFriendsDock() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="9" cy="8.2" r="3.2" fill="#fde68a" stroke="#92400e" strokeWidth="1.65" />
+      <path
+        d="M3.6 19.2c.5-3.2 2.7-4.8 5.4-4.8s4.9 1.6 5.4 4.8"
+        fill="#a7f3d0"
+        stroke="#047857"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+      <circle cx="16.4" cy="9.2" r="2.5" fill="#fed7aa" stroke="#9a3412" strokeWidth="1.5" />
+      <path
+        d="M14.8 14.5c2.2.2 4.1 1.5 4.8 4.4"
+        stroke="#047857"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function IconRoomDock() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M12 4.2c-4.7 0-8.4 3.1-8.4 7 0 1.85.85 3.55 2.25 4.8L4.9 19.6l3.95-1.35c1 .3 2.05.45 3.15.45 4.7 0 8.4-3.1 8.4-7 0-3.9-3.7-7.5-8.4-7.5Z"
+        fill="#bbf7d0"
+        stroke="#047857"
+        strokeWidth="1.75"
+        strokeLinejoin="round"
+      />
+      <circle cx="8.8" cy="11.3" r="1.15" fill="#065f46" />
+      <circle cx="12" cy="11.3" r="1.15" fill="#065f46" />
+      <circle cx="15.2" cy="11.3" r="1.15" fill="#065f46" />
+    </svg>
+  );
+}
+
 function IconMenuDock() {
   return (
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -246,10 +241,12 @@ export function Hud() {
   const peers = useOnline((s) => s.peers);
   const worldPlayers = useOnline((s) => s.worldPlayers);
   const roomStatus = useOnline((s) => s.roomStatus);
+  const unreadChat = useOnline((s) => s.unreadChat);
   const activeParty = useOnline((s) => s.party);
   const socialFriends = useSocialStore((s) => s.friends);
   const socialAlertCount = useSocialStore(selectSocialAlertCount);
   const [zone, setZone] = useState<{ name: string; level: string; mapId: TownMapId } | null>(null);
+  const [roomOpen, setRoomOpen] = useState(false);
 
   useEffect(() => {
     void useSocialStore.getState().refreshAll({ silent: true });
@@ -276,8 +273,7 @@ export function Hud() {
   const [nearCampfire, setNearCampfire] = useState(() => Boolean(worldInfo.nearCampfire));
   const [nearbyPeers, setNearbyPeers] = useState(() => Number(worldInfo.nearbyPeers ?? 0));
   const [onBoat, setOnBoat] = useState(() => Boolean(worldInfo.onBoat));
-  const [sonarCooling, setSonarCooling] = useState(false);
-  const sonarTimer = useRef<number>();
+  const [canBoardBoat, setCanBoardBoat] = useState(() => Boolean(worldInfo.canBoardBoat));
   const zoneTimer = useRef<number>();
   const moreWrapRef = useRef<HTMLDivElement>(null);
 
@@ -299,14 +295,27 @@ export function Hud() {
     });
     const offPanel = bus.on('panel', () => setMoreOpen(false));
     const offFish = bus.on('fishing', () => setMoreOpen(false));
+    const onPopoverOpen = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source && detail.source !== 'more') {
+        setMoreOpen(false);
+      }
+    };
+    const onSocialHubState = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ open?: boolean }>).detail;
+      setRoomOpen(Boolean(detail?.open));
+    };
+    window.addEventListener('htb:popover-open', onPopoverOpen);
+    window.addEventListener('htb:social-hub-state', onSocialHubState);
     return () => {
       offZone();
       offTp();
       offPhoto();
       offPanel();
       offFish();
+      window.removeEventListener('htb:popover-open', onPopoverOpen);
+      window.removeEventListener('htb:social-hub-state', onSocialHubState);
       clearTimeout(zoneTimer.current);
-      clearTimeout(sonarTimer.current);
     };
   }, []);
 
@@ -342,9 +351,11 @@ export function Hud() {
     const id = window.setInterval(() => {
       const cf = Boolean(worldInfo.nearCampfire);
       const boat = Boolean(worldInfo.onBoat);
+      const canBoard = Boolean(worldInfo.canBoardBoat);
       const np = Number(worldInfo.nearbyPeers ?? 0);
       setNearCampfire((prev) => (prev === cf ? prev : cf));
       setOnBoat((prev) => (prev === boat ? prev : boat));
+      setCanBoardBoat((prev) => (prev === canBoard ? prev : canBoard));
       setNearbyPeers((prev) => (prev === np ? prev : np));
     }, 220);
     return () => window.clearInterval(id);
@@ -391,22 +402,44 @@ export function Hud() {
     setActiveMap((cur) => (cur === m ? cur : m));
   }, [g.player.map, now]);
 
-  const p = g.player;
-  const xpNeed = Math.max(1, xpToNext(p.level));
-  const xpPct = Math.min(100, Math.max(0, (p.xp / xpNeed) * 100));
+  const activeTitleDef = g.titles.active ? TITLE_BY_ID[g.titles.active] : null;
+  const careerRank = getAnglerCareerRank(g).current;
+  const equippedBoat = getEquippedBoat(g);
+  const hudChibiId = resolveProfileChibiId(g.profile);
+  const hudLookKey = [
+    hudChibiId,
+    g.profile.gender,
+    g.profile.skin,
+    g.profile.hair,
+    g.profile.hairStyle ?? '',
+    g.profile.eyes,
+    g.profile.cloth,
+    g.cosmetics.hat ?? '',
+    g.cosmetics.top ?? '',
+    g.cosmetics.bottom ?? '',
+    g.cosmetics.shoes ?? '',
+    g.cosmetics.face ?? '',
+    g.cosmetics.neck ?? '',
+    g.cosmetics.ear ?? '',
+  ].join('|');
+  const hudLook = useMemo(() => heroLook(useGame.getState().game), [hudLookKey]);
   const story = currentStory(g);
   const showStory = Boolean(story && story.goal.type === 'fish');
   const night = isNight(now);
-  const rain = isRaining(now);
   const season = getCurrentSeason(now);
   const buffs = activeBuffs(g, now);
-  const activeTotem = getActiveTotem(g, now);
+  const hudWeather = getEffectiveWeather(activeMap, now, night);
   const readyTraps = (g.crabTraps ?? []).filter((t) => now >= t.readyAt).length;
   const aquariumInfo = calcAquariumPrestige(g, now);
   const museumReady = aquariumInfo.pendingGold >= 50;
   const lakeEvent = getActiveLakeEvent(now);
+  const todayDailyEvent = getTodayDailyEvent(now);
+  const dailyEventRemMs = getDailyEventRemainingMs(now);
   const liveEventBanner = getTopLiveEventBanner(g, now);
-  const phase7Unclaimed = countUnclaimedPhase7Rewards(g, now);
+  const phase7Unclaimed =
+    countUnclaimedPhase7Rewards(g, now) +
+    countUnclaimedDailyEventRewards(g, now) +
+    countReadyCollectionEvents(g, now);
   const activeBlessing = getActiveRoomBlessing(g, now);
   const activeBlessingDef = activeBlessing ? ROOM_BLESSING_BY_ID[activeBlessing.kind] : null;
   const sunsetStatus = getTimedMapStatus('sunset_mirage', now, g.mapPasses);
@@ -444,27 +477,27 @@ export function Hud() {
       return def && !q.claimed && q.progress >= def.target;
     }).length +
     CHESTS.filter((c, i) => !g.daily.chests.includes(i) && g.daily.points >= c.points).length +
+    weeklyReadyCount(g, now) +
     (loginState(g, now).canClaim ? 1 : 0) +
     fishingAchClaimableCount(g) +
-    onlineGiftReadyCount(g) +
-    (wheelFree(g, now) ? 1 : 0);
+    onlineGiftReadyCount(g);
   const starterVaultReady = hasUnclaimedStarterVault(g);
-  const hasMoreAlert = questBadge > 0 || starterVaultReady || readyTraps > 0 || museumReady || socialAlertCount > 0;
+  const equippedRodStatus = getRodStatus(g, g.fishingGear?.rod || 'rod_bamboo');
+  const equippedReelStatus = getReelStatus(g, g.fishingGear?.reel || 'reel_wood');
+  const equippedBobberStatus = getBobberStatus(g, g.fishingGear?.bobber || 'bobber_classic');
+  const anyGearLow = equippedRodStatus.isLow || equippedReelStatus.isLow || equippedBobberStatus.isLow;
+  const hasMoreAlert =
+    questBadge > 0 ||
+    starterVaultReady ||
+    readyTraps > 0 ||
+    museumReady ||
+    anyGearLow;
   const onlineFriendsCount = socialFriends.filter((f) => resolveFriendPresence(f.userId, peers, worldPlayers).online).length;
 
+  const showPeerMicroPill = Boolean(ONLINE && peers.length > 0);
+  const showTimedMicroPill = Boolean(openTimedPill && liveEventBanner.kind !== 'timed_map');
   const totalWorldOnline = ONLINE ? Math.max(worldPlayers.length, peers.length) + 1 : 1;
-  const hasMicroPills = Boolean(
-    ONLINE ||
-      socialAlertCount > 0 ||
-      onlineFriendsCount > 0 ||
-      nearbyPeers > 0 ||
-      nearCampfire ||
-      activeTotem ||
-      lakeEvent.active ||
-      openTimedPill ||
-      readyTraps > 0 ||
-      buffs.length > 0,
-  );
+  const hasMicroPills = true;
 
   const handleMoreAction = (id: MoreItemId) => {
     setMoreOpen(false);
@@ -502,36 +535,46 @@ export function Hud() {
               bus.emit('panel', 'character');
             }
           }}
-          title={`Hồ sơ Cần thủ · ${fmt(p.xp)}/${fmt(xpNeed)} XP`}
+          title={`Mở Hồ sơ Cần thủ · ${activeTitleDef ? activeTitleDef.name : careerRank.name}`}
         >
-          {/* Overlapping Gold-Rimmed Avatar Medallion + Pinned Golden Level Pill */}
+          {/* Overlapping Gold-Rimmed Avatar Medallion */}
           <div className="gh-avatar-ring">
             <div className="gh-avatar-mask">
-              <AvatarView chibiId={resolveProfileChibiId(g.profile)} look={heroLook(g)} scale={2.4} head />
+              <AvatarView chibiId={hudChibiId} look={hudLook} scale={2.4} head />
             </div>
-            <span className="gh-lv-badge">Lv.{p.level}</span>
           </div>
 
-          {/* Sleek Warm-Ivory Nameplate (2 clean rows: Name+Time, Emerald/Gold XP Bar) */}
+          {/* Sleek Warm-Ivory Nameplate (2 clean rows: Name+Time, Active Title / Angler Rank) */}
           <div className="gh-nameplate">
             <div className="gh-np-top">
               <span className="gh-pname">{g.profile.name || 'Cần Thủ'}</span>
               <span
                 className="gh-time-pill"
-                title={`${season.name} (${season.bonusDesc}) · Đổi mùa sau ${season.timeLeftStr}${rain ? ' · Đang mưa' : ''}`}
+                title={`${hudWeather.displayEmoji} ${hudWeather.displayName} (đổi sau ${hudWeather.remainingText} → ${hudWeather.nextDisplayEmoji} ${hudWeather.nextDisplayName})\n• ${hudWeather.def.summary}\n• ${season.emoji} ${season.name}: ${season.bonusDesc} (đổi sau ${season.timeLeftStr})\n💡 Bấm vào để xem nhanh · Mở Kho Cá [B] → Cẩm Nang để đọc Hướng Dẫn Thời Tiết`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  sfx.open();
-                  bus.emit('panel', 'fishing');
+                  sfx.click();
+                  useGame.getState().toast(
+                    `${hudWeather.displayEmoji} ${hudWeather.displayName} (${hudWeather.def.summary}) · Đổi sau ${hudWeather.remainingText} → ${hudWeather.nextDisplayEmoji} ${hudWeather.nextDisplayName} · ${season.emoji} ${season.name}`,
+                  );
                 }}
               >
-                {rain ? <IconRain /> : night ? <IconMoon /> : <IconSun />}
+                <span aria-hidden="true" style={{ fontSize: '12px', lineHeight: 1 }}>
+                  {hudWeather.displayEmoji}
+                </span>
                 <span>{clockText(now)}</span>
               </span>
             </div>
 
-            <div className="gh-xp-track" title={`Kinh nghiệm: ${fmt(p.xp)} / ${fmt(xpNeed)} XP`}>
-              <div className="gh-xp-fill" style={{ width: `${xpPct}%` }} />
+            <div className="gh-sub-rank">
+              {activeTitleDef ? (
+                <TitleBadge title={activeTitleDef} size="xs" />
+              ) : (
+                <span className="gh-sub-career">
+                  {careerRank.emoji} {careerRank.name}
+                </span>
+              )}
+              <span className="gh-sub-fish">🐟 {fmt(g.stats.fish)}</span>
             </div>
           </div>
         </div>
@@ -539,7 +582,7 @@ export function Hud() {
         {/* Flush-Left Warm-Ivory Contextual Ribbon Tags (ONLY rendered when active!) */}
         {hasMicroPills && (
           <div className="gh-ribbon-row" aria-label="Trạng thái đang hoạt động">
-            {ONLINE && (
+            {showPeerMicroPill && (
               <button
                 type="button"
                 className="gh-ribbon"
@@ -553,30 +596,10 @@ export function Hud() {
                   sfx.open();
                   bus.emit('open_online_list', true);
                 }}
-                title={`Phòng trực tuyến: ${peers.length + 1} cần thủ tại bản đồ này · ${totalWorldOnline} trên toàn 6 thế giới (Phím U)`}
+                title={`${peers.length + 1} cần thủ tại đây · ${totalWorldOnline} trên toàn thế giới`}
               >
                 {roomStatus === 'connected' ? '🟢' : roomStatus === 'connecting' ? '🟡' : '⚪'}{' '}
                 {peers.length + 1} tại đây
-                {totalWorldOnline > peers.length + 1 ? ` · ${totalWorldOnline} online` : ''}
-              </button>
-            )}
-
-            {(socialAlertCount > 0 || onlineFriendsCount > 0) && (
-              <button
-                type="button"
-                className="gh-ribbon"
-                style={{ ['--rib' as string]: socialAlertCount > 0 ? '#f43f5e' : '#10b981' } as CSSProperties}
-                onClick={() => {
-                  sfx.open();
-                  bus.emit('panel', 'friends');
-                }}
-                title={
-                  socialAlertCount > 0
-                    ? `Hội Bạn Bè (H): ${socialAlertCount} thông báo mới (Lời mời / Quà / Tin nhắn)`
-                    : `Hội Bạn Bè (H): ${onlineFriendsCount} bạn đang trực tuyến`
-                }
-              >
-                {socialAlertCount > 0 ? `💌 ${socialAlertCount} Bạn Bè` : `💚 ${onlineFriendsCount} Bạn Online`}
               </button>
             )}
 
@@ -589,9 +612,9 @@ export function Hud() {
                   sfx.open();
                   bus.emit('open_online_list', true);
                 }}
-                title={`Câu Cùng Bạn Bè (${nearbyPeers} cần thủ đang đứng gần): +10% tốc độ cắn & +8% may mắn cá hiếm!`}
+                title={`Câu Chung Ven Hồ (${nearbyPeers} cần thủ đang đứng gần): +10% tốc độ cắn & +8% may mắn cá hiếm!`}
               >
-                🤝 Bạn bè +8%
+                🎣 Câu Chung +8%
               </button>
             )}
 
@@ -610,20 +633,18 @@ export function Hud() {
               </button>
             )}
 
-            {activeTotem && (
-              <button
-                type="button"
-                className="gh-ribbon"
-                style={{ ['--rib' as string]: activeTotem.color } as CSSProperties}
-                onClick={() => {
-                  sfx.open();
-                  bus.emit('panel', 'fishing');
-                }}
-                title={`${activeTotem.name}: ${activeTotem.summary} (còn ${fmtTime(activeTotem.remainingMs)})`}
-              >
-                {activeTotem.emoji} {compactMinutes(activeTotem.remainingMs)}
-              </button>
-            )}
+            <button
+              type="button"
+              className="gh-ribbon"
+              style={{ ['--rib' as string]: todayDailyEvent.accent } as CSSProperties}
+              onClick={() => {
+                sfx.open();
+                bus.emit('events_tab', 'overview');
+              }}
+              title={`Sự Kiện 1 Ngày (${todayDailyEvent.weekdayLabel}) · ${todayDailyEvent.title}\n${todayDailyEvent.buff.summary}\nKết thúc lúc 00:00 (còn ${formatDailyEventClock(dailyEventRemMs)})`}
+            >
+              {todayDailyEvent.emoji} {todayDailyEvent.weekdayShort}: {todayDailyEvent.shortTitle}
+            </button>
 
             {lakeEvent.active && (
               <button
@@ -640,13 +661,13 @@ export function Hud() {
               </button>
             )}
 
-            {openTimedPill && (
+            {showTimedMicroPill && openTimedPill && (
               <button
                 type="button"
                 className="gh-ribbon"
                 style={{ ['--rib' as string]: '#10b981' } as CSSProperties}
                 onClick={() => quickSwitchWorld(openTimedPill.id)}
-                title={`${openTimedPill.cfg.name} đang mở (${formatLongCountdown(openTimedPill.st.remainingMs)}) — Bấm để tới ngay`}
+                title={`${openTimedPill.cfg.name} (${formatLongCountdown(openTimedPill.st.remainingMs)})`}
               >
                 {openTimedPill.cfg.emoji} {openTimedPill.cfg.shortName} Mở
               </button>
@@ -776,7 +797,7 @@ export function Hud() {
             style={{ ['--rib' as string]: activeParty.chestReady ? '#f59e0b' : '#10b981' } as CSSProperties}
             onClick={() => {
               sfx.open();
-              bus.emit('open_online_list', true);
+              window.dispatchEvent(new CustomEvent('htb:social-hub', { detail: { tab: 'party' } }));
             }}
             title={`Tổ Đội (${activeParty.members.length}/4) · +15% Hiếm & Vàng · Mục tiêu: ${activeParty.catches}/${activeParty.goalCatches} cá`}
           >
@@ -792,9 +813,9 @@ export function Hud() {
         )}
       </div>
 
-      {/* ==================== TOP-RIGHT: UNIFIED 176PX ARCHITECTURAL COLUMN ==================== */}
-      <div className="gh-right-col">
-        {/* 1. Unified Warm-Ivory Wallet Bar (176px) */}
+      {/* ==================== TOP-RIGHT: UNIFIED ARCHITECTURAL COLUMN ==================== */}
+      <div className={`gh-right-col ${moreOpen ? 'is-drawer-open' : ''}`}>
+        {/* 1. Unified Warm-Ivory Wallet Bar */}
         <div className="gh-wallet-card" aria-label="Tài nguyên hiện có">
           <span className="gh-w-cell gold" title="Vàng hiện có">
             <IconGoldCoin />
@@ -807,40 +828,12 @@ export function Hud() {
           </span>
         </div>
 
-        {/* 2. Pixel-Aligned Warm-Ivory Minimap (176px) */}
+        {/* 2. Pixel-Aligned Warm-Ivory Minimap */}
         <MinimapWidget />
 
-        {/* 3. Integrated 5-Button Custom SVG Quick Dock (176px) + Slide-Left ☰ Drawer */}
+        {/* 3. Single Unified 5-Button Ghibli Quick Dock (Kho Cá · Sự Kiện · Bạn Bè · Phòng · Thêm) */}
         <div className="gh-dock-wrap" ref={moreWrapRef}>
           <div className="gh-dock-tray" role="toolbar" aria-label="Thanh chức năng nhanh">
-            <button
-              type="button"
-              className="gh-dock-btn"
-              onClick={() => {
-                setMoreOpen(false);
-                sfx.open();
-                bus.emit('panel', 'fishing');
-              }}
-              title="Tiệm Câu Ông Năm (F)"
-              aria-label="Tiệm Câu Ông Năm"
-            >
-              <IconRodDock />
-            </button>
-
-            <button
-              type="button"
-              className="gh-dock-btn"
-              onClick={() => {
-                setMoreOpen(false);
-                sfx.open();
-                bus.emit('panel', 'wardrobe');
-              }}
-              title="Tủ Đồ & Thời Trang (C)"
-              aria-label="Tủ Đồ và Thời Trang"
-            >
-              <IconWardrobeDock />
-            </button>
-
             <button
               type="button"
               className="gh-dock-btn"
@@ -853,6 +846,7 @@ export function Hud() {
               aria-label="Kho Cá"
             >
               <IconFishBagDock />
+              <span className="gh-dock-lbl">Kho Cá</span>
             </button>
 
             <button
@@ -871,6 +865,7 @@ export function Hud() {
               aria-label="Sự Kiện"
             >
               <IconEventsDock />
+              <span className="gh-dock-lbl">Sự Kiện</span>
               {phase7Unclaimed > 0 ? (
                 <em className="gh-dock-badge">{phase7Unclaimed > 9 ? '9+' : phase7Unclaimed}</em>
               ) : lakeEvent.active ? (
@@ -880,32 +875,115 @@ export function Hud() {
 
             <button
               type="button"
+              className={`gh-dock-btn ${socialAlertCount > 0 ? 'is-live' : ''}`}
+              onClick={() => {
+                setMoreOpen(false);
+                sfx.open();
+                bus.emit('panel', 'friends');
+              }}
+              title={
+                socialAlertCount > 0
+                  ? `Hội Bạn Bè (H) — ${socialAlertCount} thông báo mới (Lời mời / Quà / Tin nhắn)`
+                  : onlineFriendsCount > 0
+                    ? `Hội Bạn Bè (H) — ${onlineFriendsCount} bạn đang trực tuyến`
+                    : 'Hội Bạn Bè (H)'
+              }
+              aria-label="Bạn Bè"
+            >
+              <IconFriendsDock />
+              <span className="gh-dock-lbl">Bạn Bè</span>
+              {socialAlertCount > 0 ? (
+                <em className="gh-dock-badge">{socialAlertCount > 9 ? '9+' : socialAlertCount}</em>
+              ) : onlineFriendsCount > 0 ? (
+                <span className="gh-dot emerald" aria-hidden="true" />
+              ) : null}
+            </button>
+
+            <button
+              type="button"
+              data-social-hub-trigger="1"
+              className={`gh-dock-btn room ${roomOpen ? 'on' : ''} ${activeParty?.chestReady ? 'is-live' : ''}`}
+              onClick={() => {
+                sfx.click();
+                setMoreOpen(false);
+                window.dispatchEvent(new CustomEvent('htb:social-hub', { detail: { tab: 'toggle' } }));
+              }}
+              title={`Phòng (${peers.length + 1} tại đây)`}
+              aria-label="Phòng và Cộng Đồng"
+              aria-expanded={roomOpen}
+            >
+              <IconRoomDock />
+              <span className="gh-dock-lbl">Phòng</span>
+              {unreadChat > 0 ? (
+                <em className="gh-dock-badge">{unreadChat > 9 ? '9+' : unreadChat}</em>
+              ) : activeParty?.chestReady ? (
+                <em className="gh-dock-badge is-gold">!</em>
+              ) : peers.length > 0 || (ONLINE && roomStatus === 'connected') ? (
+                <span className="gh-dot emerald" aria-hidden="true" />
+              ) : null}
+            </button>
+
+            <button
+              type="button"
               className={`gh-dock-btn menu ${moreOpen ? 'on' : ''}`}
               onClick={() => {
                 sfx.click();
-                setMoreOpen((v) => !v);
+                setMoreOpen((v) => {
+                  const next = !v;
+                  if (next) {
+                    window.dispatchEvent(new CustomEvent('htb:popover-open', { detail: { source: 'more' } }));
+                  }
+                  return next;
+                });
               }}
-              title="Thêm chức năng"
+              title="Phố Cửa Hàng & Tiện Ích"
               aria-label="Mở menu Thêm"
               aria-expanded={moreOpen}
             >
               <IconMenuDock />
+              <span className="gh-dock-lbl">Thêm</span>
               {hasMoreAlert && <span className="gh-dot coral" aria-hidden="true" />}
             </button>
           </div>
 
-          {/* Slide-Left Warm-Ivory 2×4 More Drawer */}
+          {/* Slide-Left Warm-Ivory Grouped More Drawer: Phố Cửa Hàng Cố Định + Tiện Ích */}
           {moreOpen && (
-            <div className="gh-more-drawer" role="menu" aria-label="Menu chức năng mở rộng">
+            <div className="gh-more-drawer" role="menu" aria-label="Phố cửa hàng và tiện ích">
+              <div className="gh-more-sec-title">🏪 Phố Cửa Hàng Cố Định</div>
+              {SHOP_MORE_ITEMS.map((it) => {
+                const dot = it.id === 'rodshop' && anyGearLow;
+                const fishCount = it.id === 'fishmarket' ? (g.fishing?.fishBag?.length ?? 0) : 0;
+                return (
+                  <button
+                    key={it.id}
+                    type="button"
+                    role="menuitem"
+                    className={`gh-more-item is-shop ${dot ? 'has-alert' : ''}`}
+                    onClick={() => handleMoreAction(it.id)}
+                  >
+                    <span className="gh-mi-ico" aria-hidden="true">
+                      {it.icon}
+                    </span>
+                    <span className="gh-mi-lbl">{it.label}</span>
+                    {dot ? (
+                      <span className="gh-mi-dot" aria-hidden="true" />
+                    ) : fishCount > 0 ? (
+                      <em className="gh-mi-count">{fishCount}</em>
+                    ) : it.keyLabel ? (
+                      <kbd className="gh-mi-key">{it.keyLabel}</kbd>
+                    ) : null}
+                  </button>
+                );
+              })}
+
+              <div className="gh-more-sec-title">🧭 Tiện Ích &amp; Khám Phá</div>
               {MORE_ITEMS.map((it) => {
                 const count =
-                  it.id === 'friends'
-                    ? socialAlertCount
-                    : it.id === 'traps'
-                      ? readyTraps
-                      : it.id === 'quests'
-                        ? questBadge
-                        : 0;
+                  it.id === 'traps'
+                    ? readyTraps
+                    : it.id === 'quests'
+                      ? questBadge
+                      : 0;
                 const dot =
                   (it.id === 'aquarium' && museumReady) ||
                   (it.id === 'giftcode' && starterVaultReady);
@@ -914,7 +992,7 @@ export function Hud() {
                     key={it.id}
                     type="button"
                     role="menuitem"
-                    className={`gh-more-item ${it.id === 'friends' || it.id === 'forge' ? 'is-featured' : ''} ${count > 0 || dot ? 'has-alert' : ''}`}
+                    className={`gh-more-item ${it.id === 'forge' ? 'is-featured' : ''} ${count > 0 || dot ? 'has-alert' : ''}`}
                     onClick={() => handleMoreAction(it.id)}
                   >
                     <span className="gh-mi-ico" aria-hidden="true">
@@ -936,42 +1014,72 @@ export function Hud() {
         </div>
       </div>
 
-      {/* ---- Boat Sonar & Disembark Controls (ONLY when actively boating!) ---- */}
-      {onBoat && (
+      {/* ---- Boat Launch / Sailing / Shipyard Controls (hiện rõ ngay khi đứng gần mép nước hoặc đang trên thuyền!) ---- */}
+      {(onBoat || canBoardBoat) && (
         <div className="hud-boat-pills">
-          <button
-            type="button"
-            className="hud-disembark-pill"
-            onClick={() => {
-              sfx.click();
-              bus.emit('boat_toggle', undefined);
-            }}
-            title="Áp sát bờ hoặc cầu gỗ rồi bấm để lên bờ (V)"
-            aria-label="Lên bờ"
-          >
-            <span className="hud-sonar-ico" aria-hidden="true">⚓</span>
-            <span className="hud-sonar-txt">Lên bờ</span>
-            <kbd className="hud-sonar-key">V</kbd>
-          </button>
-          <button
-            type="button"
-            className={`hud-sonar-pill ${sonarCooling ? 'cooling' : ''}`}
-            disabled={sonarCooling}
-            onClick={() => {
-              if (sonarCooling) return;
-              sfx.open();
-              setSonarCooling(true);
-              clearTimeout(sonarTimer.current);
-              sonarTimer.current = window.setTimeout(() => setSonarCooling(false), 3000);
-              bus.emit('sonar', undefined);
-            }}
-            title="Quét Radar Sóng Âm dò tìm Rương Chìm quanh thuyền (R)"
-            aria-label="Radar Sóng Âm"
-          >
-            <span className="hud-sonar-ico" aria-hidden="true">📡</span>
-            <span className="hud-sonar-txt">{sonarCooling ? 'Đang quét…' : 'Radar'}</span>
-            <kbd className="hud-sonar-key">R</kbd>
-          </button>
+          {onBoat ? (
+            <>
+              <button
+                type="button"
+                className="hud-disembark-pill"
+                onClick={() => {
+                  sfx.click();
+                  bus.emit('boat_toggle', undefined);
+                }}
+                title="Áp sát bờ hoặc cầu gỗ rồi bấm để lên bờ (V)"
+                aria-label="Lên bờ"
+              >
+                <span className="hud-sonar-ico" aria-hidden="true">⚓</span>
+                <span className="hud-sonar-txt">Lên bờ</span>
+                <kbd className="hud-sonar-key">V</kbd>
+              </button>
+              <button
+                type="button"
+                className="hud-shipyard-pill"
+                onClick={() => {
+                  sfx.open();
+                  bus.emit('forge_tab', 'shipyard');
+                }}
+                title={`${equippedBoat.name}: +${Math.round((equippedBoat.deepRareBonus + getBoatStats(g).boatRareUpgradeBonus) * 100)}% Cá Hiếm · +${Math.round((equippedBoat.boatSizeBonus + getBoatStats(g).boatSizeUpgradeBonus) * 100)}% Cỡ Cá · Chèo ra vùng nước lấp lánh ngoài khơi (+38% Hiếm)! Bấm để đổi thuyền.`}
+                aria-label="Đổi thuyền"
+              >
+                <span className="hud-sonar-ico" aria-hidden="true">{equippedBoat.emoji}</span>
+                <span className="hud-sonar-txt">
+                  {equippedBoat.shortName} · +{Math.round((equippedBoat.deepRareBonus + getBoatStats(g).boatRareUpgradeBonus) * 100)}%
+                </span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="hud-launch-pill"
+                onClick={() => {
+                  sfx.click();
+                  bus.emit('boat_toggle', undefined);
+                }}
+                title={`Hạ thủy ${equippedBoat.name} ra mặt nước để lái thuyền & câu giữa hồ (V)`}
+                aria-label="Hạ thủy thuyền"
+              >
+                <span className="hud-sonar-ico" aria-hidden="true">{equippedBoat.emoji}</span>
+                <span className="hud-sonar-txt">Hạ thủy · {equippedBoat.shortName}</span>
+                <kbd className="hud-sonar-key">V</kbd>
+              </button>
+              <button
+                type="button"
+                className="hud-shipyard-pill"
+                onClick={() => {
+                  sfx.open();
+                  bus.emit('forge_tab', 'shipyard');
+                }}
+                title="Mở Xưởng Thuyền để đóng thuyền mới hoặc đổi chiếc thuyền đang trang bị"
+                aria-label="Mở Xưởng Thuyền"
+              >
+                <span className="hud-sonar-ico" aria-hidden="true">🛠️</span>
+                <span className="hud-sonar-txt">Xưởng thuyền</span>
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -1045,9 +1153,9 @@ const KEY_GROUPS: { title: string; keys: [string[], string][] }[] = [
       [['Shift'], 'Chạy nhanh'],
       [['E', 'Space'], 'Thả câu / Tương tác'],
       [['V'], 'Lên & xuống thuyền'],
-      [['R'], 'Radar Sóng Âm (khi lái thuyền) / Xếp Hạng'],
-      [['Enter'], 'Mở Chat phòng trực tiếp'],
-      [['U'], 'Xem danh sách Cần Thủ Online & sang gặp bạn'],
+      [['R'], 'Bảng Xếp Hạng'],
+      [['Enter'], 'Mở Chat phòng'],
+      [['U'], 'Danh sách Cần Thủ quanh đây'],
       [['T'], 'Biểu cảm & Lửa Trại'],
       [['F9'], 'Chụp Ảnh Tự Do'],
       [['1', '…', '6'], 'Đổi nhanh cần câu'],
@@ -1057,11 +1165,12 @@ const KEY_GROUPS: { title: string; keys: [string[], string][] }[] = [
   {
     title: '🌊 Bảng chức năng',
     keys: [
-      [['F'], 'Tiệm Câu'],
-      [['C'], 'Thời Trang'],
+      [['C'], 'Hồ Sơ · Tủ Đồ Cá Nhân'],
       [['B'], 'Kho Cá'],
       [['K'], 'Sự Kiện'],
       [['M'], 'Hải Đồ'],
+      [['O'], 'Xưởng & Rèn'],
+      [['H'], 'Bạn Bè'],
       [['P'], 'Lưu Niệm'],
       [['N'], 'Nhiệm Vụ'],
       [['G'], 'Quà & Code'],
@@ -1224,11 +1333,13 @@ const HUD_LAYOUT_CSS = `
   position: relative;
   z-index: 1;
   margin-left: -14px;
-  height: 44px;
+  min-height: 46px;
+  height: auto;
   min-width: 198px;
   max-width: 248px;
-  padding: 6px 13px 6px 22px;
+  padding: 5px 13px 5px 22px;
   box-sizing: border-box;
+  overflow: hidden;
   border-radius: 0 15px 15px 0;
   background: linear-gradient(180deg, rgba(255, 252, 244, 0.96) 0%, rgba(248, 239, 220, 0.93) 100%);
   border: 1.5px solid #d4a664;
@@ -1239,7 +1350,7 @@ const HUD_LAYOUT_CSS = `
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .gh-np-top {
@@ -1284,6 +1395,30 @@ const HUD_LAYOUT_CSS = `
 .gh-time-pill:hover {
   background: #faefd7;
   border-color: #d49a45;
+}
+
+.gh-sub-rank {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  font-size: 10.2px;
+  font-weight: 800;
+  line-height: 1.15;
+}
+.gh-sub-title,
+.gh-sub-career {
+  color: #7c4d1a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gh-sub-fish {
+  color: #0f766e;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .gh-xp-track {
@@ -1342,6 +1477,24 @@ const HUD_LAYOUT_CSS = `
 .gh-ribbon.static {
   cursor: default;
 }
+.gh-ribbon.is-dur-low {
+  background: linear-gradient(135deg, #fef3c7, #fde68a);
+  border-color: #f59e0b;
+  border-left-color: #ea580c;
+  color: #7c2d12;
+}
+.gh-ribbon.is-dur-crit {
+  background: linear-gradient(135deg, #ef4444, #b91c1c);
+  border-color: #fecdd3;
+  border-left-color: #fef08a;
+  color: #ffffff;
+  box-shadow: 0 4px 16px rgba(220, 38, 38, 0.55);
+  animation: ghCritPulse 1.2s ease-in-out infinite;
+}
+@keyframes ghCritPulse {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.14); }
+}
 .gh-quest-ribbon {
   max-width: min(256px, calc(100vw - 32px));
 }
@@ -1356,17 +1509,23 @@ const HUD_LAYOUT_CSS = `
   text-overflow: ellipsis;
 }
 
-/* ---- TOP-RIGHT: ONE SINGLE PIXEL-ALIGNED 176PX ARCHITECTURAL COLUMN ---- */
+/* ---- TOP-RIGHT: ONE SINGLE PIXEL-ALIGNED 228PX ARCHITECTURAL COLUMN ---- */
 .gh-right-col {
   position: absolute;
   top: calc(14px + env(safe-area-inset-top));
   right: 16px;
   z-index: 22;
-  width: 176px;
+  width: 228px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   pointer-events: none;
+}
+.gh-right-col.is-drawer-open {
+  z-index: 45;
+}
+.gh-right-col .mm-card {
+  width: 100%;
 }
 
 /* 1. Unified Warm-Ivory Wallet Bar (176px) */
@@ -1418,7 +1577,7 @@ const HUD_LAYOUT_CSS = `
   border-radius: 999px;
 }
 
-/* 3. Integrated 5-Button Custom SVG Quick Dock (176px) */
+/* 3. Single Unified 4-Button Custom SVG Quick Dock (196px) */
 .gh-dock-wrap {
   position: relative;
   width: 100%;
@@ -1437,22 +1596,40 @@ const HUD_LAYOUT_CSS = `
     0 6px 18px rgba(42, 26, 12, 0.22),
     inset 0 1px 0 rgba(255, 255, 255, 0.88);
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 3px;
 }
 
 .gh-dock-btn {
   position: relative;
-  height: 31px;
-  padding: 0;
+  height: 42px;
+  min-width: 0;
+  padding: 3px 1px 2px;
   border-radius: 9px;
   border: 1px solid #e7d5b2;
   background: #f5ebd7;
   color: #4a2e1b;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
   cursor: pointer;
   transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.gh-dock-btn svg {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+.gh-dock-lbl {
+  font-family: var(--font-ui);
+  font-size: 9.2px;
+  font-weight: 800;
+  line-height: 1;
+  color: #4a2e1b;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 .gh-dock-btn:hover {
   transform: translateY(-1px);
@@ -1467,7 +1644,7 @@ const HUD_LAYOUT_CSS = `
   background: linear-gradient(180deg, #fffbeb 0%, #fdecc8 100%);
   border-color: #df9e38;
 }
-.gh-dock-btn.menu.on {
+.gh-dock-btn.on {
   background: linear-gradient(180deg, #f8d47b 0%, #de9733 100%);
   border-color: #b8731a;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
@@ -1487,6 +1664,10 @@ const HUD_LAYOUT_CSS = `
   background: #f59e0b;
   box-shadow: 0 0 6px rgba(245, 158, 11, 0.9);
   animation: ghDotPulse 1.6s ease-in-out infinite;
+}
+.gh-dot.emerald {
+  background: #10b981;
+  box-shadow: 0 0 6px rgba(16, 185, 129, 0.85);
 }
 .gh-dot.coral {
   background: #e11d48;
@@ -1512,18 +1693,28 @@ const HUD_LAYOUT_CSS = `
   pointer-events: none;
   box-shadow: 0 2px 6px rgba(225, 29, 72, 0.55);
 }
+.gh-dock-badge.is-gold {
+  background: linear-gradient(135deg, #f59e0b, #ea580c);
+  color: #fffbeb;
+  box-shadow: 0 2px 6px rgba(234, 88, 12, 0.55);
+}
 @keyframes ghDotPulse {
   0%, 100% { transform: scale(1); opacity: 1; }
   50% { transform: scale(1.22); opacity: 0.75; }
 }
 
-/* Slide-Left Warm-Ivory 2×4 More Drawer */
+/* Slide-Left Warm-Ivory 2×5 More Drawer (anchored top-down so it never clips top viewport!) */
 .gh-more-drawer {
   pointer-events: auto;
-  position: absolute;
-  right: calc(100% + 10px);
-  bottom: 0;
-  width: 320px;
+  position: fixed;
+  top: calc(14px + env(safe-area-inset-top));
+  right: calc(228px + 26px + env(safe-area-inset-right));
+  bottom: auto;
+  width: min(330px, calc(100vw - 270px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  max-height: calc(100dvh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 8px;
   box-sizing: border-box;
   border-radius: 16px;
@@ -1535,8 +1726,35 @@ const HUD_LAYOUT_CSS = `
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
-  z-index: 42;
+  z-index: 44;
   animation: ghDrawerIn 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.gh-more-sec-title {
+  grid-column: 1 / -1;
+  font-size: 10.2px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #8c520a;
+  padding: 4px 4px 1px;
+  border-bottom: 1px dashed rgba(180, 122, 46, 0.28);
+}
+.gh-more-sec-title:not(:first-child) {
+  margin-top: 4px;
+}
+.gh-more-item.is-shop {
+  background: linear-gradient(180deg, #fffaf0 0%, #f7e6c4 100%);
+  border-color: #dab16f;
+}
+.gh-mi-count {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 900;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #0284c7;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
 }
 @keyframes ghDrawerIn {
   from { opacity: 0; transform: translateX(8px) scale(0.97); }
@@ -1634,7 +1852,9 @@ const HUD_LAYOUT_CSS = `
   bottom: auto;
   pointer-events: auto;
 }
-.hud-disembark-pill {
+.hud-disembark-pill,
+.hud-launch-pill,
+.hud-shipyard-pill {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
@@ -1652,7 +1872,20 @@ const HUD_LAYOUT_CSS = `
   box-shadow: 0 8px 20px rgba(14, 104, 160, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.32);
   transition: transform 0.14s ease, filter 0.15s ease;
 }
-.hud-disembark-pill:hover {
+.hud-launch-pill {
+  background: linear-gradient(135deg, #0d9488 0%, #0284c7 100%);
+  border-color: #f6cf78;
+  box-shadow: 0 8px 22px rgba(2, 132, 199, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.hud-shipyard-pill {
+  background: linear-gradient(180deg, rgba(255, 252, 244, 0.96) 0%, rgba(246, 236, 215, 0.94) 100%);
+  border-color: #d4a664;
+  color: #4a2e16;
+  box-shadow: 0 6px 16px rgba(42, 26, 12, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+.hud-disembark-pill:hover,
+.hud-launch-pill:hover,
+.hud-shipyard-pill:hover {
   transform: translateY(-2px);
   filter: brightness(1.06);
 }
@@ -1666,7 +1899,7 @@ body.fishing-active .hud-boat-pills {
   .hud-tl-stack {
     top: calc(8px + env(safe-area-inset-top));
     left: calc(8px + env(safe-area-inset-left));
-    max-width: calc(100vw - 148px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-width: calc(100vw - 190px - env(safe-area-inset-left) - env(safe-area-inset-right));
     gap: 4px;
   }
   .gh-ribbon-row {
@@ -1701,39 +1934,49 @@ body.fishing-active .hud-boat-pills {
     bottom: -5px;
   }
   .gh-nameplate {
-    height: 36px;
+    min-height: 38px;
+    height: auto;
     min-width: 0;
-    width: clamp(112px, calc(100vw - 186px), 174px);
-    max-width: calc(100vw - 186px);
-    padding: 3px 8px 3px 16px;
+    width: clamp(98px, calc(100vw - 220px - env(safe-area-inset-left) - env(safe-area-inset-right)), 166px);
+    max-width: calc(100vw - 220px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    padding: 3px 7px 3px 15px;
     margin-left: -11px;
-    gap: 4px;
+    gap: 3px;
+    overflow: hidden;
   }
   .gh-np-top {
     gap: 4px;
   }
   .gh-pname {
-    font-size: 11.4px;
+    font-size: 11.2px;
   }
   .gh-time-pill {
-    font-size: 9.2px;
-    padding: 1.5px 5px;
-    gap: 3px;
+    font-size: 9px;
+    padding: 1.5px 4.5px;
+    gap: 2.5px;
+  }
+  .gh-sub-rank {
+    font-size: 9px;
+    gap: 3.5px;
+  }
+  .gh-sub-rank .htb-tb {
+    min-width: 0;
+    flex: 0 1 auto;
   }
   .gh-right-col {
     top: calc(8px + env(safe-area-inset-top));
     right: calc(8px + env(safe-area-inset-right));
-    width: 132px;
+    width: 174px;
     gap: 4px;
   }
   .gh-wallet-card {
     height: 30px;
-    padding: 0 4px;
+    padding: 0 5px;
     border-radius: 10px;
   }
   .gh-w-cell {
-    font-size: 10.2px;
-    gap: 2.5px;
+    font-size: 10.4px;
+    gap: 3px;
   }
   .gh-w-cell svg {
     width: 13px;
@@ -1741,23 +1984,30 @@ body.fishing-active .hud-boat-pills {
   }
   .gh-dock-tray {
     padding: 3px;
-    gap: 2px;
+    gap: 2.5px;
     border-radius: 11px;
   }
   .gh-dock-btn {
-    height: 30px;
+    height: 38px;
     border-radius: 8px;
+    padding: 2.5px 1px 2px;
+    gap: 1.5px;
   }
   .gh-dock-btn svg {
     width: 15px;
     height: 15px;
   }
+  .gh-dock-lbl {
+    font-size: 8.2px;
+    letter-spacing: -0.025em;
+  }
   .gh-more-drawer {
-    right: 0;
+    position: fixed;
+    right: calc(8px + env(safe-area-inset-right));
     bottom: auto;
-    top: calc(100% + 6px);
-    width: min(300px, calc(100vw - 16px));
-    max-height: calc(100dvh - 210px);
+    top: calc(204px + env(safe-area-inset-top));
+    width: min(304px, calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    max-height: calc(100dvh - 220px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
     overflow-y: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
@@ -1771,14 +2021,16 @@ body.fishing-active .hud-boat-pills {
     display: none;
   }
   .hud-boat-pills {
-    right: calc(12px + env(safe-area-inset-right));
-    bottom: calc(124px + env(safe-area-inset-bottom));
-    flex-direction: column;
-    align-items: flex-end;
+    right: calc(10px + env(safe-area-inset-right));
+    bottom: calc(122px + env(safe-area-inset-bottom));
+    flex-direction: row;
+    align-items: center;
     gap: 6px;
   }
   .hud-boat-pills .hud-sonar-pill,
-  .hud-disembark-pill {
+  .hud-disembark-pill,
+  .hud-launch-pill,
+  .hud-shipyard-pill {
     padding: 7px 11px;
     font-size: 11.5px;
   }
@@ -1788,16 +2040,48 @@ body.fishing-active .hud-boat-pills {
   }
 }
 
-@media (max-width: 359px) {
+@media (max-width: 480px) {
+  .gh-ribbon-row {
+    gap: 3px;
+    max-height: 44px;
+    overflow: hidden;
+  }
+  .gh-ribbon {
+    height: 20px;
+    padding: 0 6px 0 5px;
+    font-size: 9.4px;
+  }
+}
+
+@media (max-width: 400px) {
   .gh-right-col {
-    width: 120px;
+    width: 162px;
+  }
+  .gh-dock-lbl {
+    font-size: 7.7px;
   }
   .hud-tl-stack {
-    max-width: calc(100vw - 136px);
+    max-width: calc(100vw - 178px - env(safe-area-inset-left) - env(safe-area-inset-right));
   }
   .gh-nameplate {
-    width: calc(100vw - 172px);
-    max-width: calc(100vw - 172px);
+    width: calc(100vw - 208px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-width: calc(100vw - 208px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  }
+}
+
+@media (max-width: 359px) {
+  .gh-right-col {
+    width: 148px;
+  }
+  .gh-dock-lbl {
+    font-size: 7.2px;
+  }
+  .hud-tl-stack {
+    max-width: calc(100vw - 164px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  }
+  .gh-nameplate {
+    width: calc(100vw - 194px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-width: calc(100vw - 194px - env(safe-area-inset-left) - env(safe-area-inset-right));
   }
 }
 
@@ -1805,7 +2089,7 @@ body.fishing-active .hud-boat-pills {
   .hud-tl-stack {
     top: calc(6px + env(safe-area-inset-top));
     left: calc(10px + env(safe-area-inset-left));
-    max-width: calc(100vw - 160px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-width: calc(100vw - 206px - env(safe-area-inset-left) - env(safe-area-inset-right));
     gap: 3.5px;
   }
   .gh-avatar-ring {
@@ -1817,15 +2101,18 @@ body.fishing-active .hud-boat-pills {
     height: 30px;
   }
   .gh-nameplate {
-    height: 34px;
-    min-width: 140px;
+    min-height: 36px;
+    height: auto;
+    min-width: 136px;
     max-width: 204px;
     padding: 3px 9px 3px 16px;
     margin-left: -10px;
-    gap: 3px;
+    gap: 2.5px;
+    overflow: hidden;
   }
   .gh-pname { font-size: 11.5px; }
   .gh-time-pill { font-size: 9.5px; padding: 1px 5px; }
+  .gh-sub-rank { font-size: 9px; gap: 4px; }
   .gh-ribbon {
     height: 20px;
     font-size: 9.6px;
@@ -1834,7 +2121,7 @@ body.fishing-active .hud-boat-pills {
   .gh-right-col {
     top: calc(6px + env(safe-area-inset-top));
     right: calc(10px + env(safe-area-inset-right));
-    width: 132px;
+    width: 184px;
     gap: 4px;
   }
   .gh-wallet-card {
@@ -1842,15 +2129,17 @@ body.fishing-active .hud-boat-pills {
     padding: 0 5px;
   }
   .gh-w-cell { font-size: 10.4px; gap: 3px; }
-  .gh-dock-tray { padding: 3px; gap: 2px; }
-  .gh-dock-btn { height: 26px; }
-  .gh-dock-btn svg { width: 15px; height: 15px; }
+  .gh-dock-tray { padding: 2.5px; gap: 2px; border-radius: 10px; }
+  .gh-dock-btn { height: 34px; flex-direction: column; padding: 2px 1px; gap: 1px; border-radius: 7px; }
+  .gh-dock-btn svg { width: 13.5px; height: 13.5px; }
+  .gh-dock-lbl { display: block; font-size: 7.6px; letter-spacing: -0.025em; }
   .gh-more-drawer {
-    right: calc(100% + 8px);
-    top: auto;
-    bottom: 0;
-    width: min(310px, calc(100vw - 168px));
-    max-height: calc(100dvh - 16px);
+    position: fixed;
+    top: calc(6px + env(safe-area-inset-top));
+    right: calc(184px + 18px + env(safe-area-inset-right));
+    bottom: auto;
+    width: min(308px, calc(100vw - 216px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    max-height: calc(100dvh - 14px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
     overflow-y: auto;
     overscroll-behavior: contain;
   }
@@ -1873,11 +2162,16 @@ body.fishing-active .hud-boat-pills {
     display: none;
   }
   .hud-boat-pills {
-    bottom: calc(174px + env(safe-area-inset-bottom));
+    right: calc(10px + env(safe-area-inset-right));
+    bottom: calc(122px + env(safe-area-inset-bottom));
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
   }
 }
 @media (pointer: coarse) and (max-height: 500px) {
   .hud-boat-pills {
+    right: calc(12px + env(safe-area-inset-right));
     bottom: calc(64px + env(safe-area-inset-bottom));
     flex-direction: row;
   }

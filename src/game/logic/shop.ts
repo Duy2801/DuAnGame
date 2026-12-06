@@ -1,9 +1,18 @@
 import { CROP_BY_ID, ITEMS } from '../config/farm';
 import { TIMED_MAPS_CONFIG, WARP_PASS_COST, WARP_PASS_DURATION_MS } from '../config/events';
 import { COSMETICS, COSMETIC_BY_ID, COS_BOX_BY_ID, COS_DUP_GOLD, COS_SHOP_KINDS, fitsGender, type CosmeticDef, type CosmeticKind, type Gender, type RodRarity } from '../config/shops';
-import { STARTER_COSMETICS, cosmeticDirectPrice } from '../config/tackle';
+import { pickWeightedByVipTier } from '../config/shellShop';
+import {
+  FASHION_BOXES,
+  FASHION_BOX_BY_ID,
+  FASHION_DUP_REFUND,
+  FASHION_PITY_MAX,
+  STARTER_COSMETICS,
+  cosmeticDirectPrice,
+  type FashionBoxDef,
+} from '../config/tackle';
 import type { GameState, TimedMapId } from '../types';
-import { DAY_MS, dayKey, fail, fmt, fmtTime } from '../utils';
+import { DAY_MS, fail, fmt, fmtTime } from '../utils';
 import { addItem, earnGold, spendGems, spendGold, spendShells } from './core';
 
 // ---------------- Hệ thống Hạn Sử Dụng (1 / 3 / 7 Ngày · Vĩnh Viễn 0.0001%) cho mọi Khu Buôn Bán
@@ -172,13 +181,13 @@ export interface CosBoxResult {
   status: DurationStatus;
 }
 
-/** bốc 1 món theo tỉ lệ của hộp (chỉ món hợp giới tính); bậc nào không có món thì lùi xuống bậc thấp hơn */
-function rollCos(boxId: string, gender: Gender, minRank = 0): CosmeticDef {
+/** bốc 1 món thuần ngẫu nhiên theo tỉ lệ của hộp (vật phẩm càng VIP tỉ lệ càng thấp) */
+function rollCos(boxId: string, gender: Gender): CosmeticDef {
   const box = COS_BOX_BY_ID[boxId];
   const shopKinds = COS_SHOP_KINDS[box.shop];
   const fits = (c: CosmeticDef) => shopKinds.includes(c.kind) && fitsGender(c.id, gender);
   const kinds = shopKinds;
-  const odds = (Object.entries(box.odds) as [RodRarity, number][]).filter(([r]) => rarityRank(r) >= minRank);
+  const odds = Object.entries(box.odds) as [RodRarity, number][];
   const total = odds.reduce((s, [, p]) => s + p, 0);
   let roll = Math.random() * total;
   let rarity = odds[odds.length - 1][0];
@@ -191,7 +200,7 @@ function rollCos(boxId: string, gender: Gender, minRank = 0): CosmeticDef {
   }
   for (let k = rarityRank(rarity); k >= 0; k--) {
     const pool = COSMETICS.filter((c) => fits(c) && c.rarity === RARITY_ORDER[k]);
-    if (pool.length) return pool[Math.floor(Math.random() * pool.length)];
+    if (pool.length) return pickWeightedByVipTier(pool);
   }
   return COSMETICS.find(fits) ?? COSMETICS.find((c) => kinds.includes(c.kind))!;
 }
@@ -214,7 +223,7 @@ function grantCos(g: GameState, item: CosmeticDef): CosBoxResult {
   return { item, dup: false, gold: 0, duration, status };
 }
 
-/** Mở n hộp (1 hoặc 10). Mở ×10 bảo đảm có ít nhất 1 món SR trở lên. */
+/** Mở n hộp (1 hoặc 10) thuần ngẫu nhiên — không bảo hiểm SR+. */
 export function openCosBox(g: GameState, boxId: string, n: number): CosBoxResult[] {
   const box = COS_BOX_BY_ID[boxId];
   if (!box) fail('Không có hộp này');
@@ -222,8 +231,6 @@ export function openCosBox(g: GameState, boxId: string, n: number): CosBoxResult
   else spendGold(g, box.price * n);
   const gender = g.profile.gender;
   const items = Array.from({ length: n }, () => rollCos(boxId, gender));
-  const sr = rarityRank('SR');
-  if (n >= 10 && !items.some((c) => rarityRank(c.rarity) >= sr)) items[n - 1] = rollCos(boxId, gender, sr);
   return items.map((it) => grantCos(g, it));
 }
 
@@ -251,6 +258,12 @@ export function buyCosmeticDirect(g: GameState, id: string): string {
     g.cosmetics[slot] = id;
     return `👗 Đã mặc ${c.name}`;
   }
+  if (c.boxOnly) {
+    fail(`« ${c.name} » là Độc Quyền Hộp Thời Trang — không bán thẳng, hãy mở hộp để săn!`);
+  }
+  if (c.craftOnly) {
+    fail(`« ${c.name} » là Độc Quyền Lò Rèn Huyền Thoại — hãy qua Lò Rèn để chế tác!`);
+  }
   const price = cosmeticDirectPrice(c);
   if (price.gems && price.gems > 0) spendGems(g, price.gems);
   else if (price.gold && price.gold > 0) spendGold(g, price.gold);
@@ -273,13 +286,15 @@ export interface CosmeticBatchQuote {
   ok: boolean;
   items: CosmeticDef[];
   toBuy: CosmeticDef[];
+  lockedBox: CosmeticDef[];
+  lockedForge: CosmeticDef[];
   totalGold: number;
   totalGems: number;
   canAfford: boolean;
   reason?: string;
 }
 
-/** Tính tổng giá Vàng & Kim Cương cho danh sách món trang phục (bỏ qua món đã sở hữu, kiểm tra hợp giới tính) */
+/** Tính tổng giá Vàng & Kim Cương cho danh sách món trang phục (bỏ qua món đã sở hữu, tách riêng món Độc Quyền Hộp / Lò Rèn) */
 export function quoteCosmeticsBatch(g: GameState, ids: readonly string[]): CosmeticBatchQuote {
   const uniqueIds: string[] = [];
   const seen = new Set<string>();
@@ -293,6 +308,8 @@ export function quoteCosmeticsBatch(g: GameState, ids: readonly string[]): Cosme
       ok: false,
       items: [],
       toBuy: [],
+      lockedBox: [],
+      lockedForge: [],
       totalGold: 0,
       totalGems: 0,
       canAfford: false,
@@ -302,6 +319,8 @@ export function quoteCosmeticsBatch(g: GameState, ids: readonly string[]): Cosme
 
   const items: CosmeticDef[] = [];
   const toBuy: CosmeticDef[] = [];
+  const lockedBox: CosmeticDef[] = [];
+  const lockedForge: CosmeticDef[] = [];
   const ownedSet = new Set(g.cosmetics.owned);
   let totalGold = 0;
   let totalGems = 0;
@@ -313,6 +332,8 @@ export function quoteCosmeticsBatch(g: GameState, ids: readonly string[]): Cosme
         ok: false,
         items: [],
         toBuy: [],
+        lockedBox: [],
+        lockedForge: [],
         totalGold: 0,
         totalGems: 0,
         canAfford: false,
@@ -328,6 +349,8 @@ export function quoteCosmeticsBatch(g: GameState, ids: readonly string[]): Cosme
         ok: false,
         items: [],
         toBuy: [],
+        lockedBox: [],
+        lockedForge: [],
         totalGold: 0,
         totalGems: 0,
         canAfford: false,
@@ -336,19 +359,26 @@ export function quoteCosmeticsBatch(g: GameState, ids: readonly string[]): Cosme
     }
     items.push(def);
     if (!ownedSet.has(id)) {
-      toBuy.push(def);
-      const price = cosmeticDirectPrice(def);
-      if (price.gold && price.gold > 0) totalGold += Math.floor(price.gold);
-      if (price.gems && price.gems > 0) totalGems += Math.floor(price.gems);
+      if (def.boxOnly) {
+        lockedBox.push(def);
+      } else if (def.craftOnly) {
+        lockedForge.push(def);
+      } else {
+        toBuy.push(def);
+        const price = cosmeticDirectPrice(def);
+        if (price.gold && price.gold > 0) totalGold += Math.floor(price.gold);
+        if (price.gems && price.gems > 0) totalGems += Math.floor(price.gems);
+      }
     }
   }
 
-  const canAfford = g.gold >= totalGold && g.gems >= totalGems;
-  return { ok: true, items, toBuy, totalGold, totalGems, canAfford };
+  const canAfford = g.gold >= totalGold && g.gems >= totalGems && lockedBox.length === 0 && lockedForge.length === 0;
+  return { ok: true, items, toBuy, lockedBox, lockedForge, totalGold, totalGems, canAfford };
 }
 
 /**
  * Mua hàng loạt (atomic) mọi món chưa sở hữu trong `ids` và mặc toàn bộ `ids` vào đúng ô trang phục.
+ * - Chặn nếu có món Độc Quyền Hộp (`boxOnly`) hoặc Lò Rèn (`craftOnly`) chưa sở hữu.
  * - Kiểm tra hợp giới tính & khử trùng lặp món đã sở hữu.
  * - Chỉ trừ Vàng/Kim Cương khi đủ cả 2 loại tiền.
  * - KHÔNG BAO GIỜ thay đổi `profile.chibiId` hoặc `profile.hairStyle`.
@@ -357,6 +387,26 @@ export function buyAndEquipCosmeticsBatch(g: GameState, ids: string[]): Cosmetic
   const q = quoteCosmeticsBatch(g, ids);
   if (!q.ok) {
     return { ok: false, boughtCount: 0, totalGold: 0, totalGems: 0, reason: q.reason };
+  }
+  if (q.lockedBox.length > 0) {
+    const names = q.lockedBox.slice(0, 2).map((x) => x.name).join(', ');
+    return {
+      ok: false,
+      boughtCount: 0,
+      totalGold: q.totalGold,
+      totalGems: q.totalGems,
+      reason: `Bộ đang chọn có ${q.lockedBox.length} món Độc Quyền Hộp (${names}) — chỉ nhận khi mở Hộp Thời Trang!`,
+    };
+  }
+  if (q.lockedForge.length > 0) {
+    const names = q.lockedForge.slice(0, 2).map((x) => x.name).join(', ');
+    return {
+      ok: false,
+      boughtCount: 0,
+      totalGold: q.totalGold,
+      totalGems: q.totalGems,
+      reason: `Bộ đang chọn có ${q.lockedForge.length} món Độc Quyền Lò Rèn (${names}) — hãy qua Lò Rèn chế tác!`,
+    };
   }
   if (!q.canAfford) {
     let reason: string;
@@ -388,6 +438,168 @@ export function buyAndEquipCosmeticsBatch(g: GameState, ids: string[]): Cosmetic
     totalGold: q.totalGold,
     totalGems: q.totalGems,
   };
+}
+
+// ---------------- 🎁 Hộp Thời Trang Phân Loại (100% Vĩnh Viễn + Khí Vận Độc Quyền 0→100)
+
+const FASHION_STARTER_SET = new Set(STARTER_COSMETICS);
+const FULL_FASHION_RARITY_DESC: readonly RodRarity[] = ['MYTHIC', 'UR', 'SSR', 'SR', 'R', 'N'];
+
+export interface FashionBoxPool {
+  box: FashionBoxDef;
+  all: CosmeticDef[];
+  exclusive: CosmeticDef[];
+  regular: CosmeticDef[];
+}
+
+/** Trả về danh sách chính xác các món trang phục có thể rơi từ 1 Hộp Thời Trang (không gồm đồ tân thủ hay Lò Rèn) */
+export function getFashionBoxPool(boxId: string, gender?: Gender): FashionBoxPool {
+  const box = FASHION_BOX_BY_ID[boxId] ?? FASHION_BOXES[0];
+  const all = COSMETICS.filter((c) => {
+    if (!box.kinds.includes(c.kind)) return false;
+    if (c.craftOnly) return false;
+    if (FASHION_STARTER_SET.has(c.id)) return false;
+    if ((box.odds[c.rarity] ?? 0) <= 0) return false;
+    if (gender && !fitsGender(c.id, gender)) return false;
+    return true;
+  });
+  return {
+    box,
+    all,
+    exclusive: all.filter((c) => Boolean(c.boxOnly)),
+    regular: all.filter((c) => !c.boxOnly),
+  };
+}
+
+export function getFashionBoxPity(g: GameState, boxId: string): number {
+  const raw = g.cosmetics.fashionBoxPity?.[boxId] ?? 0;
+  return Math.max(0, Math.min(FASHION_PITY_MAX, Math.floor(raw)));
+}
+
+export interface FashionBoxPullResult {
+  item: CosmeticDef;
+  dup: boolean;
+  refundGold: number;
+  refundGems: number;
+  fromPity: boolean;
+  isExclusive: boolean;
+  pityAfter: number;
+}
+
+function rollFashionRarity(odds: Partial<Record<RodRarity, number>>): RodRarity {
+  const entries = Object.entries(odds).filter(([, p]) => (p ?? 0) > 0) as [RodRarity, number][];
+  const total = entries.reduce((s, [, p]) => s + p, 0) || 1;
+  let r = Math.random() * total;
+  for (const [rar, p] of entries) {
+    r -= p;
+    if (r <= 0) return rar;
+  }
+  return entries[entries.length - 1]?.[0] ?? 'SR';
+}
+
+function pickRandomOne<T>(arr: readonly T[]): T {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+/**
+ * Mở 1 hoặc nhiều Hộp Thời Trang (100% Vĩnh Viễn, tích Khí Vận 0→100 đảm bảo nổ món Độc Quyền Hộp chưa sở hữu!).
+ */
+export function openFashionBoxMany(g: GameState, boxId: string, count: number): FashionBoxPullResult[] {
+  const box = FASHION_BOX_BY_ID[boxId];
+  if (!box) fail('Không tìm thấy hộp thời trang này');
+  const n = Math.max(1, Math.min(10, Math.floor(count)));
+
+  const isGemBox = Boolean(box.priceGems && box.priceGems > 0);
+  if (isGemBox) {
+    spendGems(g, box.priceGems! * n);
+  } else if (box.priceGold && box.priceGold > 0) {
+    spendGold(g, box.priceGold * n);
+  }
+
+  if (!g.cosmetics.fashionBoxPity) g.cosmetics.fashionBoxPity = {};
+  const pool = getFashionBoxPool(box.id, g.profile.gender);
+  if (pool.all.length === 0) fail('Hộp này hiện chưa có vật phẩm khả dụng');
+
+  const results: FashionBoxPullResult[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const curPity = getFashionBoxPity(g, box.id);
+    const ownedSet = new Set(g.cosmetics.owned);
+    const fromPity = curPity >= FASHION_PITY_MAX;
+
+    let chosen: CosmeticDef;
+    let nextPity: number;
+
+    if (fromPity) {
+      // Đầy 100 Khí Vận: Ưu tiên chắc chắn nổ 1 món ĐỘC QUYỀN HỘP chưa sở hữu (ưu tiên bậc cao trước!)
+      const unownedExcl = pool.exclusive.filter((c) => !ownedSet.has(c.id));
+      if (unownedExcl.length > 0) {
+        const topRar = FULL_FASHION_RARITY_DESC.find((r) => unownedExcl.some((c) => c.rarity === r));
+        const topCandidates = topRar ? unownedExcl.filter((c) => c.rarity === topRar) : unownedExcl;
+        chosen = pickRandomOne(topCandidates);
+      } else {
+        const unownedAny = pool.all.filter((c) => !ownedSet.has(c.id));
+        if (unownedAny.length > 0) {
+          const topRar = FULL_FASHION_RARITY_DESC.find((r) => unownedAny.some((c) => c.rarity === r));
+          chosen = pickRandomOne(topRar ? unownedAny.filter((c) => c.rarity === topRar) : unownedAny);
+        } else {
+          chosen = pickRandomOne(pool.exclusive.length > 0 ? pool.exclusive : pool.all);
+        }
+      }
+      nextPity = 0;
+    } else {
+      const rar = rollFashionRarity(box.odds);
+      const rarPool = pool.all.filter((c) => c.rarity === rar);
+      const activePool = rarPool.length > 0 ? rarPool : pool.all;
+      const exclInRar = activePool.filter((c) => Boolean(c.boxOnly));
+      const regInRar = activePool.filter((c) => !c.boxOnly);
+
+      if (exclInRar.length > 0 && (regInRar.length === 0 || Math.random() < box.exclusiveWeightBoost)) {
+        const unownedEx = exclInRar.filter((c) => !ownedSet.has(c.id));
+        chosen = unownedEx.length > 0 && Math.random() < 0.72 ? pickRandomOne(unownedEx) : pickRandomOne(exclInRar);
+      } else if (regInRar.length > 0) {
+        const unownedReg = regInRar.filter((c) => !ownedSet.has(c.id));
+        chosen = unownedReg.length > 0 && Math.random() < 0.6 ? pickRandomOne(unownedReg) : pickRandomOne(regInRar);
+      } else {
+        chosen = pickRandomOne(activePool);
+      }
+      nextPity = Math.min(FASHION_PITY_MAX, curPity + box.pityGain);
+    }
+
+    g.cosmetics.fashionBoxPity[box.id] = nextPity;
+    const alreadyPerm = ownedSet.has(chosen.id) && isPermanent(g, chosen.id);
+
+    if (alreadyPerm) {
+      const ref = FASHION_DUP_REFUND[chosen.rarity] ?? FASHION_DUP_REFUND.SR;
+      const refundGold = ref.gold;
+      const refundGems = isGemBox ? ref.vipGems : 0;
+      if (refundGold > 0) earnGold(g, refundGold);
+      if (refundGems > 0) g.gems = (g.gems || 0) + refundGems;
+      results.push({
+        item: chosen,
+        dup: true,
+        refundGold,
+        refundGems,
+        fromPity,
+        isExclusive: Boolean(chosen.boxOnly),
+        pityAfter: nextPity,
+      });
+    } else {
+      if (!ownedSet.has(chosen.id)) g.cosmetics.owned.push(chosen.id);
+      if (g.itemExpiry) delete g.itemExpiry[chosen.id];
+      results.push({
+        item: chosen,
+        dup: false,
+        refundGold: 0,
+        refundGems: 0,
+        fromPity,
+        isExclusive: Boolean(chosen.boxOnly),
+        pityAfter: nextPity,
+      });
+    }
+  }
+
+  return results;
 }
 
 /** Mặc hoặc tháo 1 ô trang phục cụ thể (không bao giờ làm thay đổi `profile.chibiId` hay `profile.hairStyle`) */
@@ -478,44 +690,24 @@ export interface WarpPassResult {
   msg: string;
 }
 
-/** Kiểm tra hôm nay người chơi còn lượt nhận 1 Vé Mở Cổng miễn phí (15 phút) hay không */
-export function canClaimFreeDailyWarpPass(g: GameState, now: number = Date.now()): boolean {
-  return g.dailyFreePassDay !== dayKey(now);
+/** Đã tắt Vé Mở Cổng miễn phí hằng ngày — đợi khung giờ mở tự nhiên hoặc mua bằng Vàng / Sò Biển */
+export function canClaimFreeDailyWarpPass(_g: GameState, _now: number = Date.now()): boolean {
+  return false;
 }
 
-/** Nhận 1 Vé Mở Cổng 15 phút miễn phí mỗi ngày cho `sunset_mirage` hoặc `starfall_abyss` */
+/** Vé miễn phí hằng ngày đã ngừng phát để giữ giá trị bản đồ khung giờ hiếm */
 export function claimFreeDailyWarpPass(
   g: GameState,
   mapId: TimedMapId,
-  now: number = Date.now(),
+  _now: number = Date.now(),
 ): WarpPassResult {
-  const cfg = TIMED_MAPS_CONFIG[mapId];
-  if (!cfg) {
-    return { ok: false, mapId, expiresAt: 0, cost: 0, currency: 'free', msg: 'Bản đồ khung giờ không hợp lệ' };
-  }
-  const today = dayKey(now);
-  if (g.dailyFreePassDay === today) {
-    return {
-      ok: false,
-      mapId,
-      expiresAt: g.mapPasses?.[mapId] ?? 0,
-      cost: 0,
-      currency: 'free',
-      msg: 'Hôm nay bạn đã dùng Vé Mở Cổng miễn phí rồi — hãy mua thêm bằng Vàng hoặc Sò Biển!',
-    };
-  }
-  if (!g.mapPasses || typeof g.mapPasses !== 'object') g.mapPasses = {};
-  const base = Math.max(now, Number(g.mapPasses[mapId] ?? 0));
-  const expiresAt = base + WARP_PASS_DURATION_MS;
-  g.mapPasses[mapId] = expiresAt;
-  g.dailyFreePassDay = today;
   return {
-    ok: true,
+    ok: false,
     mapId,
-    expiresAt,
+    expiresAt: g.mapPasses?.[mapId] ?? 0,
     cost: 0,
     currency: 'free',
-    msg: `🎟️ Đã kích hoạt Vé Miễn Phí 15 phút vào ${cfg.emoji} ${cfg.name}!`,
+    msg: 'Vé miễn phí hằng ngày đã ngừng phát — hãy đợi khung giờ mở cửa hoặc mua Vé bằng Vàng / Sò Biển!',
   };
 }
 

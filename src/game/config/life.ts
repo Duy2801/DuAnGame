@@ -1,4 +1,5 @@
 // Hoạt động đời sống: nhà, nội thất & dụng cụ gia đình, chăn nuôi, câu cá, thả diều
+import type { WeatherId } from '../types';
 import type { BuffId } from './buffs';
 import { ALL_FISH_SPECIES } from './fishingZones';
 
@@ -56,21 +57,21 @@ export const STARTER_HOME: HouseDef = {
 
 export const HOUSES: HouseDef[] = [
   // ---- Chung cư Sao Mai (giá mềm, ấm cúng)
-  { id: 'sm_studio', tower: 'saomai', floor: 2, name: 'Căn Studio Sao Mai', emoji: '🛋️', price: 1500, levelReq: 1, xp: 0.02, goldPerMin: 3, area: '32 m²', view: 'Hướng phố nhộn nhịp', perks: ['+2% XP khi đánh quái', '+3 vàng/phút (cả khi offline)', 'Phòng khách ấm cúng · +10% hiệu suất nội thất'] },
-  { id: 'sm_1br', tower: 'saomai', floor: 3, name: 'Căn 1 Phòng Ngủ Hiện Đại', emoji: '🛏️', price: 4000, levelReq: 1, xp: 0.03, goldPerMin: 7, hp: 20, area: '48 m²', view: 'Hướng quảng trường', perks: ['+3% XP', '+7 vàng/phút', '+20 HP tối đa · +15% hiệu suất nội thất'] },
-  { id: 'sm_2br', tower: 'saomai', floor: 4, name: 'Căn 2PN View Công Viên', emoji: '🌳', price: 9000, levelReq: 1, xp: 0.04, goldPerMin: 14, hp: 45, area: '70 m²', view: 'View Công Viên Hoa Hồng', perks: ['+4% XP', '+14 vàng/phút', '+45 HP tối đa · +25% hiệu suất nội thất'] },
-  { id: 'sm_corner', tower: 'saomai', floor: 6, name: 'Căn Góc Tầng Thượng Panorama', emoji: '🌇', price: 18000, levelReq: 1, xp: 0.05, goldPerMin: 24, hp: 70, area: '92 m²', view: 'Ban công 2 mặt ngắm hoàng hôn', perks: ['+5% XP', '+24 vàng/phút', '+70 HP tối đa · +35% hiệu suất nội thất'] },
+  { id: 'sm_studio', tower: 'saomai', floor: 2, name: 'Căn Studio Sao Mai', emoji: '🛋️', price: 8000, levelReq: 1, xp: 0.02, goldPerMin: 3, area: '32 m²', view: 'Hướng phố nhộn nhịp', perks: ['+2% XP khi đánh quái', '+3 vàng/phút (cả khi offline)', 'Phòng khách ấm cúng · +10% hiệu suất nội thất'] },
+  { id: 'sm_1br', tower: 'saomai', floor: 3, name: 'Căn 1 Phòng Ngủ Hiện Đại', emoji: '🛏️', price: 20000, levelReq: 1, xp: 0.03, goldPerMin: 7, hp: 20, area: '48 m²', view: 'Hướng quảng trường', perks: ['+3% XP', '+7 vàng/phút', '+20 HP tối đa · +15% hiệu suất nội thất'] },
+  { id: 'sm_2br', tower: 'saomai', floor: 4, name: 'Căn 2PN View Công Viên', emoji: '🌳', price: 45000, levelReq: 1, xp: 0.04, goldPerMin: 14, hp: 45, area: '70 m²', view: 'View Công Viên Hoa Hồng', perks: ['+4% XP', '+14 vàng/phút', '+45 HP tối đa · +25% hiệu suất nội thất'] },
+  { id: 'sm_corner', tower: 'saomai', floor: 6, name: 'Căn Góc Tầng Thượng Panorama', emoji: '🌇', price: 90000, levelReq: 1, xp: 0.05, goldPerMin: 24, hp: 70, area: '92 m²', view: 'Ban công 2 mặt ngắm hoàng hôn', perks: ['+5% XP', '+24 vàng/phút', '+70 HP tối đa · +35% hiệu suất nội thất'] },
   // ---- Sky Tower Hoàng Kim (cao cấp, sang trọng)
-  { id: 'sky_lux', tower: 'sky', floor: 4, name: 'Căn Hộ Hạng Sang Sky', emoji: '💎', price: 40000, levelReq: 1, xp: 0.07, goldPerMin: 45, hp: 110, area: '120 m²', view: 'Kính kịch trần, view hồ lấp lánh', perks: ['+7% XP', '+45 vàng/phút', '+110 HP tối đa · Sàn cẩm thạch (+50% hiệu suất nội thất)'] },
-  { id: 'sky_duplex', tower: 'sky', floor: 6, name: 'Duplex Thông Tầng Hồ Bơi', emoji: '🪩', price: 90000, levelReq: 1, xp: 0.1, goldPerMin: 80, hp: 200, area: '210 m² · 2 tầng', view: 'Hồ bơi vô cực trong nhà', perks: ['+10% XP', '+80 vàng/phút', '+200 HP tối đa · Hồ bơi riêng (+75% hiệu suất nội thất)'] },
-  { id: 'sky_penthouse', tower: 'sky', floor: 9, wholeFloor: true, name: 'Penthouse Đế Vương Hoàng Kim', emoji: '👑', price: 300000, levelReq: 1, xp: 0.2, goldPerMin: 200, hp: 500, area: '380 m² · trọn tầng mái', view: 'View 360° · sân trực thăng VIP', perks: ['+20% XP', '+200 vàng/phút', '+500 HP tối đa', 'Nội thất dát vàng 24K · Nhân ĐÔI (+100%) thu nhập & HP nội thất!'] },
+  { id: 'sky_lux', tower: 'sky', floor: 4, name: 'Căn Hộ Hạng Sang Sky', emoji: '💎', price: 220000, levelReq: 1, xp: 0.07, goldPerMin: 45, hp: 110, area: '120 m²', view: 'Kính kịch trần, view hồ lấp lánh', perks: ['+7% XP', '+45 vàng/phút', '+110 HP tối đa · Sàn cẩm thạch (+50% hiệu suất nội thất)'] },
+  { id: 'sky_duplex', tower: 'sky', floor: 6, name: 'Duplex Thông Tầng Hồ Bơi', emoji: '🪩', price: 520000, levelReq: 1, xp: 0.1, goldPerMin: 80, hp: 200, area: '210 m² · 2 tầng', view: 'Hồ bơi vô cực trong nhà', perks: ['+10% XP', '+80 vàng/phút', '+200 HP tối đa · Hồ bơi riêng (+75% hiệu suất nội thất)'] },
+  { id: 'sky_penthouse', tower: 'sky', floor: 9, wholeFloor: true, name: 'Penthouse Đế Vương Hoàng Kim', emoji: '👑', price: 1800000, levelReq: 1, xp: 0.2, goldPerMin: 200, hp: 500, area: '380 m² · trọn tầng mái', view: 'View 360° · sân trực thăng VIP', perks: ['+20% XP', '+200 vàng/phút', '+500 HP tối đa', 'Nội thất dát vàng 24K · Nhân ĐÔI (+100%) thu nhập & HP nội thất!'] },
   // ---- Phố Nhà Vườn (nhà riêng & biệt phủ)
-  { id: 'cabin', name: 'Nhà Gỗ Sân Vườn', emoji: '🏡', price: 3000, levelReq: 1, xp: 0.03, goldPerMin: 5, hp: 15, area: '60 m² · sân vườn', view: 'Phố Nhà Vườn xanh mát', perks: ['+3% XP khi đánh quái', '+5 vàng/phút', '+15 HP tối đa · +12% hiệu suất nội thất'] },
-  { id: 'cottage', name: 'Biệt Thự Hoa Hồng', emoji: '🌹', price: 7000, levelReq: 1, xp: 0.05, goldPerMin: 10, hp: 35, area: '75 m² · vườn hồng cổ', view: 'Vườn Hồng Thơm Ngát', perks: ['+5% XP', '+10 vàng/phút', '+35 HP tối đa · +20% hiệu suất nội thất'] },
-  { id: 'townhouse', name: 'Nhà Phố Kiến Trúc Pháp', emoji: '🏘️', price: 15000, levelReq: 1, xp: 0.06, goldPerMin: 20, hp: 65, area: '110 m² · 2 tầng mái vòm', view: 'Đại lộ Phố Nhà Vườn', perks: ['+6% XP', '+20 vàng/phút', '+65 HP tối đa · +30% hiệu suất nội thất'] },
-  { id: 'lakehouse', name: 'Biệt Thự Nghỉ Dưỡng Ven Hồ', emoji: '🛶', price: 25000, levelReq: 1, xp: 0.06, goldPerMin: 30, hp: 85, privatePond: true, area: '130 m² · bến du thuyền', view: 'Hồ Cá Koi Riêng Biệt', perks: ['Hồ cá riêng — tỉ lệ cá hiếm gấp ×3', '+30 vàng/phút', '+85 HP · +40% hiệu suất nội thất'] },
-  { id: 'manor', name: 'Dinh Thự Quý Tộc Rêu Xanh', emoji: '🏯', price: 60000, levelReq: 1, xp: 0.1, goldPerMin: 60, hp: 160, area: '260 m² · tháp đôi cổ kính', view: 'Rừng Thông & Phố Nhà Vườn', perks: ['+10% XP', '+60 vàng/phút', '+160 HP tối đa · Đại sảnh quý tộc (+60% hiệu suất nội thất)'] },
-  { id: 'villa', name: 'Cung Điện Biệt Phủ Hoàng Kim', emoji: '🏰', price: 150000, levelReq: 1, xp: 0.15, goldPerMin: 120, hp: 320, area: '450 m² · cột đá La Mã', view: 'Cạnh Công Viên Hoa Hồng', perks: ['+15% XP', '+120 vàng/phút', '+320 HP tối đa', 'Kiến trúc Cung Điện Hoàng Gia (+85% hiệu suất nội thất)'] },
+  { id: 'cabin', name: 'Nhà Gỗ Sân Vườn', emoji: '🏡', price: 15000, levelReq: 1, xp: 0.03, goldPerMin: 5, hp: 15, area: '60 m² · sân vườn', view: 'Phố Nhà Vườn xanh mát', perks: ['+3% XP khi đánh quái', '+5 vàng/phút', '+15 HP tối đa · +12% hiệu suất nội thất'] },
+  { id: 'cottage', name: 'Biệt Thự Hoa Hồng', emoji: '🌹', price: 35000, levelReq: 1, xp: 0.05, goldPerMin: 10, hp: 35, area: '75 m² · vườn hồng cổ', view: 'Vườn Hồng Thơm Ngát', perks: ['+5% XP', '+10 vàng/phút', '+35 HP tối đa · +20% hiệu suất nội thất'] },
+  { id: 'townhouse', name: 'Nhà Phố Kiến Trúc Pháp', emoji: '🏘️', price: 75000, levelReq: 1, xp: 0.06, goldPerMin: 20, hp: 65, area: '110 m² · 2 tầng mái vòm', view: 'Đại lộ Phố Nhà Vườn', perks: ['+6% XP', '+20 vàng/phút', '+65 HP tối đa · +30% hiệu suất nội thất'] },
+  { id: 'lakehouse', name: 'Biệt Thự Nghỉ Dưỡng Ven Hồ', emoji: '🛶', price: 140000, levelReq: 1, xp: 0.06, goldPerMin: 30, hp: 85, privatePond: true, area: '130 m² · bến du thuyền', view: 'Hồ Cá Koi Riêng Biệt', perks: ['Hồ cá riêng — tỉ lệ cá hiếm gấp ×3', '+30 vàng/phút', '+85 HP · +40% hiệu suất nội thất'] },
+  { id: 'manor', name: 'Dinh Thự Quý Tộc Rêu Xanh', emoji: '🏯', price: 340000, levelReq: 1, xp: 0.1, goldPerMin: 60, hp: 160, area: '260 m² · tháp đôi cổ kính', view: 'Rừng Thông & Phố Nhà Vườn', perks: ['+10% XP', '+60 vàng/phút', '+160 HP tối đa · Đại sảnh quý tộc (+60% hiệu suất nội thất)'] },
+  { id: 'villa', name: 'Cung Điện Biệt Phủ Hoàng Kim', emoji: '🏰', price: 900000, levelReq: 1, xp: 0.15, goldPerMin: 120, hp: 320, area: '450 m² · cột đá La Mã', view: 'Cạnh Công Viên Hoa Hồng', perks: ['+15% XP', '+120 vàng/phút', '+320 HP tối đa', 'Kiến trúc Cung Điện Hoàng Gia (+85% hiệu suất nội thất)'] },
 ];
 
 export const HOUSE_BY_ID: Record<string, HouseDef> = {
@@ -80,44 +81,44 @@ export const HOUSE_BY_ID: Record<string, HouseDef> = {
 
 /** Thông tin độ sang trọng & giao diện bên trong nhà theo giá tiền (nhà càng đắt càng đẹp & nhân thưởng nội thất càng cao) */
 export function houseLuxuryInfo(h: HouseDef) {
-  if (h.price >= 150000) {
+  if (h.price >= 900000) {
     return {
       stars: 6,
       rankName: '👑 Đế Vương Hoàng Kim',
-      mult: h.price >= 300000 ? 1.0 : 0.85,
+      mult: h.price >= 1800000 ? 1.0 : 0.85,
       roomCls: 'room-imperial',
       wallDesc: 'Tường Cẩm Thạch Dát Vàng 24K · Trần Sao Pha Lê',
       floorDesc: 'Thảm Nhung Đế Vương & Sàn Ngọc Bích',
       ambiEmojis: ['👑', '✨', '🏛️', '⛲', '🚁'],
     };
   }
-  if (h.price >= 40000) {
+  if (h.price >= 220000) {
     return {
       stars: 5,
       rankName: '💎 Thượng Lưu Xa Hoa',
-      mult: h.price >= 90000 ? 0.75 : h.price >= 60000 ? 0.6 : 0.5,
+      mult: h.price >= 520000 ? 0.75 : h.price >= 340000 ? 0.6 : 0.5,
       roomCls: 'room-luxury',
       wallDesc: 'Kính Panorama Kịch Trần · Đèn Hắt Hoàng Kim',
       floorDesc: 'Sàn Đá Cẩm Thạch Ý Vân Mây',
       ambiEmojis: ['💎', '🪩', '🏊', '🍾', '🌃'],
     };
   }
-  if (h.price >= 15000) {
+  if (h.price >= 75000) {
     return {
       stars: 4,
       rankName: '🌟 Biệt Thự Cao Cấp',
-      mult: h.price >= 25000 ? 0.4 : h.price >= 18000 ? 0.35 : 0.3,
+      mult: h.price >= 140000 ? 0.4 : h.price >= 90000 ? 0.35 : 0.3,
       roomCls: 'room-grand',
       wallDesc: 'Kiến Trúc Mái Vòm · Cửa Sổ Đón Nắng Toàn Cảnh',
       floorDesc: 'Sàn Gỗ Hương Đỏ Đánh Bóng',
       ambiEmojis: ['🌇', '🛶', '🍷', '🪴', '🖼️'],
     };
   }
-  if (h.price >= 4000) {
+  if (h.price >= 20000) {
     return {
       stars: 3,
       rankName: '🏡 Tiện Nghi Hiện Đại',
-      mult: h.price >= 9000 ? 0.25 : h.price >= 7000 ? 0.2 : 0.15,
+      mult: h.price >= 45000 ? 0.25 : h.price >= 35000 ? 0.2 : 0.15,
       roomCls: 'room-modern',
       wallDesc: 'Tường Kem Tinh Tế · Ban Công Hoa Tươi',
       floorDesc: 'Sàn Gỗ Sồi Sáng Màu',
@@ -128,7 +129,7 @@ export function houseLuxuryInfo(h: HouseDef) {
     return {
       stars: 2,
       rankName: '🛋️ Tổ Ấm Xinh Xắn',
-      mult: h.price >= 3000 ? 0.12 : 0.1,
+      mult: h.price >= 15000 ? 0.12 : 0.1,
       roomCls: 'room-cozy',
       wallDesc: 'Tường Gỗ Thông Ấm Áp · Đèn Vàng Dịu Nhẹ',
       floorDesc: 'Sàn Gỗ Mộc & Thảm Dệt Tay',
@@ -179,7 +180,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Giường Nệm Lò Xo Êm Ái',
     emoji: '🛏️',
     category: 'bedroom',
-    price: 500,
+    price: 2500,
     hp: 30,
     goldPerMin: 2,
     desc: 'Nệm bông ép dày dặn giúp ngủ sâu giấc, hồi phục cả máu lẫn thể lực.',
@@ -190,7 +191,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Máy Lọc Khí & Xông Tinh Dầu',
     emoji: '🌿',
     category: 'bedroom',
-    price: 1200,
+    price: 6000,
     hp: 45,
     xp: 0.02,
     goldPerMin: 4,
@@ -202,7 +203,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Ghế Massage Hồng Ngoại',
     emoji: '💺',
     category: 'bedroom',
-    price: 3200,
+    price: 16000,
     hp: 85,
     def: 3,
     goldPerMin: 8,
@@ -214,7 +215,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Giường Hoàng Gia Bọc Nhung Vàng',
     emoji: '👑',
     category: 'bedroom',
-    price: 16000,
+    price: 85000,
     hp: 220,
     xp: 0.05,
     goldPerMin: 28,
@@ -228,7 +229,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Bếp Điện Từ Đôi Siêu Tốc',
     emoji: '🍲',
     category: 'kitchen',
-    price: 900,
+    price: 4500,
     goldPerMin: 3,
     kitchenTier: 2,
     desc: 'Mở khóa ngay tính năng nấu nướng Bếp Cấp 2 tại nhà mà không cần ra xưởng!',
@@ -238,7 +239,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Máy Pha Cà Phê Espresso Ý',
     emoji: '☕',
     category: 'kitchen',
-    price: 2000,
+    price: 10000,
     hp: 40,
     goldPerMin: 6,
     desc: 'Chiết xuất ly Espresso đậm đà mỗi sáng, nạp năng lượng tức thì để đi mỏ.',
@@ -249,7 +250,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Tủ Lạnh Side-by-Side 4 Cánh',
     emoji: '🧊',
     category: 'kitchen',
-    price: 4200,
+    price: 21000,
     hp: 95,
     goldPerMin: 10,
     desc: 'Tủ lạnh thông minh lấy đá tự động, luôn có sẵn nước trái cây ướp lạnh giải nhiệt.',
@@ -260,7 +261,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Quầy Bar & Đảo Bếp 5 Sao',
     emoji: '👨‍🍳',
     category: 'kitchen',
-    price: 12500,
+    price: 65000,
     hp: 140,
     goldPerMin: 22,
     kitchenTier: 3,
@@ -273,7 +274,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Tivi Màn Hình Phẳng & Dàn Karaoke',
     emoji: '📺',
     category: 'living',
-    price: 1600,
+    price: 8000,
     xp: 0.03,
     goldPerMin: 5,
     desc: 'Dàn âm thanh vòm sống động cho những buổi tối giải trí tưng bừng.',
@@ -284,7 +285,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Bể Cá Thủy Sinh Phát Tài',
     emoji: '🐠',
     category: 'living',
-    price: 4500,
+    price: 24000,
     xp: 0.03,
     goldPerMin: 11,
     desc: 'Bể thủy sinh nuôi cá huyết long phong thủy, mang lại vận may câu cá.',
@@ -295,7 +296,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Giàn Tập Gym Đa Năng Tại Gia',
     emoji: '🏋️',
     category: 'living',
-    price: 6000,
+    price: 30000,
     atk: 8,
     def: 4,
     hp: 90,
@@ -308,7 +309,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Tủ Sách Cổ Ngữ Tri Thức',
     emoji: '📚',
     category: 'living',
-    price: 8500,
+    price: 42000,
     atk: 5,
     xp: 0.06,
     goldPerMin: 14,
@@ -322,7 +323,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Két Sắt Hoàng Kim Thông Minh',
     emoji: '🏦',
     category: 'luxury',
-    price: 18000,
+    price: 95000,
     def: 6,
     goldPerMin: 32,
     desc: 'Két sắt bọc thép mạ vàng tự động đầu tư sinh lời +32 vàng/phút.',
@@ -332,7 +333,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Đèn Chùm Pha Lê Tiệp Khắc',
     emoji: '✨',
     category: 'luxury',
-    price: 32000,
+    price: 170000,
     hp: 180,
     xp: 0.08,
     goldPerMin: 50,
@@ -343,7 +344,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Bồn Tắm Sục Jacuzzi Nước Khoáng',
     emoji: '🛁',
     category: 'luxury',
-    price: 55000,
+    price: 300000,
     hp: 300,
     def: 10,
     goldPerMin: 80,
@@ -355,7 +356,7 @@ export const HOME_FURNITURE: FurnitureDef[] = [
     name: 'Tượng Rồng Vàng Phong Thủy 24K',
     emoji: '🐉',
     category: 'luxury',
-    price: 110000,
+    price: 650000,
     atk: 20,
     def: 15,
     hp: 450,
@@ -388,10 +389,10 @@ export interface AnimalDef {
 }
 
 export const ANIMALS: Record<string, AnimalDef> = {
-  chicken: { name: 'Gà mái', emoji: '🐔', price: 300, product: 'egg', qty: 2, cycleSec: 120, feed: { wheat: 1 } },
-  sheep: { name: 'Cừu lông trắng', emoji: '🐑', price: 900, product: 'wool', qty: 1, cycleSec: 240, feed: { carrot: 2 } },
-  cow: { name: 'Bò sữa Hà Lan', emoji: '🐄', price: 1500, product: 'milk', qty: 1, cycleSec: 300, feed: { wheat: 3 } },
-  pig: { name: 'Heo hồng', emoji: '🐖', price: 2200, product: 'pork', qty: 2, cycleSec: 360, feed: { corn: 1, carrot: 1 } },
+  chicken: { name: 'Gà mái', emoji: '🐔', price: 1200, product: 'egg', qty: 2, cycleSec: 120, feed: { wheat: 1 } },
+  sheep: { name: 'Cừu lông trắng', emoji: '🐑', price: 3600, product: 'wool', qty: 1, cycleSec: 240, feed: { carrot: 2 } },
+  cow: { name: 'Bò sữa Hà Lan', emoji: '🐄', price: 6200, product: 'milk', qty: 1, cycleSec: 300, feed: { wheat: 3 } },
+  pig: { name: 'Heo hồng', emoji: '🐖', price: 9500, product: 'pork', qty: 2, cycleSec: 360, feed: { corn: 1, carrot: 1 } },
 };
 
 export const MAX_ANIMALS = 12;
@@ -405,7 +406,10 @@ export interface FishDef {
   /** 0..1 — càng cao vùng xanh càng hẹp */
   difficulty: number;
   night?: boolean;
+  dayOnly?: boolean;
   rain?: boolean;
+  requiredWeathers?: WeatherId[];
+  preferredWeathers?: WeatherId[];
   rare?: boolean;
   /** kích thước nhỏ nhất / lớn nhất (cm) */
   cm: [number, number];
@@ -421,7 +425,10 @@ export const FISH: (FishDef & { zoneId?: number; isSuperRare?: boolean; gemPrice
   cm: s.cm,
   rare: s.rarity !== 'common',
   night: s.nightOnly,
+  dayOnly: s.dayOnly,
   rain: s.rainOnly,
+  requiredWeathers: s.requiredWeathers,
+  preferredWeathers: s.preferredWeathers,
   zoneId: s.zoneId,
   isSuperRare: s.isSuperRare,
   gemPrice: s.gemPrice,
@@ -446,12 +453,12 @@ export const sizeTierOf = (pct: number) => {
 /** cân nặng (kg) ước lượng theo chiều dài */
 export const fishKg = (cm: number) => Math.max(0.05, Math.round(((cm / 100) ** 3) * 12 * 100) / 100);
 
-/** thời gian chờ cá cắn: ngẫu nhiên, lâu nhất 60 giây */
-export const BITE_MIN_SEC = 4;
+/** thời gian chờ cá cắn: thực tế hơn (6–60 giây, phụ thuộc mạnh vào mồi, lực quăng & thời tiết) */
+export const BITE_MIN_SEC = 6;
 export const BITE_MAX_SEC = 60;
-/** tỉ lệ cá rỉa mồi rồi chạy / đứt dây trước khi nhân hệ số cần */
-export const EMPTY_BITE = 0.12;
-export const LINE_SNAP = 0.1;
+/** tỉ lệ cá rỉa mồi rồi chạy / đứt dây trước khi nhân hệ số cần & máy */
+export const EMPTY_BITE = 0.24;
+export const LINE_SNAP = 0.2;
 
 export const FISH_BY_ID = Object.fromEntries(FISH.map((f) => [f.id, f]));
 

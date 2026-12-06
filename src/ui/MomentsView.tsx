@@ -744,8 +744,8 @@ const MOMENTS_CSS = `
   flex-direction: column;
   gap: 11px;
   color: #f8fafc;
-  height: min(650px, calc(92vh - 96px));
-  min-height: 520px;
+  height: min(650px, calc(92dvh - 104px));
+  min-height: 0;
   font-family: var(--font-ui, 'Be Vietnam Pro', system-ui, sans-serif);
 }
 
@@ -1241,9 +1241,11 @@ const MOMENTS_CSS = `
 }
 .mom-modal {
   position: relative;
-  width: min(640px, 94vw);
-  max-height: 90vh;
+  width: min(640px, calc(100vw - 20px));
+  max-height: calc(90dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 .mom-modal-close {
   position: absolute;

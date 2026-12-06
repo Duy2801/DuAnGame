@@ -1,49 +1,64 @@
 import { useEffect, useMemo, useState } from 'react';
-import { SEASONS } from '../game/config/seasons';
+import { getCurrentSeason, SEASONS } from '../game/config/seasons';
+import { isNight } from '../game/clock';
+import {
+  MAP_CLIMATE_PROFILES,
+  WEATHERS,
+  WEATHER_ORDER,
+  evaluateSpeciesWeather,
+  getEffectiveWeather,
+  type WeatherId,
+} from '../game/config/weather';
 import { ALL_FISH_SPECIES, FISHING_ZONES, ZONE_BY_ID, type FishSpeciesDef } from '../game/config/fishingZones';
 import {
   EVENT_ZONE_TELEPORT,
   FISH_MUTATIONS,
   MAP_DISPLAY_NAME,
-  formatEventCountdown,
-  formatLongCountdown,
-  getGoldenTideStatus,
   getTimedMapStatus,
   isTimedMap,
 } from '../game/config/events';
-import { getDailyHotFish, getSpeciesStarInfo } from '../game/config/fishingFeatures';
+import { getSpeciesStarInfo } from '../game/config/fishingFeatures';
+import { FISHING_SCENARIO_GUIDE } from '../game/config/fishingEncounters';
 import { AQUARIUM_HABITATS, MAX_TANK_FISH } from '../game/config/enchants';
 import { fishKg } from '../game/config/life';
 import {
   addFishToMuseumTank,
-  appraiseFish,
-  appraiseFishCost,
   effectiveFishSellGold,
-  getRodEnchant,
-  sellAllUnlockedFish,
-  sellFish,
   syncFishBag,
   toggleLockFish,
 } from '../game/logic/life';
 import { getBagCapacity, lockValuableFish } from '../game/logic/fishingFeatures';
 import { useGame } from '../store';
 import { pushAll } from '../services/online';
-import { FISH_RARITY_COLOR, FISH_RARITY_NAME, removeFishFromChestIfPresent, refreshChest } from '../services/fishingApi';
-import type { AquariumHabitatId, CaughtFish, FishMutationId, FishingMapId, TrophyMoment } from '../game/types';
+import { FISH_RARITY_COLOR, FISH_RARITY_NAME } from '../services/fishingApi';
+import type { AquariumHabitatId, CaughtFish, FishingMapId } from '../game/types';
 import { FishVisual } from '../art/fishArt';
 import { MUTATION_VISUAL_STYLES, MutationBadge, MutationSparkleOverlay } from '../art/fishingVisuals';
 import { fmt } from '../game/utils';
 import { sfx } from '../world/sfx';
-import { bus } from '../world/bus';
+import { bus, worldInfo } from '../world/bus';
 import { AquariumView, MAX_AQUARIUM_FISH, readAquariumTankUuids } from './AquariumView';
 
 type MainTab = 'bag' | 'compendium' | 'aquarium';
-type BagFilter = 'all' | 'sellable' | 'hot' | 'mutated' | 'crown' | 'locked';
+type BagFilter = 'all' | 'unlocked' | 'mutated' | 'crown' | 'locked';
 type BagSort = 'value' | 'size' | 'newest';
 type CompWorldFilter = 'all' | FishingMapId | 'seasons';
 type CompSubFilter = 'all' | `z${number}` | 'spring' | 'summer' | 'autumn' | 'winter';
 type CompRarityFilter = 'all' | 'common' | 'rare' | 'epic' | 'legendary' | 'mythic';
 type CompCaughtFilter = 'all' | 'caught' | 'uncaught';
+type CompWeatherFilter = 'all' | 'active_now' | WeatherId | 'night' | 'day';
+
+const COMP_WEATHER_TABS: { id: CompWeatherFilter; label: string }[] = [
+  { id: 'all', label: '🌤️ Mọi thời tiết' },
+  { id: 'active_now', label: '✅ Đang xuất hiện' },
+  { id: 'clear', label: '☀️ Quang' },
+  { id: 'windy', label: '🍃 Gió Mạnh' },
+  { id: 'fog', label: '🌫️ Sương Mù' },
+  { id: 'rain', label: '🌧️ Mưa / Tuyết' },
+  { id: 'storm', label: '⛈️ Giông Bão' },
+  { id: 'night', label: '🌙 Ban Đêm' },
+  { id: 'day', label: '☀️ Ban Ngày' },
+];
 
 const WORLD_FILTER_TABS: { id: CompWorldFilter; label: string; cls?: string }[] = [
   { id: 'all', label: '🌍 Tất cả' },
@@ -103,25 +118,22 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
   const [compSub, setCompSub] = useState<CompSubFilter>('all');
   const [compRarity, setCompRarity] = useState<CompRarityFilter>('all');
   const [compCaught, setCompCaught] = useState<CompCaughtFilter>('all');
+  const [compWeather, setCompWeather] = useState<CompWeatherFilter>('all');
+  const [showWeatherGuide, setShowWeatherGuide] = useState(false);
   const [selectedSpecies, setSelectedSpecies] = useState<FishSpeciesDef | null>(null);
   const [aquariumRev, setAquariumRev] = useState(0);
-  const [appraiseUuid, setAppraiseUuid] = useState<string | null>(null);
-  const [appraiseReveal, setAppraiseReveal] = useState<{
-    seq: number;
-    prevCm: number;
-    nextCm: number;
-    prevPriceGold: number;
-    nextPriceGold: number;
-    improved: boolean;
-    newSizeTier: boolean;
-    newMutation?: FishMutationId;
-    newMoment?: TrophyMoment;
-    msg: string;
-  } | null>(null);
 
-  const goldenTide = getGoldenTideStatus(nowTick);
-  const hotFish = useMemo(() => getDailyHotFish(nowTick), [nowTick]);
-  const rodEnchant = getRodEnchant(g);
+  const curMapId: FishingMapId =
+    worldInfo.map === 'coral_island' ||
+    worldInfo.map === 'lantern_town' ||
+    worldInfo.map === 'aurora_fjord' ||
+    worldInfo.map === 'sunset_mirage' ||
+    worldInfo.map === 'starfall_abyss'
+      ? worldInfo.map
+      : 'lake';
+  const liveSeason = getCurrentSeason(nowTick);
+  const curMapWeather = getEffectiveWeather(curMapId, nowTick, isNight(nowTick));
+
   const bagCapacity = getBagCapacity(g);
 
   useEffect(() => {
@@ -161,37 +173,8 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
 
   const isSpeciesCaught = (id: string) => (bestMap[id] ?? 0) > 0 || (bagSpeciesCount[id] ?? 0) > 0;
 
-  // Cá đủ điều kiện bán hàng loạt (khớp chính xác logic sellAllUnlockedFish(st, true): giữ cá đã khóa & cá Thần Thoại)
-  const sellableUnlocked = useMemo(
-    () => fishList.filter((f) => !f.locked && !f.isSuperRare && f.rarity !== 'mythic'),
-    [fishList],
-  );
-  const commonSellable = useMemo(
-    () =>
-      fishList.filter(
-        (f) => !f.locked && !f.isSuperRare && f.rarity === 'common' && !f.mutation && f.crown !== 'king',
-      ),
-    [fishList],
-  );
-  const rareDownSellable = useMemo(
-    () =>
-      fishList.filter(
-        (f) =>
-          !f.locked &&
-          !f.isSuperRare &&
-          (f.rarity === 'common' || f.rarity === 'rare') &&
-          !f.mutation &&
-          f.crown !== 'king',
-      ),
-    [fishList],
-  );
-  const riskyUnlocked = useMemo(
-    () =>
-      sellableUnlocked.filter(
-        (f) => f.rarity === 'epic' || f.rarity === 'legendary' || Boolean(f.mutation) || f.crown === 'king',
-      ),
-    [sellableUnlocked],
-  );
+  // Thống kê nhanh sức chứa & bảo vệ trong Kho Cá (việc bán & định giá cá thực hiện tại Chợ Cá Cô Tư)
+  const unlockedFish = useMemo(() => fishList.filter((f) => !f.locked), [fishList]);
   const valuableUnlockedCount = useMemo(
     () =>
       fishList.filter(
@@ -199,23 +182,14 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
       ).length,
     [fishList],
   );
-  const commonGold = useMemo(
-    () => commonSellable.reduce((sum, f) => sum + effectiveFishSellGold(f, nowTick, g).finalGold, 0),
-    [commonSellable, nowTick, g],
-  );
-  const rareDownGold = useMemo(
-    () => rareDownSellable.reduce((sum, f) => sum + effectiveFishSellGold(f, nowTick, g).finalGold, 0),
-    [rareDownSellable, nowTick, g],
-  );
   const allUnlockedGold = useMemo(
-    () => sellableUnlocked.reduce((sum, f) => sum + effectiveFishSellGold(f, nowTick, g).finalGold, 0),
-    [sellableUnlocked, nowTick, g],
+    () => unlockedFish.reduce((sum, f) => sum + effectiveFishSellGold(f, nowTick, g).finalGold, 0),
+    [unlockedFish, nowTick, g],
   );
   const allUnlockedGems = useMemo(
-    () => sellableUnlocked.reduce((sum, f) => sum + (f.priceGems ?? 0), 0),
-    [sellableUnlocked],
+    () => unlockedFish.reduce((sum, f) => sum + (f.priceGems ?? 0), 0),
+    [unlockedFish],
   );
-  const hotBagCount = useMemo(() => fishList.filter((f) => Boolean(hotFish.byId[f.id])).length, [fishList, hotFish]);
   const mutatedCount = useMemo(() => fishList.filter((f) => Boolean(f.mutation)).length, [fishList]);
   const crownCount = useMemo(() => fishList.filter((f) => Boolean(f.crown)).length, [fishList]);
   const lockedCount = useMemo(() => fishList.filter((f) => Boolean(f.locked)).length, [fishList]);
@@ -223,8 +197,7 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
   // Lọc & sắp xếp Giỏ Cá
   const filteredBag = useMemo(() => {
     const list = fishList.filter((f) => {
-      if (bagFilter === 'sellable') return !f.locked && !f.isSuperRare && f.rarity !== 'mythic';
-      if (bagFilter === 'hot') return Boolean(hotFish.byId[f.id]);
+      if (bagFilter === 'unlocked') return !f.locked;
       if (bagFilter === 'mutated') return Boolean(f.mutation);
       if (bagFilter === 'crown') return Boolean(f.crown);
       if (bagFilter === 'locked') return Boolean(f.locked);
@@ -243,7 +216,7 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
       if (priceB !== priceA) return priceB - priceA;
       return b.caughtAt - a.caughtAt;
     });
-  }, [fishList, bagFilter, bagSort, hotFish, nowTick, g]);
+  }, [fishList, bagFilter, bagSort, nowTick, g]);
 
   // Thống kê & lọc Cẩm Nang toàn bộ loài cá (6 thế giới + 4 mùa)
   const discoveredCount = useMemo(
@@ -283,45 +256,50 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
         if (compSub.startsWith('z') && f.zoneId !== Number(compSub.slice(1))) return false;
       }
 
+      if (compWeather !== 'all') {
+        const z = f.zoneId > 0 ? ZONE_BY_ID[f.zoneId] : null;
+        const spMapId: FishingMapId = z?.mapId ?? curMapId;
+        const spW = getEffectiveWeather(spMapId, nowTick, isNight(nowTick));
+        const ev = evaluateSpeciesWeather(f, spW.id, spW.isNightNow);
+        if (compWeather === 'active_now') {
+          if (!ev.canSpawn) return false;
+          if (f.season && f.season !== liveSeason.id) return false;
+        } else if (compWeather === 'night') {
+          if (!f.nightOnly) return false;
+        } else if (compWeather === 'day') {
+          if (!f.dayOnly) return false;
+        } else {
+          const reqs = f.requiredWeathers?.length ? f.requiredWeathers : f.rainOnly ? ['rain', 'storm'] : [];
+          const prefs = f.preferredWeathers ?? [];
+          if (!reqs.includes(compWeather) && !prefs.includes(compWeather)) return false;
+        }
+      }
+
       if (q) {
         const z = f.zoneId > 0 ? ZONE_BY_ID[f.zoneId] : null;
-        const hay = normalizeSearch(`${f.name} ${f.desc} ${z?.name ?? ''} ${f.season ? SEASON_SHORT[f.season] : ''}`);
+        const evHint = evaluateSpeciesWeather(f, curMapWeather.id, curMapWeather.isNightNow).hint;
+        const hay = normalizeSearch(`${f.name} ${f.desc} ${z?.name ?? ''} ${f.season ? SEASON_SHORT[f.season] : ''} ${evHint}`);
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [compWorld, compSub, compRarity, compCaught, compSearch, bestMap, bagSpeciesCount]);
+  }, [
+    compWorld,
+    compSub,
+    compRarity,
+    compCaught,
+    compWeather,
+    compSearch,
+    bestMap,
+    bagSpeciesCount,
+    curMapId,
+    curMapWeather.id,
+    curMapWeather.isNightNow,
+    liveSeason.id,
+    nowTick,
+  ]);
 
-  // Hành động bán cá & khóa cá
-  const handleSell = (f: CaughtFish) => {
-    const fishId = f.id;
-    act((st) => {
-      const res = sellFish(st, f.uuid, nowTick);
-      sfx.coin();
-      useGame.getState().toast(res.msg, 'ok');
-    });
-    useGame.getState().saveNow();
-    void pushAll();
-    void removeFishFromChestIfPresent(fishId, 1);
-  };
-
-  const handleSellBulkMode = (mode: 'common' | 'rare_down' | 'all') => {
-    if (mode === 'all' && riskyUnlocked.length > 0) {
-      const ok = window.confirm(
-        `⚠️ Trong giỏ đang có ${riskyUnlocked.length} con cá Sử Thi / Huyền Thoại / Đột Biến / Vương Miện CHƯA KHÓA!\n\nBạn có chắc chắn muốn bán TẤT CẢ ${sellableUnlocked.length} con cá chưa khóa không?\n(Mẹo: Hủy và bấm "🔒 Khóa Quý/Đột Biến" trước để bảo vệ an toàn.)`,
-      );
-      if (!ok) return;
-    }
-    act((st) => {
-      const res = sellAllUnlockedFish(st, true, nowTick, mode);
-      sfx.coin();
-      useGame.getState().toast(res.msg, 'ok');
-    });
-    useGame.getState().saveNow();
-    void pushAll();
-    void refreshChest({ quiet: true, skipSync: true });
-  };
-
+  // Khóa bảo vệ cá quý
   const handleLockValuable = () => {
     const res = apply((st) => lockValuableFish(st));
     if (!res) return;
@@ -373,45 +351,6 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
       sfx.click();
       useGame.getState().toast(locked ? `🔒 Đã khóa ${f.name}` : `🔓 Đã mở khóa ${f.name}`);
     });
-    useGame.getState().saveNow();
-    void pushAll();
-  };
-
-  // Phase 4: Thợ Định Giá Cá (Appraiser)
-  const appraiseTarget = useMemo(
-    () => (appraiseUuid ? fishList.find((x) => x.uuid === appraiseUuid) ?? null : null),
-    [appraiseUuid, fishList],
-  );
-
-  const handleOpenAppraise = (f: CaughtFish) => {
-    sfx.click();
-    setAppraiseUuid(f.uuid);
-    setAppraiseReveal(null);
-  };
-
-  const handleRunAppraise = () => {
-    if (!appraiseTarget) return;
-    const res = apply((st, now) => appraiseFish(st, appraiseTarget.uuid, now));
-    if (!res) return;
-    if (!res.ok) {
-      useGame.getState().toast(res.msg, 'err');
-      return;
-    }
-    if (res.improved || res.newMutation) sfx.levelUp();
-    else sfx.coin();
-    setAppraiseReveal({
-      seq: Date.now(),
-      prevCm: res.prevCm ?? appraiseTarget.cm,
-      nextCm: res.fish?.cm ?? appraiseTarget.cm,
-      prevPriceGold: res.prevPriceGold ?? appraiseTarget.priceGold,
-      nextPriceGold: res.fish?.priceGold ?? appraiseTarget.priceGold,
-      improved: Boolean(res.improved),
-      newSizeTier: Boolean(res.newSizeTier),
-      newMutation: res.newMutation,
-      newMoment: res.newMoment,
-      msg: res.msg,
-    });
-    useGame.getState().toast(res.msg, 'ok');
     useGame.getState().saveNow();
     void pushAll();
   };
@@ -469,7 +408,7 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
               setMainTab('bag');
             }}
           >
-            <span>🧺 Giỏ Cá & Bán Cá</span>
+            <span>🧺 Giỏ Cá</span>
             <em className="fb-tab-count">{totalCount}</em>
           </button>
           <button
@@ -518,34 +457,26 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
       </header>
 
       {/* ========================================================================
-          TAB 1: GIỎ CÁ & BÁN CÁ
+          TAB 1: GIỎ CÁ (LƯU TRỮ, KHÓA BẢO VỆ & THẢ THỦY CUNG — BÁN CÁ TẠI CHỢ CÁ CÔ TƯ!)
          ======================================================================== */}
       {mainTab === 'bag' && (
         <div className="fb-section">
-          {/* Banner Triều Vàng Chợ Nổi (+35% Vàng bán cá!) */}
-          {goldenTide.active && (
-            <div className="fb-tide-banner">
-              <div className="fb-tide-left">
-                <b>🪙 Triều Vàng: +35% Vàng bán cá</b>
-              </div>
-              <span className="fb-tide-time">⏱ {formatEventCountdown(goldenTide.remainingMs)}</span>
-            </div>
-          )}
-
-          {/* Quầy Thu Mua Cá: 2-Row Clean Trade Action Bar */}
+          {/* Thanh quản lý Kho Cá sạch gọn + 1 nút duy nhất sang Chợ Cá Cô Tư */}
           <div className="fb-trade-counter">
-            {/* Row 1: Summary + Quick Lock + Shop Jump */}
             <div className="fb-trade-row1">
               <div className="fb-trade-metrics">
                 <span className={`fb-trade-stat ${totalCount >= bagCapacity * 0.85 ? 'near-full' : ''}`}>
-                  📦 Kho: <b>{totalCount}/{bagCapacity}</b>
+                  📦 Sức chứa: <b>{totalCount}/{bagCapacity}</b>
                 </span>
                 <span className="fb-trade-dot" aria-hidden="true">·</span>
                 <span className="fb-trade-stat">
-                  💰 Giá trị mở khóa:{' '}
+                  🔒 Đang khóa: <b>{lockedCount}</b>
+                </span>
+                <span className="fb-trade-dot" aria-hidden="true">·</span>
+                <span className="fb-trade-stat">
+                  💰 Ước tính mở khóa:{' '}
                   <b className="c-amber">🪙 {fmt(allUnlockedGold)}</b>
                   {allUnlockedGems > 0 && <b className="c-sky"> + 💎 {fmt(allUnlockedGems)}</b>}
-                  {goldenTide.active && allUnlockedGold > 0 && <span className="fb-tide-mini">+35%</span>}
                 </span>
               </div>
 
@@ -561,93 +492,21 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
                 </button>
                 <button
                   type="button"
-                  className="fb-shop-jump-btn"
+                  className="fb-smart-btn market-jump"
+                  style={{
+                    background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(20, 184, 166, 0.3))',
+                    borderColor: 'rgba(103, 232, 249, 0.6)',
+                    color: '#ecfeff',
+                  }}
                   onClick={() => {
                     sfx.open();
-                    bus.emit('panel', 'fishing');
+                    bus.emit('panel', 'fishmarket');
                   }}
-                  title="Quay lại Tiệm Câu Cá Ông Năm mua mồi & nâng cấp cần"
+                  title="Tới Chợ Cá Cô Tư — Cửa hàng cố định chuyên cân bán & định giá cá"
                 >
-                  🎣 Tiệm Ông Năm
+                  🐟 Tới Chợ Cá Bán &amp; Định Giá →
                 </button>
               </div>
-            </div>
-
-            {/* Row 2: 3 Crystal-Clear 1-Click Sell Buttons with Exact Gold Preview */}
-            <div className="fb-trade-row2">
-              <button
-                type="button"
-                className="fb-sell-tier safe"
-                disabled={commonSellable.length === 0}
-                onClick={() => handleSellBulkMode('common')}
-                title="Bán nhanh toàn bộ cá Thường chưa khóa (an toàn, chừa cá Đột Biến & Vương Miện)"
-              >
-                <span className="fb-st-lbl">🪙 Bán Thường</span>
-                <b className="fb-st-val">
-                  {commonSellable.length} con · +🪙 {fmt(commonGold)}
-                </b>
-              </button>
-
-              <button
-                type="button"
-                className="fb-sell-tier rare"
-                disabled={rareDownSellable.length === 0}
-                onClick={() => handleSellBulkMode('rare_down')}
-                title="Bán cá Thường & Hiếm chưa khóa (chừa Sử Thi+, Đột Biến & Vương Miện)"
-              >
-                <span className="fb-st-lbl">💰 Bán Hiếm↓</span>
-                <b className="fb-st-val">
-                  {rareDownSellable.length} con · +🪙 {fmt(rareDownGold)}
-                </b>
-              </button>
-
-              <button
-                type="button"
-                className="fb-sell-tier all"
-                disabled={sellableUnlocked.length === 0}
-                onClick={() => handleSellBulkMode('all')}
-                title="Bán tất cả cá chưa khóa (tự động giữ cá Thần Thoại và hỏi xác nhận nếu còn cá quý)"
-              >
-                <span className="fb-st-lbl">🔥 Bán Hết Mở Khóa</span>
-                <b className="fb-st-val">
-                  {sellableUnlocked.length} con · +🪙 {fmt(allUnlockedGold)}
-                  {allUnlockedGems > 0 ? ` +💎${fmt(allUnlockedGems)}` : ''}
-                </b>
-              </button>
-            </div>
-          </div>
-
-          {/* Compact HOT Fish Strip */}
-          <div className="fb-hot-strip">
-            <div className="fb-hot-head">
-              <div className="fb-hot-title">
-                <span className="fb-hot-pill">🔥 CÁ HOT ×1.85–2.2</span>
-                <div className="fb-hot-list">
-                  {hotFish.offers.map((o) => {
-                    const ownedCnt = bagSpeciesCount[o.species.id] ?? 0;
-                    return (
-                      <button
-                        key={o.species.id}
-                        type="button"
-                        className={`fb-hot-chip ${ownedCnt > 0 ? 'has-fish' : ''}`}
-                        onClick={() => {
-                          if (ownedCnt > 0) {
-                            sfx.click();
-                            setBagFilter('hot');
-                          }
-                        }}
-                        title={ownedCnt > 0 ? 'Bấm để lọc Cá HOT trong kho' : `${o.species.name} đang nhân ×${o.mult}`}
-                      >
-                        <span>{o.species.emoji}</span>
-                        <b>{o.species.name}</b>
-                        <em className="fb-hot-mult">×{o.mult.toFixed(2).replace(/0$/, '')}</em>
-                        {ownedCnt > 0 && <i className="fb-hot-own">{ownedCnt}</i>}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-              <span className="fb-hot-timer">⏱ {formatLongCountdown(hotFish.msLeft)}</span>
             </div>
           </div>
 
@@ -657,8 +516,7 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
               {(
                 [
                   { id: 'all', label: `Tất cả (${totalCount})`, cls: '' },
-                  { id: 'sellable', label: `🪙 Có thể bán (${sellableUnlocked.length})`, cls: '' },
-                  { id: 'hot', label: `🔥 Cá HOT (${hotBagCount})`, cls: 'is-coral' },
+                  { id: 'unlocked', label: `🔓 Chưa khóa (${unlockedFish.length})`, cls: '' },
                   { id: 'mutated', label: `✨ Đột Biến (${mutatedCount})`, cls: 'is-mut' },
                   { id: 'crown', label: `👑 Vương Miện (${crownCount})`, cls: 'is-lantern' },
                   { id: 'locked', label: `🔒 Đang khóa (${lockedCount})`, cls: '' },
@@ -701,14 +559,14 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
             </div>
           </div>
 
-          {/* Clean High-Contrast Fish Cards */}
+          {/* Clean High-Contrast Fish Cards (Storage, Lock & Aquarium only) */}
           {filteredBag.length === 0 ? (
             <div className="fb-empty">
               <span className="fb-empty-icon">🐟</span>
               <b>{totalCount === 0 ? 'Giỏ cá đang trống' : 'Không có cá nào khớp bộ lọc'}</b>
               <p>
                 {totalCount === 0
-                  ? 'Ra bờ thả câu rồi mang cá về Quầy Thu Mua bán lấy Vàng nhé!'
+                  ? 'Ra bờ thả câu để sưu tầm cá vào Giỏ Cá, Cẩm Nang và Thủy Cung nhé!'
                   : 'Chọn bộ lọc khác để xem các con cá còn lại trong giỏ.'}
               </p>
             </div>
@@ -722,13 +580,11 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
                 const mutDef = f.mutation ? FISH_MUTATIONS[f.mutation] : undefined;
                 const mutStyle = f.mutation ? MUTATION_VISUAL_STYLES[f.mutation] : undefined;
                 const sellCalc = effectiveFishSellGold(f, nowTick, g);
-                const hotOffer = hotFish.byId[f.id];
-                const appraisedCount = f.appraisedCount ?? 0;
 
                 return (
                   <article
                     key={f.uuid}
-                    className={`fb-card ${f.locked ? 'is-locked' : ''} ${f.isSuperRare ? 'is-mythic' : ''} ${mutDef ? 'is-mutated' : ''} ${hotOffer ? 'is-hot' : ''}`}
+                    className={`fb-card ${f.locked ? 'is-locked' : ''} ${f.isSuperRare ? 'is-mythic' : ''} ${mutDef ? 'is-mutated' : ''}`}
                     style={{
                       ['--rc' as string]: mutDef ? mutDef.color : rarCol,
                       ['--mg' as string]: mutDef ? mutDef.glow : rarCol,
@@ -741,11 +597,6 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
                         {RARITY_LABELS[rarKey] ?? FISH_RARITY_NAME[rarKey] ?? rarKey}
                       </span>
                       <div className="fb-card-tags">
-                        {hotOffer && (
-                          <span className="fb-hot-tag" title={`Cá HOT Chợ Nổi — nhân ×${hotOffer.mult} giá bán!`}>
-                            🔥 ×{hotOffer.mult.toFixed(1)}
-                          </span>
-                        )}
                         {f.crown === 'king' && (
                           <span className="fb-crown-tag king" title="Vương Miện Vàng — Top 8% lớn nhất loài!">
                             👑 Vàng
@@ -757,7 +608,7 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
                           </span>
                         )}
                         {inTank && <span className="fb-tank-tag">🐠 Bể</span>}
-                        {!hotOffer && !f.crown && !inTank && f.locked && (
+                        {!f.crown && !inTank && f.locked && (
                           <span className="fb-lock-tag">🔒 Khóa</span>
                         )}
                       </div>
@@ -773,13 +624,13 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
                       )}
                     </div>
 
-                    <div className="fb-info" title={`${f.zoneName}${seasonDef ? ` · ${seasonDef.name}` : ''} · Định giá ${appraisedCount}/5`}>
+                    <div className="fb-info" title={`${f.zoneName}${seasonDef ? ` · ${seasonDef.name}` : ''}`}>
                       <h4 className="fb-name">{f.name}</h4>
                       <div className="fb-metrics-price">
                         <span className="fb-size-inline">
                           {f.cm}cm · {f.kg}kg{f.perfectHook ? ' · ⚡' : ''}
                         </span>
-                        <span className="fb-price">
+                        <span className="fb-price" title="Giá tham khảo tại Chợ Cá Cô Tư">
                           {sellCalc.finalGold > 0 && (f.priceGems ?? 0) > 0 ? (
                             <span className="fb-price-gold">
                               <b className="c-amber">🪙 {fmt(sellCalc.finalGold)}</b>
@@ -788,58 +639,31 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
                           ) : (f.priceGems ?? 0) > 0 ? (
                             <b className="c-sky">💎 {fmt(f.priceGems!)}</b>
                           ) : (
-                            <span className="fb-price-gold">
-                              <b className="c-amber">🪙 {fmt(sellCalc.finalGold)}</b>
-                              {sellCalc.bonusGold > 0 && (
-                                <span
-                                  className="fb-tide-mini"
-                                  title={`Giá gốc ${fmt(sellCalc.baseGold)}${sellCalc.goldenTideActive ? ' + 35% Triều Vàng' : ''}${sellCalc.hotFishMult > 1 ? ` · 🔥 HOT ×${sellCalc.hotFishMult}` : ''}${rodEnchant?.goldBonus ? ` + ${Math.round(rodEnchant.goldBonus * 100)}% ${rodEnchant.name}` : ''}`}
-                                >
-                                  +{Math.round((sellCalc.bonusGold / Math.max(1, sellCalc.baseGold)) * 100)}%
-                                </span>
-                              )}
-                            </span>
+                            <b className="c-amber">🪙 {fmt(sellCalc.finalGold)}</b>
                           )}
                         </span>
                       </div>
                     </div>
 
-                    {/* Single Compact Icon Action Row: 🔒 · ⚖️ · 🏛️ · Bán */}
+                    {/* Hành động Kho Cá gọn gàng: Khóa bảo vệ & Thả Thủy Cung (Bán cá tại Chợ Cá!) */}
                     <div className="fb-card-foot-compact">
                       <button
                         type="button"
                         className={`fb-icon-btn lock ${f.locked ? 'on' : ''}`}
+                        style={{ flex: 1, width: 'auto', padding: '0 8px', gap: 4, fontSize: 11.5, fontWeight: 800 }}
                         onClick={() => handleToggleLock(f)}
                         title={f.locked ? 'Đang khóa — bấm để mở khóa' : 'Khóa bảo vệ'}
-                        aria-label={f.locked ? 'Mở khóa cá' : 'Khóa cá'}
                       >
-                        {f.locked ? '🔒' : '🔓'}
-                      </button>
-                      <button
-                        type="button"
-                        className="fb-icon-btn appraise"
-                        onClick={() => handleOpenAppraise(f)}
-                        title={`Định Giá Cá (${appraisedCount}/5 lượt)`}
-                        aria-label="Định giá cá"
-                      >
-                        ⚖️
+                        {f.locked ? '🔒 Đã khóa' : '🔓 Khóa'}
                       </button>
                       <button
                         type="button"
                         className={`fb-icon-btn museum ${inTank ? 'in' : ''}`}
+                        style={{ flex: 1, width: 'auto', padding: '0 8px', gap: 4, fontSize: 11.5, fontWeight: 800 }}
                         onClick={() => handleQuickAddToMuseum(f)}
                         title={inTank ? 'Đang trong Thủy Cung — bấm để xem' : 'Thả vào Thủy Cung'}
-                        aria-label={inTank ? 'Xem trong Thủy Cung' : 'Thả vào Thủy Cung'}
                       >
-                        🏛️
-                      </button>
-                      <button
-                        type="button"
-                        className="fb-sell-btn"
-                        disabled={f.locked}
-                        onClick={() => handleSell(f)}
-                      >
-                        {f.locked ? '🔒 Khóa' : 'Bán'}
+                        {inTank ? '🏛️ Trong Bể' : '🏛️ Thủy Cung'}
                       </button>
                     </div>
                   </article>
@@ -855,20 +679,152 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
          ======================================================================== */}
       {mainTab === 'compendium' && (
         <div className="fb-section">
-          {/* Progress Header */}
+          {/* Progress Header + Live Weather & Guide Toggle */}
           <div className="fb-progress-card">
             <div className="fb-progress-top">
               <h3>📖 Cẩm Nang Cá</h3>
-              <div className="fb-progress-num">
-                <b>
-                  {discoveredCount}/{ALL_FISH_SPECIES.length} loài · {discoveryPctLabel}%
-                </b>
+              <div className="fb-progress-actions">
+                <button
+                  type="button"
+                  className={`fb-wguide-btn ${showWeatherGuide ? 'on' : ''}`}
+                  onClick={() => {
+                    sfx.click();
+                    setShowWeatherGuide((v) => !v);
+                  }}
+                >
+                  🌦️ {showWeatherGuide ? 'Ẩn Hướng Dẫn Thời Tiết' : 'Hướng Dẫn Thời Tiết & Xuất Hiện Cá'}
+                </button>
+                <div className="fb-progress-num">
+                  <b>
+                    {discoveredCount}/{ALL_FISH_SPECIES.length} loài · {discoveryPctLabel}%
+                  </b>
+                </div>
               </div>
             </div>
             <div className="fb-progress-track">
               <div className="fb-progress-fill" style={{ width: `${discoveryBarPct}%` }} />
             </div>
+
+            <div className="fb-live-weather-strip">
+              <span className="fb-lw-now" style={{ color: curMapWeather.def.color }}>
+                <b>
+                  {curMapWeather.displayEmoji} {curMapWeather.displayName}
+                </b>{' '}
+                tại {MAP_DISPLAY_NAME[curMapId]} (còn {curMapWeather.remainingText})
+              </span>
+              <span className="fb-lw-eff">{curMapWeather.def.summary}</span>
+              <span className="fb-lw-next">
+                Tiếp: {curMapWeather.nextDisplayEmoji} {curMapWeather.nextDisplayName} · {liveSeason.emoji} {liveSeason.name}
+              </span>
+            </div>
           </div>
+
+          {/* 🌦️ HƯỚNG DẪN CHI TIẾT THỜI TIẾT, GIÓ, NGÀY/ĐÊM & KHÍ HẬU 6 THẾ GIỚI */}
+          {showWeatherGuide && (
+            <section className="fb-wguide-panel" aria-label="Hướng dẫn thời tiết và xuất hiện cá">
+              <div className="fb-wguide-head">
+                <div>
+                  <h4>🌦️ Hướng Dẫn Thời Tiết, Gió &amp; Quy Luật Xuất Hiện Cá</h4>
+                  <p>
+                    Mỗi bản đồ có khí hậu riêng và tự đổi thời tiết mỗi <b>4 phút</b> (kết hợp chu kỳ Ngày/Đêm 12 phút &amp; 4 Mùa 2 giờ).
+                    Loài có nhãn <b>Chỉ [...]</b> chỉ xuất hiện khi đúng thời tiết/giờ; loài có nhãn <b>Ưa [...] (×2)</b> sẽ tăng gấp đôi tỉ lệ cắn khi gặp thời tiết yêu thích!
+                  </p>
+                </div>
+              </div>
+
+              <div className="fb-wguide-grid">
+                {WEATHER_ORDER.map((wid) => {
+                  const wd = WEATHERS[wid];
+                  const isNow = curMapWeather.id === wid;
+                  return (
+                    <div
+                      key={wid}
+                      className={`fb-wguide-card ${isNow ? 'is-now' : ''}`}
+                      style={{ ['--wc' as string]: wd.color }}
+                    >
+                      <div className="fb-wgc-top">
+                        <b>
+                          {wd.emoji} {wd.name}
+                          {wd.auroraName ? ` / ${wd.auroraName}` : ''}
+                        </b>
+                        {isNow && <span className="fb-wgc-live">ĐANG DIỄN RA</span>}
+                      </div>
+                      <div className="fb-wgc-stats">
+                        <span>⏱ Cắn {wd.biteMult < 1 ? `${Math.round((wd.biteMult - 1) * 100)}%` : wd.biteMult > 1 ? `+${Math.round((wd.biteMult - 1) * 100)}%` : 'Chuẩn'}</span>
+                        <span>✨ Hiếm +{Math.round((wd.rareMult - 1) * 100)}%</span>
+                        <span>📏 Cỡ +{Math.round(wd.sizeBonus * 100)}%</span>
+                        <span>🧬 ĐB ×{wd.mutationMult}</span>
+                        <span>⚡ Khó +{Math.round(wd.diffBonus * 100)}%</span>
+                      </div>
+                      <p className="fb-wgc-desc">{wd.guideDesc}</p>
+                      <div className="fb-wgc-fish">
+                        <b>Cá tiêu biểu:</b> {wd.fishHint}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="fb-wguide-extra">
+                <div className="fb-wguide-box">
+                  <h5>🗺️ Khí Hậu Đặc Trưng 6 Thế Giới</h5>
+                  <ul>
+                    {(Object.keys(MAP_CLIMATE_PROFILES) as FishingMapId[]).map((mid) => {
+                      const prof = MAP_CLIMATE_PROFILES[mid];
+                      const mw = getEffectiveWeather(mid, nowTick, isNight(nowTick));
+                      return (
+                        <li key={mid}>
+                          <b>{MAP_DISPLAY_NAME[mid]}</b> ({prof.label}) — Đang:{' '}
+                          <span style={{ color: mw.def.color }}>
+                            {mw.displayEmoji} {mw.displayName}
+                          </span>
+                          . {prof.desc}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+
+                <div className="fb-wguide-box">
+                  <h5>🌦️ Quy Luật Thời Tiết Ngẫu Nhiên Toàn Thế Giới</h5>
+                  <ul>
+                    <li>
+                      <b>🔄 Chu kỳ tự động:</b> Mỗi thế giới tự động đổi thời tiết ngẫu nhiên đồng bộ mỗi 4 phút — theo dõi thanh thời tiết trên HUD hoặc Hải Đồ <b>[M]</b>.
+                    </li>
+                    <li>
+                      <b>⛈️ Giông Bão:</b> Mở khóa đồng thời cá Bão, cá Mưa và cá Gió, đồng thời tăng mạnh tỉ lệ cá hiếm &amp; kích thước!
+                    </li>
+                    <li>
+                      <b>🌫️ Sương Mù:</b> Cho phép nhiều loài cá <b>🌙 Ban Đêm</b> ló dạng ngay cả vào ban ngày.
+                    </li>
+                  </ul>
+                  <p className="fb-wguide-tip">
+                    💡 <b>Mẹo hay:</b> Nếu cần săn loài cá yêu cầu thời tiết riêng, hãy mở Hải Đồ <b>[M]</b> để xem thời tiết đang diễn ra và thời tiết kế tiếp ở cả 6 Thế Giới!
+                  </p>
+                </div>
+              </div>
+
+              <div className="fb-wguide-box">
+                <h5>🎣 Quy Luật Cắn Câu &amp; 6 Tình Huống Thực Tế Khi Thả Cần</h5>
+                <div className="fb-wguide-grid" style={{ marginTop: 6 }}>
+                  {FISHING_SCENARIO_GUIDE.map((sc) => (
+                    <div key={sc.id} className="fb-wguide-card" style={{ ['--wc' as string]: '#38bdf8' }}>
+                      <div className="fb-wgc-top">
+                        <b>
+                          {sc.emoji} {sc.title}
+                        </b>
+                        <span className="fb-wgc-live">{sc.tag}</span>
+                      </div>
+                      <p className="fb-wgc-desc">{sc.desc}</p>
+                      <div className="fb-wgc-fish">
+                        <b>💡 Mẹo:</b> {sc.tip}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* 2-Level Compendium Filter Bar */}
           <div className="fb-comp-filters-2lvl">
@@ -956,6 +912,26 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
                 >
                   Chưa bắt ({ALL_FISH_SPECIES.length - discoveredCount})
                 </button>
+              </div>
+            </div>
+
+            {/* Row 1c: Bộ lọc Thời Tiết & Giờ */}
+            <div className="fb-comp-row2">
+              <span className="fb-comp-sub-lbl">Thời tiết:</span>
+              <div className="fb-pills">
+                {COMP_WEATHER_TABS.map((wt) => (
+                  <button
+                    key={wt.id}
+                    type="button"
+                    className={`fb-pill sm ${compWeather === wt.id ? 'on' : ''}`}
+                    onClick={() => {
+                      sfx.click();
+                      setCompWeather(wt.id);
+                    }}
+                  >
+                    {wt.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -1112,7 +1088,18 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
                             {zoneDef ? `${zoneDef.emoji} V${zoneDef.id}` : 'Mọi vùng'}
                             {f.season ? ` · ${SEASON_SHORT[f.season]}` : ''}
                             {f.nightOnly ? ' · 🌙' : ''}
-                            {f.rainOnly ? ' · 🌧️' : ''}
+                            {f.dayOnly ? ' · ☀️' : ''}
+                            {(f.requiredWeathers?.includes('storm') || f.rainOnly) && !f.requiredWeathers?.includes('rain') && !f.requiredWeathers?.includes('windy') && !f.requiredWeathers?.includes('fog')
+                              ? ' · ⛈️'
+                              : f.requiredWeathers?.includes('rain') || f.rainOnly
+                                ? ' · 🌧️'
+                                : f.requiredWeathers?.includes('windy')
+                                  ? ' · 🍃'
+                                  : f.requiredWeathers?.includes('fog')
+                                    ? ' · 🌫️'
+                                    : f.preferredWeathers?.length
+                                      ? ` · ${WEATHERS[f.preferredWeathers[0]].emoji}`
+                                      : ''}
                           </b>
                         </div>
                       </div>
@@ -1172,6 +1159,12 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
             ? 100
             : Math.min(100, Math.round((starInfo.count / Math.max(1, starInfo.nextAt)) * 100));
 
+        const spMapId: FishingMapId = zoneDef?.mapId ?? curMapId;
+        const spLiveWeather = getEffectiveWeather(spMapId, nowTick, isNight(nowTick));
+        const spWeatherEval = evaluateSpeciesWeather(sp, spLiveWeather.id, spLiveWeather.isNightNow);
+        const spSeasonOk = !sp.season || sp.season === liveSeason.id;
+        const spCanCatchNow = spWeatherEval.canSpawn && spSeasonOk;
+
         return (
           <div
             className="fb-modal-backdrop"
@@ -1207,10 +1200,30 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
                     {caught ? '✓ Đã khám phá' : 'Chưa bắt được'}
                   </span>
                   {sp.season && <span className="fb-req-pill season">{SEASON_SHORT[sp.season]}</span>}
-                  {sp.nightOnly && <span className="fb-req-pill night">🌙 Ban Đêm</span>}
-                  {sp.rainOnly && <span className="fb-req-pill rain">🌧️ Trời Mưa</span>}
+                  {spWeatherEval.badges.map((b, idx) => (
+                    <span
+                      key={idx}
+                      className={`fb-req-pill ${b.kind === 'night' ? 'night' : b.kind === 'req' ? 'rain' : 'weather-pref'}`}
+                    >
+                      {b.text}
+                    </span>
+                  ))}
                   {timedZone && <span className="fb-req-pill timed">⏳ Khung Giờ</span>}
                 </div>
+              </div>
+
+              <div className={`fb-spec-weather-box ${spCanCatchNow ? 'ready' : 'wait'}`}>
+                <div className="fb-swb-top">
+                  <b>
+                    {spCanCatchNow
+                      ? `✅ Đang đúng điều kiện xuất hiện (${spLiveWeather.displayEmoji} ${spLiveWeather.displayName})`
+                      : `⏳ Hiện tại chưa xuất hiện (${spLiveWeather.displayEmoji} ${spLiveWeather.displayName} · đổi sau ${spLiveWeather.remainingText})`}
+                  </b>
+                </div>
+                <small>
+                  🌦️ Tập tính thời tiết: {spWeatherEval.hint}
+                  {sp.season ? ` · Mùa: ${SEASONS[sp.season]?.name ?? sp.season}` : ''}
+                </small>
               </div>
 
               <p className="fb-specimen-desc">{sp.desc}</p>
@@ -1310,159 +1323,7 @@ export function FishBagView({ onClose }: { onClose?: () => void } = {}) {
         );
       })()}
 
-      {/* ========================================================================
-          MODAL: ⚖️ THỢ ĐỊNH GIÁ CÁ (FISH APPRAISER)
-         ======================================================================== */}
-      {appraiseTarget && (() => {
-        const cost = appraiseFishCost(appraiseTarget);
-        const rarKey = appraiseTarget.isSuperRare ? 'mythic' : appraiseTarget.rarity ?? 'common';
-        const rarCol = FISH_RARITY_COLOR[rarKey] ?? '#38bdf8';
-        const sellCalc = effectiveFishSellGold(appraiseTarget, nowTick, g);
-        const cmDiff = appraiseReveal
-          ? Math.round((appraiseReveal.nextCm - appraiseReveal.prevCm) * 10) / 10
-          : 0;
-        const goldDiff = appraiseReveal
-          ? appraiseReveal.nextPriceGold - appraiseReveal.prevPriceGold
-          : 0;
-        return (
-          <div
-            className="fb-modal-backdrop"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Thợ Định Giá Cá"
-            onClick={() => setAppraiseUuid(null)}
-          >
-            <div className="fb-appraise-modal" onClick={(e) => e.stopPropagation()}>
-              <div className="fb-appraise-head">
-                <h3>⚖️ Thợ Định Giá Cá</h3>
-                <button
-                  type="button"
-                  className="fb-modal-close"
-                  onClick={() => setAppraiseUuid(null)}
-                  aria-label="Đóng cửa sổ Định Giá"
-                >
-                  ✕
-                </button>
-              </div>
-
-              <div
-                className={`fb-appraise-stage ${appraiseReveal?.improved ? 'is-improved' : ''}`}
-                style={{ borderColor: `${rarCol}88` }}
-              >
-                {appraiseTarget.mutation && <MutationSparkleOverlay mutation={appraiseTarget.mutation} />}
-                <FishVisual fish={appraiseTarget} width={210} height={114} animated />
-                <div className="fb-appraise-stage-badges">
-                  <span className="fb-rar" style={{ color: rarCol, borderColor: `${rarCol}66` }}>
-                    <i className="fb-rar-dot" style={{ background: rarCol }} />
-                    {RARITY_LABELS[rarKey] ?? rarKey}
-                  </span>
-                  <span className="fb-zone-tag">{appraiseTarget.tierName}</span>
-                  {appraiseTarget.mutation && (
-                    <MutationBadge mutation={appraiseTarget.mutation} size="sm" showMult />
-                  )}
-                </div>
-              </div>
-
-              <div className="fb-appraise-stats">
-                <h4 className="fb-appraise-name">{appraiseTarget.name}</h4>
-                <div className="fb-appraise-metrics">
-                  <div>
-                    <span>Chiều dài</span>
-                    <b>{appraiseTarget.cm} cm</b>
-                  </div>
-                  <div>
-                    <span>Cân nặng</span>
-                    <b>{appraiseTarget.kg} kg</b>
-                  </div>
-                  <div>
-                    <span>Giá bán hiện tại</span>
-                    <b className="c-amber">
-                      {sellCalc.finalGold > 0 && (appraiseTarget.priceGems ?? 0) > 0
-                        ? `🪙 ${fmt(sellCalc.finalGold)} + 💎 ${fmt(appraiseTarget.priceGems!)}`
-                        : appraiseTarget.priceGems
-                          ? `💎 ${fmt(appraiseTarget.priceGems)}`
-                          : `🪙 ${fmt(sellCalc.finalGold)}`}
-                    </b>
-                  </div>
-                </div>
-              </div>
-
-              {appraiseReveal && (
-                <div
-                  key={appraiseReveal.seq}
-                  className={`fb-appraise-result ${appraiseReveal.improved || appraiseReveal.newMutation ? 'good' : 'neutral'}`}
-                >
-                  <div className="fb-appraise-res-row">
-                    <span>
-                      📏 {appraiseReveal.prevCm}cm → <b>{appraiseReveal.nextCm}cm</b>{' '}
-                      <em className={cmDiff >= 0 ? 'up' : 'down'}>
-                        ({cmDiff >= 0 ? `+${cmDiff}` : cmDiff}cm)
-                      </em>
-                    </span>
-                    <span>
-                      🪙 {fmt(appraiseReveal.prevPriceGold)} → <b>{fmt(appraiseReveal.nextPriceGold)}</b>{' '}
-                      <em className={goldDiff >= 0 ? 'up' : 'down'}>
-                        ({goldDiff >= 0 ? `+${fmt(goldDiff)}` : fmt(goldDiff)})
-                      </em>
-                    </span>
-                  </div>
-                  {appraiseReveal.newMutation && (
-                    <div className="fb-appraise-mut-pop">
-                      ✨ THỨC TỈNH {FISH_MUTATIONS[appraiseReveal.newMutation].emoji}{' '}
-                      {FISH_MUTATIONS[appraiseReveal.newMutation].name.toUpperCase()} (×
-                      {FISH_MUTATIONS[appraiseReveal.newMutation].priceMult} GIÁ)!
-                    </div>
-                  )}
-                  {appraiseReveal.newMoment && (
-                    <div className="fb-appraise-moment-row">
-                      <span>🏆 Đã lưu Khoảnh Khắc Vinh Danh mới!</span>
-                      <button
-                        type="button"
-                        className="fb-mini-link"
-                        onClick={() => {
-                          setAppraiseUuid(null);
-                          bus.emit('panel', 'moments');
-                        }}
-                      >
-                        📸 Mở Album
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <p className="fb-appraise-note" title="Kỷ lục cao nhất trong Cẩm Nang luôn được bảo toàn.">
-                Lượt <b>{appraiseTarget.appraisedCount ?? 0}/5</b> · Cỡ <b>0.75×–1.45×</b> · <b>24% Đột biến</b>
-              </p>
-
-              <div className="fb-appraise-actions">
-                <span className="fb-appraise-wallet">
-                  Số dư: <b className="c-amber">🪙 {fmt(g.gold)}</b>
-                </span>
-                <div className="fb-appraise-btns">
-                  <button
-                    type="button"
-                    className="fb-lock-btn"
-                    onClick={() => setAppraiseUuid(null)}
-                  >
-                    Đóng
-                  </button>
-                  <button
-                    type="button"
-                    className="fb-appraise-go"
-                    disabled={g.gold < cost || (appraiseTarget.appraisedCount ?? 0) >= 5}
-                    onClick={handleRunAppraise}
-                  >
-                    {(appraiseTarget.appraisedCount ?? 0) >= 5
-                      ? '✓ Đã đạt tối đa 5/5 lượt'
-                      : `✨ Định Giá Lại · 🪙 ${fmt(cost)}`}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      {/* Thợ Định Giá Cá đã được chuyển cố định sang Chợ Cá Cô Tư (FishMarketView) */}
     </div>
   );
 }
@@ -2414,12 +2275,15 @@ const FISH_BAG_CSS = `
   backdrop-filter: blur(6px);
   display: grid;
   place-items: center;
-  padding: 14px;
+  padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
 }
 .fb-appraise-modal {
-  width: min(490px, 100%);
-  max-height: 88vh;
+  width: min(490px, calc(100vw - 20px));
+  max-width: calc(100vw - 20px);
+  max-height: calc(92dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   border-radius: 20px;
   padding: 16px;
   background:
@@ -2906,9 +2770,12 @@ const FISH_BAG_CSS = `
 
 /* Specimen Detail Modal */
 .fb-specimen-modal {
-  width: min(520px, 100%);
-  max-height: 88vh;
+  width: min(520px, calc(100vw - 20px));
+  max-width: calc(100vw - 20px);
+  max-height: calc(92dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   border-radius: 20px;
   padding: 16px;
   background:
@@ -3188,6 +3055,127 @@ const FISH_BAG_CSS = `
   .fb-metrics-price { flex-wrap: wrap; gap: 4px; }
   .fb-trunc { max-width: 100%; }
 }
+.fb-progress-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fb-wguide-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  background: rgba(14, 165, 233, 0.18);
+  color: #e0f2fe;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+.fb-wguide-btn:hover { background: rgba(14, 165, 233, 0.3); transform: translateY(-1px); }
+.fb-wguide-btn.on { background: rgba(56, 189, 248, 0.38); border-color: #7dd3fc; color: #ffffff; }
+.fb-live-weather-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.62);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 11.5px;
+  color: #e2e8f0;
+}
+.fb-lw-eff { color: #cbd5e1; font-size: 11px; }
+.fb-lw-next { color: #94a3b8; font-size: 11px; }
+.fb-wguide-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  background: linear-gradient(155deg, rgba(15, 23, 42, 0.92), rgba(30, 41, 59, 0.88));
+  border: 1px solid rgba(56, 189, 248, 0.38);
+}
+.fb-wguide-head h4 { margin: 0 0 4px; font-size: 14px; color: #f8fafc; }
+.fb-wguide-head p { margin: 0; font-size: 12px; color: #cbd5e1; line-height: 1.45; }
+.fb-wguide-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+.fb-wguide-card {
+  padding: 9px 10px;
+  border-radius: 11px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid color-mix(in srgb, var(--wc, #38bdf8) 40%, rgba(148, 163, 184, 0.2));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.fb-wguide-card.is-now {
+  border-color: var(--wc, #38bdf8);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--wc, #38bdf8) 45%, transparent);
+}
+.fb-wgc-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12.5px; color: var(--wc, #f8fafc); }
+.fb-wgc-live {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--wc, #38bdf8) 28%, rgba(15, 23, 42, 0.8));
+  color: #ffffff;
+}
+.fb-wgc-stats { display: flex; flex-wrap: wrap; gap: 4px; font-size: 10.5px; color: #e2e8f0; }
+.fb-wgc-stats span {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(30, 41, 59, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+.fb-wgc-desc { margin: 0; font-size: 11.2px; color: #cbd5e1; line-height: 1.4; }
+.fb-wgc-fish { font-size: 11px; color: #bae6fd; line-height: 1.35; }
+.fb-wguide-extra {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+.fb-wguide-box {
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+.fb-wguide-box h5 { margin: 0 0 6px; font-size: 12.5px; color: #fde68a; }
+.fb-wguide-box ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; font-size: 11.3px; color: #cbd5e1; line-height: 1.4; }
+.fb-wguide-tip { margin: 8px 0 0; font-size: 11.3px; color: #a7f3d0; line-height: 1.4; }
+.fb-req-pill.weather-pref {
+  background: rgba(52, 211, 153, 0.2);
+  border: 1px solid rgba(52, 211, 153, 0.48);
+  color: #a7f3d0;
+}
+.fb-spec-weather-box {
+  padding: 8px 10px;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.8px;
+}
+.fb-spec-weather-box.ready {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+}
+.fb-spec-weather-box.wait {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  color: #fde68a;
+}
+.fb-spec-weather-box small { color: #e2e8f0; font-size: 11.2px; line-height: 1.4; }
+
 @media (max-height: 500px) {
   .fb-tabs,
   .fb-pills {

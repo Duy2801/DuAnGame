@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ONLINE, TURNSTILE_SITE_KEY } from '../services/config';
 import { USERNAME_RE, login, logout, pushAll, refreshBoards, useOnline } from '../services/online';
+import { devError, safeUiError } from '../services/safeError';
 import { Turnstile, type TurnstileHandle } from './Turnstile';
 
 /* ==================== Inline Crisp SVG Icons ==================== */
@@ -68,38 +69,6 @@ function IconCheck() {
   );
 }
 
-function IconCloud() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
-    </svg>
-  );
-}
-
-function IconUsers() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-      <circle cx="9" cy="7" r="4" />
-      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-    </svg>
-  );
-}
-
-function IconTrophy() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" />
-      <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" />
-      <path d="M4 22h16" />
-      <path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" />
-      <path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" />
-      <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" />
-    </svg>
-  );
-}
-
 function IconLogOut() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -114,10 +83,10 @@ function IconLogOut() {
 export function BoardSource({ offline }: { offline: string }) {
   const syncedAt = useOnline((s) => s.syncedAt);
   const [busy, setBusy] = useState(false);
-  if (!ONLINE) return <p className="muted small center">{offline}</p>;
+  if (!ONLINE) return offline ? <p className="muted small center">{offline}</p> : null;
   return (
     <p className="muted small center online-note">
-      <i className="online-dot" /> Người chơi thật · cập nhật {syncedAt ? new Date(syncedAt).toLocaleTimeString('vi-VN') : '…'} ·
+      <i className="online-dot" /> Cập nhật {syncedAt ? new Date(syncedAt).toLocaleTimeString('vi-VN') : '…'} ·
       <button
         type="button"
         className="link-btn"
@@ -143,7 +112,7 @@ export function AccountSection() {
   const handleLogout = async () => {
     if (
       !confirm(
-        `Đăng xuất khỏi tài khoản "${username || 'Cần thủ'}"?\n\nNhân vật cố định và toàn bộ tiến trình của bạn sẽ được lưu an toàn lên máy chủ đám mây.`,
+        `Đăng xuất khỏi tài khoản "${username || 'Cần thủ'}"?\n\nToàn bộ tiến trình của bạn đã được lưu an toàn.`,
       )
     ) {
       return;
@@ -152,9 +121,9 @@ export function AccountSection() {
     try {
       await logout();
     } catch (err) {
-      console.error(err);
+      devError(err);
       setLoggingOut(false);
-      alert('Đã xảy ra lỗi khi đăng xuất, vui lòng thử lại.');
+      alert('Không thể đăng xuất lúc này, vui lòng thử lại.');
     }
   };
 
@@ -168,21 +137,11 @@ export function AccountSection() {
             <IconUser />
           </div>
           <div className="ml-acct-meta">
-            <span className="ml-acct-eyebrow">{ONLINE ? 'TÀI KHOẢN ĐÁM MÂY' : 'CHẾ ĐỘ CỤC BỘ'}</span>
-            <b className="ml-acct-name">{ONLINE ? `@${username || 'angler'}` : 'Hồ Sơ Trên Máy'}</b>
+            <span className="ml-acct-eyebrow">{ONLINE ? 'TÀI KHOẢN' : 'HỒ SƠ'}</span>
+            <b className="ml-acct-name">{ONLINE ? `@${username || 'angler'}` : 'Hồ Sơ Cần Thủ'}</b>
           </div>
         </div>
-        <span className={`ml-acct-status ${ONLINE ? 'cloud' : 'local'}`}>
-          <i className="ml-acct-dot" />
-          {ONLINE ? 'Supabase Cloud' : 'Lưu cục bộ'}
-        </span>
       </div>
-
-      <p className="ml-acct-desc">
-        {ONLINE
-          ? 'Nhân vật đã gắn cố định với tài khoản đám mây. Toàn bộ tiến trình, tủ đồ và bộ sưu tập cá được tự động đồng bộ an toàn.'
-          : 'Nhân vật đã gắn cố định với hồ sơ trên thiết bị này. Tiến trình câu cá và tủ đồ được tự động lưu an toàn.'}
-      </p>
 
       {ONLINE && (
         <div className="ml-acct-actions">
@@ -193,7 +152,7 @@ export function AccountSection() {
             onClick={handleLogout}
           >
             <IconLogOut />
-            <span>{loggingOut ? 'Đang lưu & đăng xuất…' : '🚪 Đăng xuất'}</span>
+            <span>{loggingOut ? 'Đang đăng xuất…' : '🚪 Đăng xuất'}</span>
           </button>
         </div>
       )}
@@ -222,7 +181,10 @@ export interface AuthPanelProps {
 
 /** Thẻ đăng nhập / đăng ký hiện đại bằng kính mờ (frosted glass) đồng bộ Supabase */
 export function AuthPanel({ onAuthenticated, onStartGame }: AuthPanelProps) {
-  const { status, username, error, lockedUntil } = useOnline();
+  const status = useOnline((s) => s.status);
+  const username = useOnline((s) => s.username);
+  const error = useOnline((s) => s.error);
+  const lockedUntil = useOnline((s) => s.lockedUntil);
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [name, setName] = useState('');
   const [pass, setPass] = useState('');
@@ -251,8 +213,8 @@ export function AuthPanel({ onAuthenticated, onStartGame }: AuthPanelProps) {
       <div className="ml-auth-card ml-auth-loading" onClick={(e) => e.stopPropagation()}>
         <style>{AUTH_PANEL_CSS}</style>
         <div className="ml-ring-spinner" />
-        <h3>Đang kết nối máy chủ</h3>
-        <p>Đang kiểm tra phiên đăng nhập và đồng bộ dữ liệu đám mây…</p>
+        <h3>Đang tải dữ liệu</h3>
+        <p>Đang chuẩn bị hành trình vào Hồ Thanh Bình…</p>
       </div>
     );
   }
@@ -263,20 +225,17 @@ export function AuthPanel({ onAuthenticated, onStartGame }: AuthPanelProps) {
         <style>{AUTH_PANEL_CSS}</style>
         <div className="ml-signed-pill">
           <i className="ml-live-dot" />
-          <span>Đã xác thực · Supabase Cloud</span>
+          <span>Đã đăng nhập</span>
         </div>
         <div className="ml-signed-head">
           <div className="ml-signed-avatar">
             <IconUser />
           </div>
           <div className="ml-signed-info">
-            <small>Tài khoản đang hoạt động</small>
+            <small>Tài khoản</small>
             <strong>@{username || 'angler'}</strong>
           </div>
         </div>
-        <p className="ml-signed-sub">
-          Nhân vật cố định và toàn bộ bộ sưu tập của bạn đã sẵn sàng trên đám mây.
-        </p>
         <button type="button" className="ml-submit-btn" onClick={() => onEnter?.()}>
           <span>Vào Sảnh Nhân Vật</span>
           <IconArrowRight />
@@ -296,7 +255,7 @@ export function AuthPanel({ onAuthenticated, onStartGame }: AuthPanelProps) {
   const busy = status === 'loading';
   const remainSec = lockedUntil > now ? Math.ceil((lockedUntil - now) / 1000) : 0;
   const needCaptcha = Boolean(TURNSTILE_SITE_KEY);
-  const minPassLen = 6;
+  const minPassLen = mode === 'signup' ? 8 : 6;
   const cleanName = name.trim().toLowerCase();
   const nameValid = USERNAME_RE.test(cleanName);
   const strength = passwordStrength(pass);
@@ -308,8 +267,14 @@ export function AuthPanel({ onAuthenticated, onStartGame }: AuthPanelProps) {
 
     if (!cleanName) return setLocalErr('Vui lòng nhập tên tài khoản');
     if (!nameValid) return setLocalErr('Tên tài khoản gồm 3–16 ký tự thường (a–z), số hoặc _');
-    if (pass.length < minPassLen) return setLocalErr('Mật khẩu cần ít nhất 6 ký tự');
-    if (needCaptcha && !captchaToken) return setLocalErr('Vui lòng hoàn thành xác minh chống bot');
+    if (pass.length < minPassLen) {
+      return setLocalErr(
+        mode === 'signup'
+          ? 'Mật khẩu đăng ký cần ít nhất 8 ký tự, gồm cả chữ và số'
+          : 'Mật khẩu cần ít nhất 6 ký tự',
+      );
+    }
+    if (needCaptcha && !captchaToken) return setLocalErr('Vui lòng hoàn thành xác minh');
 
     const tok = captchaToken;
     try {
@@ -318,7 +283,7 @@ export function AuthPanel({ onAuthenticated, onStartGame }: AuthPanelProps) {
         if (ok) {
           setMode('login');
           setPass('');
-          setSuccessMsg('Tạo tài khoản thành công! Đăng nhập để tạo nhân vật cố định.');
+          setSuccessMsg('Tạo tài khoản thành công! Đăng nhập để bắt đầu.');
         }
       } else {
         const ok = await login(cleanName, pass, false, tok);
@@ -326,6 +291,8 @@ export function AuthPanel({ onAuthenticated, onStartGame }: AuthPanelProps) {
           onEnter?.();
         }
       }
+    } catch (e) {
+      setLocalErr(safeUiError(e, 'Kết nối bị gián đoạn, vui lòng thử lại.'));
     } finally {
       turnstileRef.current?.reset();
     }
@@ -347,8 +314,8 @@ export function AuthPanel({ onAuthenticated, onStartGame }: AuthPanelProps) {
         <h2>{mode === 'login' ? 'Chào mừng trở lại' : 'Tạo tài khoản mới'}</h2>
         <p>
           {mode === 'login'
-            ? 'Đồng bộ nhân vật và câu cá trực tuyến cùng bạn bè'
-            : 'Khởi tạo hồ sơ miễn phí — lưu trữ nhân vật cố định trên mây'}
+            ? 'Đăng nhập để tiếp tục hành trình câu cá'
+            : 'Tạo tài khoản miễn phí để bắt đầu hành trình'}
         </p>
       </header>
 
@@ -493,21 +460,6 @@ export function AuthPanel({ onAuthenticated, onStartGame }: AuthPanelProps) {
           </>
         )}
       </button>
-
-      <div className="ml-footer-strip">
-        <span>
-          <IconCloud /> Đồng bộ đa thiết bị
-        </span>
-        <span>
-          <IconUsers /> Gặp gỡ trực tiếp
-        </span>
-        <span>
-          <IconTrophy /> BXH thời gian thực
-        </span>
-        <span>
-          <IconSparkles /> 1 nhân vật cố định
-        </span>
-      </div>
     </form>
   );
 }
@@ -946,15 +898,17 @@ const AUTH_PANEL_CSS = `
 }
 @media (max-height: 500px) {
   .ml-auth-card {
-    padding: 14px 16px 12px;
-    border-radius: 18px;
-    gap: 9px;
+    padding: 10px 14px;
+    border-radius: 16px;
+    gap: 7px;
   }
-  .ml-auth-header h2 { font-size: 17px; margin-bottom: 2px; }
-  .ml-auth-header p { font-size: 11.5px; }
-  .ml-seg-btn { padding: 7px 10px; font-size: 12.5px; }
-  .ml-input-shell input { height: 40px; font-size: 16px; }
-  .ml-submit-btn { height: 40px; font-size: 13.5px; }
+  .ml-auth-header h2 { font-size: 16px; margin-bottom: 0; }
+  .ml-auth-header p { display: none; }
+  .ml-seg-btn { padding: 6px 10px; font-size: 12px; min-height: 34px; }
+  .ml-field { gap: 4px; }
+  .ml-field-help { font-size: 10px; line-height: 1.25; }
+  .ml-input-shell input { height: 38px; font-size: 16px; }
+  .ml-submit-btn { height: 38px; font-size: 13px; margin-top: 2px; }
   .ml-footer-strip { display: none; }
 }
 `;

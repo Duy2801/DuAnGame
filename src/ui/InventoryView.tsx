@@ -248,7 +248,7 @@ export function InventoryView() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, [shown, act]);
 
   // ---- kéo thả (chuột)
   const dragProps = (p: Pick) => ({
@@ -339,7 +339,6 @@ export function InventoryView() {
       <section className="inv-hero">
         <div className="inv-name">
           <b>{g.profile.name || 'Mạo hiểm giả'}</b>
-          <small>Lv {g.player.level}</small>
         </div>
         <div className="inv-doll-row">
           <div className="inv-eq-col">

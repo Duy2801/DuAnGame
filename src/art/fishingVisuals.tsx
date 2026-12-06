@@ -3,8 +3,17 @@ import { ROD_STYLE, type RodShape } from './rodArt';
 import type { RodRarity } from '../game/config/shops';
 import { BOBBERS, BOBBER_BY_ID, REEL_BY_ID, type BobberDef, type ReelDef } from '../game/config/tackle';
 import { FISH_MUTATIONS, formatEventCountdown } from '../game/config/events';
-import { ROD_ENCHANT_BY_ID, WEATHER_TOTEM_BY_ID } from '../game/config/enchants';
-import type { FishMutationId, RodEnchantId, WeatherTotemId } from '../game/types';
+import {
+  ENCHANT_STAT_BY_ID,
+  ENCHANT_TIER_COLOR,
+  ENCHANT_TIER_GLOW,
+  ROD_ENCHANT_BY_ID,
+  WEATHER_TOTEM_BY_ID,
+  formatEnchantLineLabel,
+  getHighestEnchantLineRarity,
+  summarizeRodEnchantLines,
+} from '../game/config/enchants';
+import type { FishMutationId, RodEnchantId, RodEnchantLine, WeatherTotemId } from '../game/types';
 
 export interface RodVisualProps {
   rodId: string;
@@ -19,7 +28,7 @@ export interface RodVisualProps {
  * Component vẽ minh họa mỹ thuật chi tiết cao cho từng loại Cần Câu (50 cần - 12 nhóm hình thái độc bản)
  * Mỗi cần có cấu trúc thân, chuôi bọc bần/da, máy câu spinning gắn theo reelId, khoen Fuji ánh kim, ngọn cần và hiệu ứng hạt.
  */
-export const RodVisual: React.FC<RodVisualProps> = ({
+export const RodVisual: React.FC<RodVisualProps> = React.memo(({
   rodId,
   rarity = 'N',
   width = 140,
@@ -996,7 +1005,7 @@ export const RodVisual: React.FC<RodVisualProps> = ({
       )}
     </svg>
   );
-};
+});
 
 // =========================================================================
 // MÁY CÂU / LẪY QUAY (REEL VISUAL — ĐỦ 8 LOẠI TRONG REELS)
@@ -1014,7 +1023,7 @@ export interface ReelVisualProps {
  * Chân đế gắn cần, hộp số chạm khắc/carbon/gỗ, ống cước lóng lánh sợi cước,
  * gọng bẫy cước (bail arm), bánh sao chỉnh lực (star drag) & tay quay chuyển động mượt mà!
  */
-export const ReelVisual: React.FC<ReelVisualProps> = ({
+export const ReelVisual: React.FC<ReelVisualProps> = React.memo(({
   reelId,
   size = 72,
   spinning = false,
@@ -1022,15 +1031,31 @@ export const ReelVisual: React.FC<ReelVisualProps> = ({
 }) => {
   const uid = useId().replace(/:/g, '');
   const reel: ReelDef = REEL_BY_ID[reelId] ?? REEL_BY_ID.reel_wood;
+  const st = reel.style;
   const isHigh = reel.rarity === 'SR' || reel.rarity === 'SSR' || reel.rarity === 'UR' || reel.rarity === 'MYTHIC';
   const isMythic = reel.rarity === 'MYTHIC';
-  const isDragon = reel.style === 'dragon';
-  const isCarbon = reel.style === 'carbon';
-  const isWood = reel.style === 'wood';
-  const isBrass = reel.style === 'brass';
-  const isRoyal = reel.style === 'royal';
-  const isCoral = reel.style === 'coral';
-  const isSport = reel.style === 'sport';
+  const isDragon = st === 'dragon';
+  const isCarbon = st === 'carbon';
+  const isWood = st === 'wood';
+  const isBamboo = st === 'bamboo';
+  const isClay = st === 'clay';
+  const isIron = st === 'iron';
+  const isBrass = st === 'brass';
+  const isRoyal = st === 'royal';
+  const isCoral = st === 'coral';
+  const isSport = st === 'sport' || st === 'steel';
+  const isAmber = st === 'amber';
+  const isMoon = st === 'moon';
+  const isCrystal = st === 'crystal' || st === 'leviathan';
+  const isAmethyst = st === 'amethyst';
+  const isPearl = st === 'pearl';
+  const isThunder = st === 'thunder';
+  const isMagma = st === 'magma';
+  const isSapphire = st === 'sapphire' || st === 'poseidon';
+  const isPhoenix = st === 'phoenix';
+  const isChronos = st === 'chronos';
+  const isGenesis = st === 'genesis';
+  const isSingularity = st === 'singularity';
   const glow = reel.glowColor;
 
   return (
@@ -1094,13 +1119,42 @@ export const ReelVisual: React.FC<ReelVisualProps> = ({
       {/* Hào quang nền theo bậc máy câu */}
       <circle cx="48" cy="50" r="44" fill={`url(#raura_${uid})`} />
 
-      {/* Vòng quỹ đạo Thiên Hà (Celestial) */}
+      {/* Vòng quỹ đạo / Pháp trận đặc biệt cho 4 Máy MYTHIC */}
       {isMythic && (
-        <g opacity="0.8">
-          <ellipse cx="48" cy="50" rx="42" ry="15" transform="rotate(-24 48 50)" fill="none" stroke="#00f5d4" strokeWidth="1.6" strokeDasharray="5 3">
-            <animateTransform attributeName="transform" type="rotate" from="-24 48 50" to="336 48 50" dur="9s" repeatCount="indefinite" />
-          </ellipse>
-          <ellipse cx="48" cy="50" rx="38" ry="13" transform="rotate(28 48 50)" fill="none" stroke="#f472b6" strokeWidth="1.2" strokeDasharray="3 4" />
+        <g opacity="0.85">
+          {isChronos ? (
+            <>
+              <circle cx="52" cy="50" r="39" fill="none" stroke="#fbbf24" strokeWidth="2.2" strokeDasharray="5 3">
+                <animateTransform attributeName="transform" type="rotate" from="0 52 50" to="360 52 50" dur="10s" repeatCount="indefinite" />
+              </circle>
+              <circle cx="52" cy="50" r="33" fill="none" stroke="#67e8f9" strokeWidth="1.2" strokeDasharray="2 5">
+                <animateTransform attributeName="transform" type="rotate" from="360 52 50" to="0 52 50" dur="7s" repeatCount="indefinite" />
+              </circle>
+            </>
+          ) : isSingularity ? (
+            <>
+              <ellipse cx="48" cy="50" rx="43" ry="14" transform="rotate(-18 48 50)" fill="none" stroke="#a855f7" strokeWidth="2.4" />
+              <ellipse cx="48" cy="50" rx="39" ry="11" transform="rotate(-18 48 50)" fill="none" stroke="#06b6d4" strokeWidth="1.3" strokeDasharray="6 3">
+                <animateTransform attributeName="transform" type="rotate" from="-18 48 50" to="342 48 50" dur="6s" repeatCount="indefinite" />
+              </ellipse>
+              <ellipse cx="48" cy="50" rx="36" ry="13" transform="rotate(24 48 50)" fill="none" stroke="#ec4899" strokeWidth="1.2" strokeDasharray="3 4" />
+            </>
+          ) : isGenesis ? (
+            <>
+              <ellipse cx="48" cy="50" rx="42" ry="16" transform="rotate(-22 48 50)" fill="none" stroke="#ffd700" strokeWidth="2" strokeDasharray="6 2">
+                <animateTransform attributeName="transform" type="rotate" from="-22 48 50" to="338 48 50" dur="8s" repeatCount="indefinite" />
+              </ellipse>
+              <ellipse cx="48" cy="50" rx="40" ry="15" transform="rotate(22 48 50)" fill="none" stroke="#00f5d4" strokeWidth="1.6" strokeDasharray="4 3" />
+              <polygon points="84,18 86,24 92,26 86,28 84,34 82,28 76,26 82,24" fill="#ffd700" />
+            </>
+          ) : (
+            <>
+              <ellipse cx="48" cy="50" rx="42" ry="15" transform="rotate(-24 48 50)" fill="none" stroke="#00f5d4" strokeWidth="1.6" strokeDasharray="5 3">
+                <animateTransform attributeName="transform" type="rotate" from="-24 48 50" to="336 48 50" dur="9s" repeatCount="indefinite" />
+              </ellipse>
+              <ellipse cx="48" cy="50" rx="38" ry="13" transform="rotate(28 48 50)" fill="none" stroke="#f472b6" strokeWidth="1.2" strokeDasharray="3 4" />
+            </>
+          )}
         </g>
       )}
 
@@ -1212,6 +1266,26 @@ export const ReelVisual: React.FC<ReelVisualProps> = ({
             <path d="M 42,64 Q 56,60 69,67" />
           </g>
         )}
+        {isBamboo && (
+          <g stroke="#3f6212" strokeWidth="1.5" fill="none" opacity="0.72">
+            <path d="M 43,37 L 43,69 M 56,34 L 56,72 M 69,39 L 69,66" />
+            <path d="M 39,51 L 76,51" stroke="#bef264" strokeWidth="1.2" />
+          </g>
+        )}
+        {isClay && (
+          <g stroke="#2dd4bf" strokeWidth="1.6" fill="none" opacity="0.85">
+            <path d="M 42,43 Q 56,35 70,45" />
+            <path d="M 42,61 Q 56,69 70,59" />
+          </g>
+        )}
+        {isIron && (
+          <g fill="#cbd5e1" opacity="0.8">
+            <circle cx="43" cy="39" r="1.7" />
+            <circle cx="69" cy="39" r="1.7" />
+            <circle cx="43" cy="65" r="1.7" />
+            <circle cx="69" cy="65" r="1.7" />
+          </g>
+        )}
         {isBrass && (
           <g opacity="0.85">
             <circle cx="56" cy="52" r="14" fill="none" stroke="#fef08a" strokeWidth="1.6" strokeDasharray="3 2.5" />
@@ -1226,6 +1300,12 @@ export const ReelVisual: React.FC<ReelVisualProps> = ({
             <path d="M 43,66 L 69,61" />
           </g>
         )}
+        {isAmber && (
+          <g stroke="#fef08a" strokeWidth="1.5" fill="none" opacity="0.85">
+            <polygon points="56,38 66,52 56,66 46,52" />
+            <circle cx="56" cy="52" r="3" fill="#fef08a" stroke="none" opacity="0.7" />
+          </g>
+        )}
         {isCarbon && (
           <path d="M 40,38 L 69,36 L 75,50" fill="none" stroke="#ef4444" strokeWidth="2.1" strokeLinecap="round" />
         )}
@@ -1236,10 +1316,61 @@ export const ReelVisual: React.FC<ReelVisualProps> = ({
             <circle cx="54" cy="43" r="1.6" fill="#5eead4" stroke="none" />
           </g>
         )}
+        {isMoon && (
+          <g fill="#e2e8f0" opacity="0.9">
+            <path d="M 52,38 A 14,14 0 1,0 64,63 A 10,10 0 1,1 52,38 Z" fill="#93c5fd" />
+          </g>
+        )}
+        {isCrystal && (
+          <g stroke="#e0f2fe" strokeWidth="1.4" fill="none" opacity="0.9">
+            <polygon points="56,35 68,45 64,63 48,63 44,45" />
+            <line x1="56" y1="35" x2="56" y2="69" stroke="#67e8f9" strokeWidth="1.1" />
+          </g>
+        )}
+        {isAmethyst && (
+          <g stroke="#e9d5ff" strokeWidth="1.4" fill="none">
+            <polygon points="48,40 56,34 64,40 60,52 52,52" fill="#a855f7" opacity="0.65" />
+            <polygon points="45,62 56,52 67,62 56,69" fill="#c084fc" opacity="0.55" />
+          </g>
+        )}
+        {isPearl && (
+          <g>
+            <circle cx="56" cy="52" r="14" fill="none" stroke="#38bdf8" strokeWidth="1.4" strokeDasharray="3 3" />
+            <circle cx="45" cy="44" r="2.2" fill="#ffffff" />
+            <circle cx="67" cy="44" r="2.2" fill="#ffffff" />
+            <circle cx="45" cy="60" r="2.2" fill="#ffffff" />
+            <circle cx="67" cy="60" r="2.2" fill="#ffffff" />
+          </g>
+        )}
         {isRoyal && (
           <g>
             <circle cx="56" cy="52" r="15.5" fill="none" stroke="#fbbf24" strokeWidth="1.8" />
             <circle cx="56" cy="52" r="12.5" fill="none" stroke="#38bdf8" strokeWidth="1" strokeDasharray="2 3" />
+          </g>
+        )}
+        {isThunder && (
+          <g stroke="#facc15" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="46,38 56,48 50,53 64,65" />
+            <polyline points="30,32 34,25 39,29 44,21" stroke="#38bdf8" strokeWidth="1.5" />
+          </g>
+        )}
+        {isMagma && (
+          <g stroke="#f97316" strokeWidth="1.9" fill="none" strokeLinecap="round">
+            <path d="M 41,44 L 51,49 L 47,60 L 58,68" />
+            <path d="M 72,42 L 62,50 L 68,61" stroke="#fde047" strokeWidth="1.4" />
+          </g>
+        )}
+        {isSapphire && (
+          <g stroke="#38bdf8" strokeWidth="1.6" fill="none" strokeLinecap="round">
+            <path d="M 43,45 Q 56,36 69,45" />
+            <path d="M 43,59 Q 56,68 69,59" />
+            <path d="M 56,37 L 56,67 M 50,42 L 56,37 L 62,42" stroke="#fde047" strokeWidth="1.4" />
+          </g>
+        )}
+        {isPhoenix && (
+          <g stroke="#fef08a" strokeWidth="1.6" fill="none" strokeLinecap="round">
+            <path d="M 42,40 C 48,32 62,32 72,42" stroke="#fb923c" strokeWidth="2.2" />
+            <path d="M 43,64 C 52,72 64,70 72,60" />
           </g>
         )}
         {isDragon && (
@@ -1251,10 +1382,10 @@ export const ReelVisual: React.FC<ReelVisualProps> = ({
         )}
         {isMythic && (
           <g>
-            <circle cx="56" cy="52" r="15" fill="none" stroke="#00f5d4" strokeWidth="1.4" strokeDasharray="4 2" />
+            <circle cx="56" cy="52" r="15" fill="none" stroke={reel.accentColor} strokeWidth="1.5" strokeDasharray="4 2" />
             <circle cx="44" cy="40" r="1.5" fill="#fde047" />
-            <circle cx="71" cy="43" r="1.2" fill="#f472b6" />
-            <circle cx="68" cy="66" r="1.4" fill="#38bdf8" />
+            <circle cx="71" cy="43" r="1.3" fill={reel.crankColor} />
+            <circle cx="68" cy="66" r="1.4" fill={reel.spoolColor} />
           </g>
         )}
       </g>
@@ -1344,7 +1475,7 @@ export const ReelVisual: React.FC<ReelVisualProps> = ({
       )}
     </svg>
   );
-};
+});
 
 // =========================================================================
 // PHAO CÂU (BOBBER VISUAL — ĐỦ 10 LOẠI TRONG BOBBERS)
@@ -1366,7 +1497,7 @@ export interface BobberVisualProps {
  * Minh họa mỹ thuật vector cho cả 10 loại Phao Câu (classic, gourd, duck, lotus, lantern,
  * starfish, crystal, koi, dragon, galaxy) kèm gợn sóng nước, nhịp nhấp nhô, bọt nước tung tóe khi cắn câu & hào quang phát sáng!
  */
-export const BobberVisual: React.FC<BobberVisualProps> = ({
+export const BobberVisual: React.FC<BobberVisualProps> = React.memo(({
   bobberId,
   size = 56,
   animated = true,
@@ -1678,10 +1809,226 @@ export const BobberVisual: React.FC<BobberVisualProps> = ({
             <ellipse cx="34" cy="31" rx="3" ry="5.2" transform="rotate(28 34 31)" fill="#ffffff" opacity="0.75" />
           </g>
         )}
+
+        {/* 11. CORK — Phao Nút Bần Mộc */}
+        {shape === 'cork' && (
+          <g>
+            <line x1="40" y1="8" x2="40" y2="66" stroke="#451a03" strokeWidth="3" strokeLinecap="round" />
+            <path d="M 27,26 L 53,26 L 49,54 L 31,54 Z" fill={bob.primary} stroke="#451a03" strokeWidth="2.1" strokeLinejoin="round" />
+            <rect x="27" y="25" width="26" height="7" rx="2" fill={bob.accent} stroke="#451a03" strokeWidth="1.5" />
+            <circle cx="35" cy="39" r="1.4" fill="#78350f" opacity="0.6" />
+            <circle cx="44" cy="44" r="1.7" fill="#78350f" opacity="0.6" />
+            <circle cx="38" cy="49" r="1.2" fill="#78350f" opacity="0.6" />
+          </g>
+        )}
+
+        {/* 12. QUILL — Phao Lông Nhím Thanh Mảnh */}
+        {shape === 'quill' && (
+          <g>
+            <line x1="40" y1="6" x2="40" y2="67" stroke="#0f172a" strokeWidth="2.2" strokeLinecap="round" />
+            <ellipse cx="40" cy="38" rx="6.5" ry="24" fill={bob.primary} stroke="#0f172a" strokeWidth="2" />
+            <rect x="34.5" y="22" width="11" height="5" fill={bob.accent} />
+            <rect x="34" y="34" width="12" height="6" fill={bob.secondary} />
+            <rect x="34.5" y="47" width="11" height="5" fill={bob.accent} />
+            <circle cx="40" cy="11" r="3" fill={bob.accent} stroke="#0f172a" strokeWidth="1.2" />
+          </g>
+        )}
+
+        {/* 13. LEAF — Phao Lá Xanh Đầm Sen */}
+        {shape === 'leaf' && (
+          <g>
+            <line x1="40" y1="14" x2="40" y2="66" stroke="#14532d" strokeWidth="2.6" strokeLinecap="round" />
+            <path d="M 40,16 C 58,24 60,48 40,58 C 20,48 22,24 40,16 Z" fill={bob.primary} stroke="#14532d" strokeWidth="2" />
+            <path d="M 40,20 L 40,54 M 40,30 L 50,36 M 40,40 L 30,45" stroke={bob.secondary} strokeWidth="2" strokeLinecap="round" />
+            <circle cx="40" cy="15" r="3.2" fill={bob.accent} stroke="#14532d" strokeWidth="1.2" />
+          </g>
+        )}
+
+        {/* 14. MUSHROOM — Phao Nấm Đỏ Rừng Sâu */}
+        {shape === 'mushroom' && (
+          <g>
+            <line x1="40" y1="54" x2="40" y2="67" stroke="#451a03" strokeWidth="2.8" strokeLinecap="round" />
+            <path d="M 32,42 L 48,42 L 46,58 L 34,58 Z" fill={bob.secondary} stroke="#78350f" strokeWidth="2" strokeLinejoin="round" />
+            <path d="M 18,43 C 18,22 62,22 62,43 Z" fill={bob.primary} stroke="#7f1d1d" strokeWidth="2.2" />
+            <circle cx="31" cy="33" r="4" fill={bob.accent} />
+            <circle cx="46" cy="29" r="3.4" fill={bob.accent} />
+            <circle cx="52" cy="38" r="2.8" fill={bob.accent} />
+          </g>
+        )}
+
+        {/* 15. FROG — Phao Ếch Cốm Đầm Lầy */}
+        {shape === 'frog' && (
+          <g>
+            <line x1="40" y1="54" x2="40" y2="67" stroke="#14532d" strokeWidth="2.6" strokeLinecap="round" />
+            <ellipse cx="40" cy="45" rx="19" ry="14" fill={bob.primary} stroke="#14532d" strokeWidth="2" />
+            <ellipse cx="40" cy="50" rx="12" ry="7" fill={bob.secondary} />
+            <circle cx="29" cy="31" r="6.5" fill={bob.primary} stroke="#14532d" strokeWidth="1.8" />
+            <circle cx="51" cy="31" r="6.5" fill={bob.primary} stroke="#14532d" strokeWidth="1.8" />
+            <circle cx="29" cy="30" r="3" fill="#0f172a" />
+            <circle cx="51" cy="30" r="3" fill="#0f172a" />
+            <circle cx="28" cy="29" r="1.1" fill="#ffffff" />
+            <circle cx="50" cy="29" r="1.1" fill="#ffffff" />
+            <circle cx="25" cy="43" r="3" fill={bob.accent} opacity="0.65" />
+            <circle cx="55" cy="43" r="3" fill={bob.accent} opacity="0.65" />
+            <path d="M 34,43 Q 40,48 46,43" fill="none" stroke="#14532d" strokeWidth="2" strokeLinecap="round" />
+          </g>
+        )}
+
+        {/* 16. SHELL — Phao Vỏ Ốc Biển Xanh */}
+        {shape === 'shell' && (
+          <g>
+            <line x1="40" y1="10" x2="40" y2="66" stroke="#0c4a6e" strokeWidth="2.6" strokeLinecap="round" />
+            <path d="M 40,14 C 52,20 58,34 52,48 C 46,58 28,58 25,46 C 22,34 30,22 40,14 Z" fill={bob.primary} stroke="#0c4a6e" strokeWidth="2.1" />
+            <path d="M 32,32 C 42,28 50,36 46,45 C 42,52 33,50 32,43 C 32,38 38,37 40,41" fill="none" stroke={bob.secondary} strokeWidth="2.2" strokeLinecap="round" />
+            <circle cx="40" cy="14" r="3" fill={bob.accent} stroke="#0c4a6e" strokeWidth="1.2" />
+          </g>
+        )}
+
+        {/* 17. BELL — Phao Chuông Gió Bạc */}
+        {shape === 'bell' && (
+          <g>
+            <line x1="40" y1="8" x2="40" y2="66" stroke="#334155" strokeWidth="2.6" strokeLinecap="round" />
+            <path d="M 40,18 C 52,18 55,34 59,48 L 21,48 C 25,34 28,18 40,18 Z" fill={bob.primary} stroke="#1e293b" strokeWidth="2.1" strokeLinejoin="round" />
+            <rect x="24" y="44" width="32" height="5" rx="2" fill={bob.accent} />
+            <circle cx="40" cy="54" r="4.5" fill={bob.secondary} stroke="#1e293b" strokeWidth="1.6" />
+            <ellipse cx="34" cy="31" rx="2.8" ry="7" transform="rotate(15 34 31)" fill="#ffffff" opacity="0.72" />
+          </g>
+        )}
+
+        {/* 18. JELLY — Phao Sứa Dạ Quang Vực Thẳm */}
+        {shape === 'jelly' && (
+          <g>
+            <path d="M 28,44 Q 25,54 29,63 M 36,46 Q 34,56 37,65 M 44,46 Q 46,56 43,65 M 52,44 Q 55,54 51,63" fill="none" stroke={bob.secondary} strokeWidth="2.2" strokeLinecap="round" />
+            <path d="M 20,44 C 20,18 60,18 60,44 Q 50,48 40,44 Q 30,48 20,44 Z" fill={bob.primary} stroke="#ffffff" strokeWidth="1.8" />
+            <ellipse cx="40" cy="32" rx="11" ry="8" fill={bob.accent} opacity="0.65" />
+            <circle cx="34" cy="29" r="2.2" fill="#ffffff" opacity="0.85" />
+          </g>
+        )}
+
+        {/* 19. PEARL — Phao Ngọc Trai Đáy Biển */}
+        {shape === 'pearl' && (
+          <g>
+            <line x1="40" y1="54" x2="40" y2="66" stroke="#0c4a6e" strokeWidth="2.6" strokeLinecap="round" />
+            <path d="M 18,44 C 18,22 62,22 62,44 C 54,54 26,54 18,44 Z" fill={bob.secondary} stroke="#0c4a6e" strokeWidth="2" />
+            <ellipse cx="40" cy="44" rx="18" ry="8" fill="#0f172a" opacity="0.45" />
+            <circle cx="40" cy="39" r="10.5" fill={bob.primary} stroke="#ffffff" strokeWidth="1.8" />
+            <circle cx="36" cy="35" r="3.2" fill="#ffffff" opacity="0.92" />
+          </g>
+        )}
+
+        {/* 20. MOON — Phao Trăng Khuyết Bạch Ngân */}
+        {shape === 'moon' && (
+          <g>
+            <line x1="40" y1="8" x2="40" y2="66" stroke="#312e81" strokeWidth="2.4" strokeLinecap="round" />
+            <path d="M 46,16 A 21,21 0 1,0 56,52 A 16,16 0 1,1 46,16 Z" fill={bob.primary} stroke="#ffffff" strokeWidth="1.8" />
+            <polygon points="50,26 51.5,30 55.5,31.5 51.5,33 50,37 48.5,33 44.5,31.5 48.5,30" fill={bob.accent}>
+              {animated && <animate attributeName="opacity" values="0.3;1;0.3" dur="1.5s" repeatCount="indefinite" />}
+            </polygon>
+          </g>
+        )}
+
+        {/* 21. CROWN — Phao Vương Miện Hoàng Kim */}
+        {shape === 'crown' && (
+          <g>
+            <line x1="40" y1="52" x2="40" y2="66" stroke="#78350f" strokeWidth="2.8" strokeLinecap="round" />
+            <polygon points="18,52 22,25 32,36 40,18 48,36 58,25 62,52" fill={bob.primary} stroke="#78350f" strokeWidth="2.2" strokeLinejoin="round" />
+            <rect x="19" y="47" width="42" height="7" rx="2.5" fill={bob.secondary} stroke="#78350f" strokeWidth="1.6" />
+            <circle cx="40" cy="39" r="4.5" fill={bob.accent} stroke="#ffffff" strokeWidth="1.3" />
+            <circle cx="28" cy="41" r="2.6" fill="#38bdf8" />
+            <circle cx="52" cy="41" r="2.6" fill="#38bdf8" />
+          </g>
+        )}
+
+        {/* 22. THUNDER — Phao Lôi Cầu Sấm Sét */}
+        {shape === 'thunder' && (
+          <g>
+            <line x1="40" y1="8" x2="40" y2="66" stroke="#0c4a6e" strokeWidth="2.6" strokeLinecap="round" />
+            <circle cx="40" cy="39" r="17" fill={bob.primary} stroke={bob.secondary} strokeWidth="2.2" />
+            <polyline points="44,23 34,39 42,39 36,55" fill="none" stroke={bob.secondary} strokeWidth="3.8" strokeLinecap="round" strokeLinejoin="round" />
+            <polyline points="44,23 34,39 42,39 36,55" fill="none" stroke="#ffffff" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            <circle cx="40" cy="39" r="22" fill="none" stroke="#38bdf8" strokeWidth="1.4" strokeDasharray="5 4" />
+          </g>
+        )}
+
+        {/* 23. MAGMA — Phao Hỏa Ngọc Nham Thạch */}
+        {shape === 'magma' && (
+          <g>
+            <line x1="40" y1="10" x2="40" y2="66" stroke="#450a0a" strokeWidth="2.8" strokeLinecap="round" />
+            <polygon points="40,14 58,31 53,53 27,53 22,31" fill="#27272a" stroke={bob.primary} strokeWidth="2.2" strokeLinejoin="round" />
+            <path d="M 40,18 L 36,34 L 46,42 L 38,52" fill="none" stroke={bob.accent} strokeWidth="2.6" strokeLinecap="round" />
+            <circle cx="40" cy="35" r="7" fill={bob.secondary} opacity="0.85" />
+            <circle cx="40" cy="35" r="3.5" fill={bob.accent} />
+          </g>
+        )}
+
+        {/* 24. TRIDENT — Phao Tam Xoa Hải Thần */}
+        {shape === 'trident' && (
+          <g>
+            <line x1="40" y1="14" x2="40" y2="66" stroke={bob.secondary} strokeWidth="3.2" strokeLinecap="round" />
+            <circle cx="40" cy="43" r="14" fill={bob.primary} stroke={bob.secondary} strokeWidth="2.2" />
+            <path d="M 27,26 L 27,36 Q 27,44 40,44 Q 53,44 53,36 L 53,26" fill="none" stroke={bob.secondary} strokeWidth="3" strokeLinecap="round" />
+            <polygon points="40,11 44,21 36,21" fill={bob.secondary} />
+            <polygon points="27,19 30,27 24,27" fill={bob.secondary} />
+            <polygon points="53,19 56,27 50,27" fill={bob.secondary} />
+            <circle cx="40" cy="44" r="4.5" fill={bob.accent} stroke="#ffffff" strokeWidth="1.2" />
+          </g>
+        )}
+
+        {/* 25. VALKYRIE — Phao Linh Cánh Valkyrie */}
+        {shape === 'valkyrie' && (
+          <g>
+            <line x1="40" y1="14" x2="40" y2="66" stroke={bob.secondary} strokeWidth="2.8" strokeLinecap="round" />
+            <ellipse cx="40" cy="14" rx="13" ry="4" fill="none" stroke={bob.secondary} strokeWidth="2.4" />
+            <path d="M 28,42 C 12,32 10,20 22,22 C 26,28 30,33 34,38 Z" fill={bob.primary} stroke={bob.secondary} strokeWidth="1.6" />
+            <path d="M 52,42 C 68,32 70,20 58,22 C 54,28 50,33 46,38 Z" fill={bob.primary} stroke={bob.secondary} strokeWidth="1.6" />
+            <circle cx="40" cy="40" r="11.5" fill={bob.accent} stroke={bob.secondary} strokeWidth="2.2" />
+            <circle cx="37" cy="36" r="3.5" fill="#ffffff" opacity="0.85" />
+          </g>
+        )}
+
+        {/* 26. GENESIS — Phao Sáng Thế Khởi Nguyên (MYTHIC) */}
+        {shape === 'genesis' && (
+          <g>
+            <line x1="40" y1="7" x2="40" y2="66" stroke={bob.accent} strokeWidth="2.8" strokeLinecap="round" />
+            <circle cx="40" cy="39" r="24" fill="none" stroke={bob.secondary} strokeWidth="1.8" strokeDasharray="5 3">
+              {animated && <animateTransform attributeName="transform" type="rotate" from="0 40 39" to="360 40 39" dur="7s" repeatCount="indefinite" />}
+            </circle>
+            <polygon points="40,14 57,39 40,62 23,39" fill={bob.primary} stroke={bob.accent} strokeWidth="2.2" />
+            <polygon points="40,21 50,39 40,55 30,39" fill={bob.secondary} opacity="0.82" />
+            <circle cx="40" cy="39" r="5.5" fill="#ffffff" />
+          </g>
+        )}
+
+        {/* 27. CHRONOS — Phao Đồng Hồ Thời Không (MYTHIC) */}
+        {shape === 'chronos' && (
+          <g>
+            <line x1="40" y1="8" x2="40" y2="66" stroke={bob.primary} strokeWidth="2.8" strokeLinecap="round" />
+            <circle cx="40" cy="39" r="22" fill="none" stroke={bob.primary} strokeWidth="2.5" strokeDasharray="4 3">
+              {animated && <animateTransform attributeName="transform" type="rotate" from="0 40 39" to="360 40 39" dur="8s" repeatCount="indefinite" />}
+            </circle>
+            <circle cx="40" cy="39" r="16" fill="#1c1917" stroke={bob.accent} strokeWidth="2.2" />
+            <circle cx="40" cy="39" r="11.5" fill="none" stroke={bob.secondary} strokeWidth="1.3" strokeDasharray="2 3" />
+            <line x1="40" y1="39" x2="40" y2="28" stroke={bob.secondary} strokeWidth="2.4" strokeLinecap="round" />
+            <line x1="40" y1="39" x2="49" y2="42" stroke={bob.accent} strokeWidth="2.2" strokeLinecap="round" />
+            <circle cx="40" cy="39" r="2.5" fill="#ffffff" />
+          </g>
+        )}
+
+        {/* 28. SINGULARITY — Phao Lỗ Đen Vô Cực (MYTHIC) */}
+        {shape === 'singularity' && (
+          <g>
+            <line x1="40" y1="8" x2="40" y2="66" stroke={bob.secondary} strokeWidth="2.4" strokeLinecap="round" />
+            <ellipse cx="40" cy="39" rx="28" ry="8.5" transform="rotate(-20 40 39)" fill="none" stroke={bob.secondary} strokeWidth="2.8" />
+            <ellipse cx="40" cy="39" rx="24" ry="6.5" transform="rotate(24 40 39)" fill="none" stroke={bob.accent} strokeWidth="1.8" strokeDasharray="5 3" />
+            <circle cx="40" cy="39" r="14" fill="#020617" stroke={bob.accent} strokeWidth="2.4" />
+            <circle cx="40" cy="39" r="9.5" fill="#020617" stroke={bob.secondary} strokeWidth="1.4" opacity="0.9" />
+            <path d="M 14,48 A 28,8.5 -20 0,0 66,30" fill="none" stroke="#ffffff" strokeWidth="1.8" opacity="0.88" strokeLinecap="round" />
+          </g>
+        )}
       </g>
     </svg>
   );
-};
+});
 
 export interface BaitVisualProps {
   baitId: string;
@@ -3887,6 +4234,8 @@ export const MutationSparkleOverlay: React.FC<{
 
 export interface RodEnchantBadgeProps {
   enchantId?: RodEnchantId | null;
+  /** Danh sách dòng phù phép đa dòng mới (ưu tiên hiển thị nếu có) */
+  lines?: RodEnchantLine[] | null;
   size?: 'xs' | 'sm' | 'md';
   showRarity?: boolean;
   showSummary?: boolean;
@@ -3894,21 +4243,93 @@ export interface RodEnchantBadgeProps {
   style?: React.CSSProperties;
 }
 
-/** Huy hiệu dòng Phù Phép cần câu (10 dòng R → MYTHIC Thần Thánh) */
+/** Huy hiệu Phù Phép cần câu (hỗ trợ cả hệ thống đa dòng mới lẫn mã đại diện hồ sơ online) */
 export const RodEnchantBadge: React.FC<RodEnchantBadgeProps> = ({
   enchantId,
+  lines,
   size = 'sm',
   showRarity = false,
   showSummary = false,
   className = '',
   style,
 }) => {
+  const isXs = size === 'xs';
+  const isMd = size === 'md';
+
+  if (lines && lines.length > 0) {
+    const topRarity = getHighestEnchantLineRarity(lines) ?? 'R';
+    const hasVip = lines.some((l) => ENCHANT_STAT_BY_ID[l.stat]?.isVip);
+    const color = ENCHANT_TIER_COLOR[topRarity] ?? '#38bdf8';
+    const glow = ENCHANT_TIER_GLOW[topRarity] ?? 'rgba(56, 189, 248, 0.45)';
+    const isMythic = topRarity === 'MYTHIC';
+    const isHigh = topRarity === 'SSR' || topRarity === 'UR' || isMythic;
+    const tooltip = [
+      `🔮 Phù phép ${lines.length} dòng${hasVip ? ' · Có chỉ số VIP' : ''}`,
+      ...lines.map((l) => `• [${l.rarity}] ${formatEnchantLineLabel(l)}${l.locked ? ' 🔒' : ''}`),
+    ].join('\n');
+
+    return (
+      <span
+        className={`enc-badge enc-multi enc-tier-${topRarity} ${className}`}
+        title={tooltip}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: isXs ? 3 : 5,
+          padding: isMd ? '4px 11px' : isXs ? '1px 6px' : '2px 8px',
+          borderRadius: 999,
+          fontSize: isMd ? 12 : isXs ? 9.5 : 10.5,
+          fontWeight: 900,
+          lineHeight: 1.25,
+          whiteSpace: 'nowrap',
+          color: isMythic ? '#1c1002' : '#f8fafc',
+          background: isMythic
+            ? 'linear-gradient(135deg, #fef08a, #f59e0b, #fde047)'
+            : `linear-gradient(135deg, ${color}36, rgba(15, 23, 42, 0.88))`,
+          border: `1px solid ${color}${isHigh ? 'ee' : '99'}`,
+          boxShadow: isHigh ? `0 0 12px ${glow}` : `0 0 6px ${glow}`,
+          textShadow: isMythic ? 'none' : '0 1px 2px rgba(0,0,0,0.65)',
+          ...style,
+        }}
+      >
+        <span aria-hidden="true">{hasVip ? '👑' : '🔮'}</span>
+        <span>{lines.length} dòng</span>
+        {showRarity && (
+          <span
+            style={{
+              fontSize: isMd ? 10 : 9,
+              padding: '0 5px',
+              borderRadius: 999,
+              background: isMythic ? 'rgba(28, 16, 2, 0.16)' : `${color}28`,
+              color: isMythic ? '#451a03' : color,
+            }}
+          >
+            {topRarity}
+          </span>
+        )}
+        {showSummary && (
+          <span style={{ fontWeight: 700, opacity: 0.9, fontSize: isMd ? 11 : 10 }}>
+            · {summarizeRodEnchantLines(lines)}
+          </span>
+        )}
+        {isHigh && (
+          <svg width={isMd ? 11 : 9} height={isMd ? 11 : 9} viewBox="0 0 12 12" aria-hidden="true" style={{ flexShrink: 0 }}>
+            <polygon
+              points="6,0.5 7.4,4.6 11.5,6 7.4,7.4 6,11.5 4.6,7.4 0.5,6 4.6,4.6"
+              fill={isMythic ? '#ffffff' : color}
+            >
+              <animate attributeName="opacity" values="0.35;1;0.35" dur="1.5s" repeatCount="indefinite" />
+            </polygon>
+          </svg>
+        )}
+      </span>
+    );
+  }
+
   if (!enchantId) return null;
   const def = ROD_ENCHANT_BY_ID[enchantId];
   if (!def) return null;
 
-  const isXs = size === 'xs';
-  const isMd = size === 'md';
   const isMythic = def.rarity === 'MYTHIC';
   const isHigh = def.rarity === 'SSR' || def.rarity === 'UR' || isMythic;
 

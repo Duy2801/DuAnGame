@@ -131,7 +131,10 @@ async function processPhotoDataUrl(rawDataUrl: string, preset: FilterPreset): Pr
         ctx.fillStyle = vig;
         ctx.fillRect(0, 0, outW, outH);
 
-        resolve(cv.toDataURL('image/jpeg', 0.86));
+        const dataUrl = cv.toDataURL('image/jpeg', 0.78);
+        cv.width = 0;
+        cv.height = 0;
+        resolve(dataUrl);
       } catch {
         resolve(rawDataUrl);
       }

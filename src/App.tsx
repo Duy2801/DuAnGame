@@ -3,7 +3,6 @@ import { clockText, isNight } from './game/clock';
 import { ALL_FISH_SPECIES } from './game/config/fishingZones';
 import { getCurrentSeason } from './game/config/seasons';
 import { ROD_BY_ID } from './game/config/shops';
-import { loginState } from './game/logic/meta';
 import { fmt, fmtTime } from './game/utils';
 import { loadCharacters, useCharacters } from './services/characterApi';
 import { ONLINE } from './services/config';
@@ -14,10 +13,10 @@ import { CharacterCreate } from './ui/CharacterCreate';
 import { CharacterSelect } from './ui/CharacterSelect';
 import { Modal, Toasts } from './ui/common';
 import { Controls } from './ui/Controls';
+import { ErrorBoundary } from './ui/ErrorBoundary';
 import { Hotbar } from './ui/Hotbar';
 import { Hud } from './ui/Hud';
 import { PanelHost } from './ui/PanelHost';
-import { LoginModal } from './ui/QuestsView';
 import { SocialOverlay } from './ui/SocialOverlay';
 import { PhaserGame } from './world/PhaserGame';
 import { unlockAudio } from './world/sfx';
@@ -27,13 +26,11 @@ type AppStage = 'login' | 'select' | 'create' | 'play';
 export default function App() {
   const [stage, setStage] = useState<AppStage>('login');
   const [createSlot, setCreateSlot] = useState<1 | 2 | 3>(1);
-  const [showLogin, setShowLogin] = useState(false);
 
   const welcome = useGame((s) => s.welcome);
   const dismissWelcome = useGame((s) => s.dismissWelcome);
-  const g = useGame((s) => s.game);
-  const now = useGame((s) => s.now);
   const onlineStatus = useOnline((s) => s.status);
+  const authOutReason = useOnline((s) => s.authOutReason);
 
   // Khởi tạo âm thanh & kết nối phiên online / danh sách nhân vật cục bộ
   useEffect(() => {
@@ -57,20 +54,21 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [stage]);
 
-  // Tự động chuyển sang Sảnh Nhân Vật khi đăng nhập thành công (hoặc có sẵn phiên)
+  // Tự động chuyển sang Sảnh Nhân Vật khi đăng nhập thành công;
+  // Khi đang trong thế giới ('play'), KHÔNG đột ngột hủy game khi mạng/phiên chập chờn — chỉ đá về Login khi người dùng đăng xuất chủ động!
   useEffect(() => {
     if (!ONLINE) return;
     if (onlineStatus === 'in' && stage === 'login') {
-      void loadCharacters();
       setStage('select');
     } else if (onlineStatus === 'out' && stage !== 'login') {
-      setStage('login');
+      if (stage !== 'play' || authOutReason === 'manual') {
+        setStage('login');
+      }
     }
-  }, [onlineStatus, stage]);
+  }, [onlineStatus, authOutReason, stage]);
 
   const enterPlay = useCallback(() => {
     unlockAudio();
-    setShowLogin(loginState(useGame.getState().game, Date.now()).canClaim);
     setStage('play');
   }, []);
 
@@ -117,107 +115,139 @@ export default function App() {
     );
   }
 
-  const season = getCurrentSeason(now);
-  const night = isNight(now);
-  const rod = ROD_BY_ID[g.fishingGear.rod] ?? ROD_BY_ID.rod_bamboo;
+  const showSessionBanner = ONLINE && stage === 'play' && onlineStatus === 'out' && authOutReason !== 'manual';
 
   return (
     <div className="app">
-      <PhaserGame />
-      <Hud />
-      <Controls />
-      <Hotbar />
-      <SocialOverlay />
-      <PanelHost />
+      <ErrorBoundary label="Bản đồ thế giới">
+        <PhaserGame />
+      </ErrorBoundary>
+      <ErrorBoundary label="Thanh trạng thái">
+        <Hud />
+      </ErrorBoundary>
+      <ErrorBoundary label="Điều khiển">
+        <Controls />
+      </ErrorBoundary>
+      <ErrorBoundary label="Thanh nhanh">
+        <Hotbar />
+      </ErrorBoundary>
+      <ErrorBoundary label="Cộng đồng">
+        <SocialOverlay />
+      </ErrorBoundary>
+      <ErrorBoundary label="Cửa sổ chức năng">
+        <PanelHost />
+      </ErrorBoundary>
       <Toasts />
 
-      {welcome ? (
-        <Modal title="🎣 Chào mừng cần thủ trở lại Hồ Thanh Bình!" onClose={dismissWelcome} className="welcome-sheet">
-          <div className="welcome-lake-card">
-            <p className="welcome-away">
-              Bạn đã rời bến <b>{fmtTime(welcome.away)}</b>. Mặt hồ hôm nay trong xanh, từng đàn cá đang lượn quanh bến gỗ!
-            </p>
-            <div className="welcome-chips">
-              <span>
-                {night ? '🌙' : '☀️'} {clockText(now)}
-              </span>
-              <span style={{ color: season.color }}>
-                {season.emoji} {season.name}
-              </span>
-              <span>🎣 {rod.name}</span>
-            </div>
-            <ul className="plain-list welcome-notes">
-              <li>
-                {season.emoji} <b>{season.name}</b>: {season.bonusDesc || season.desc}
-              </li>
-              <li>
-                🐟 Kho cá hiện có <b>{(g.fishing?.fishBag ?? []).length}</b> con · Đã sưu tập{' '}
-                <b>{Object.keys(g.fishing?.best ?? {}).length}</b> loài
-              </li>
-              {welcome.gold >= 1 && (
-                <li>
-                  🪙 Quà giữ bến thuyền: <b>+{fmt(welcome.gold)} vàng</b>
-                </li>
-              )}
-            </ul>
-            <button type="button" className="btn gold block" onClick={dismissWelcome}>
-              🚣 Ra Bến Câu Ngay
-            </button>
-          </div>
-        </Modal>
-      ) : (
-        showLogin && <LoginModal onClose={() => setShowLogin(false)} />
+      {showSessionBanner && (
+        <div
+          role="status"
+          style={{
+            position: 'fixed',
+            top: 'calc(10px + env(safe-area-inset-top))',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 80,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '8px 14px',
+            borderRadius: 999,
+            background: 'rgba(15, 23, 42, 0.94)',
+            border: '1px solid rgba(251, 191, 36, 0.65)',
+            color: '#fef3c7',
+            fontSize: 12.5,
+            fontWeight: 700,
+            boxShadow: '0 10px 28px rgba(0,0,0,0.48)',
+            maxWidth: '92vw',
+          }}
+        >
+          <span>📡 Mất kết nối tạm thời — tiến trình của bạn vẫn an toàn</span>
+          <button
+            type="button"
+            onClick={() => {
+              useGame.getState().saveNow();
+              setStage('login');
+            }}
+            style={{
+              padding: '4px 10px',
+              borderRadius: 999,
+              border: '1px solid rgba(56, 189, 248, 0.65)',
+              background: 'rgba(14, 165, 233, 0.25)',
+              color: '#e0f2fe',
+              fontSize: 11.5,
+              fontWeight: 800,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            Đăng nhập lại
+          </button>
+        </div>
       )}
+
+      {welcome && <WelcomeLakeModal welcome={welcome} onClose={dismissWelcome} />}
     </div>
   );
 }
 
+function WelcomeLakeModal({
+  welcome,
+  onClose,
+}: {
+  welcome: { away: number; gold: number };
+  onClose: () => void;
+}) {
+  const g = useGame((s) => s.game);
+  const now = useGame((s) => s.now);
+  const season = getCurrentSeason(now);
+  const night = isNight(now);
+  const rod = ROD_BY_ID[g.fishingGear?.rod] ?? ROD_BY_ID.rod_bamboo;
+
+  return (
+    <Modal title="🎣 Chào mừng cần thủ trở lại Hồ Thanh Bình!" onClose={onClose} className="welcome-sheet">
+      <div className="welcome-lake-card">
+        <p className="welcome-away">
+          Bạn đã rời bến <b>{fmtTime(welcome.away)}</b>. Mặt hồ hôm nay trong xanh, từng đàn cá đang lượn quanh bến gỗ!
+        </p>
+        <div className="welcome-chips">
+          <span>
+            {night ? '🌙' : '☀️'} {clockText(now)}
+          </span>
+          <span style={{ color: season.color }}>
+            {season.emoji} {season.name}
+          </span>
+          <span>🎣 {rod.name}</span>
+        </div>
+        <ul className="plain-list welcome-notes">
+          <li>
+            {season.emoji} <b>{season.name}</b>: {season.bonusDesc || season.desc}
+          </li>
+          <li>
+            🐟 Kho cá hiện có <b>{(g.fishing?.fishBag ?? []).length}</b> con · Đã sưu tập{' '}
+            <b>{Object.keys(g.fishing?.best ?? {}).length}</b> loài
+          </li>
+          {welcome.gold >= 1 && (
+            <li>
+              🪙 Quà giữ bến thuyền: <b>+{fmt(welcome.gold)} vàng</b>
+            </li>
+          )}
+        </ul>
+        <button type="button" className="btn gold block" onClick={onClose}>
+          🚣 Ra Bến Câu Ngay
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 /* ==================== MODERN CINEMATIC LOGIN / ENTRY SCREEN ==================== */
-
-function IconCompass() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="10" />
-      <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
-    </svg>
-  );
-}
-
-function IconFish() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M6.5 12c.94-3.46 4.94-6 8.5-6 3.56 0 6.06 2.54 7 6-.94 3.47-3.44 6-7 6s-7.56-2.53-8.5-6Z" />
-      <path d="M18 12v.5" />
-      <path d="M16 17.93a9.77 9.77 0 0 1 0-11.86" />
-      <path d="M7 10.67C5 8 2 8 2 8s1 2 1 4-1 4-1 4 3 0 5-2.67" />
-    </svg>
-  );
-}
-
-function IconShirt() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z" />
-    </svg>
-  );
-}
 
 function IconArrowRight() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M5 12h14" />
       <path d="m12 5 7 7-7 7" />
-    </svg>
-  );
-}
-
-function IconHardDrive() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <line x1="22" x2="2" y1="12" y2="12" />
-      <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
-      <line x1="6" x2="6.01" y1="16" y2="16" />
-      <line x1="10" x2="10.01" y1="16" y2="16" />
     </svg>
   );
 }
@@ -249,43 +279,11 @@ function ModernLoginScreen({ onEnterSelect }: { onEnterSelect: () => void }) {
       <main className="ml-shell">
         {/* LEFT EDITORIAL HERO COLUMN */}
         <section className="ml-hero">
-          <div className={`ml-status-pill ${ONLINE ? 'online' : 'local'}`}>
-            <i className="ml-status-dot" />
-            <span>
-              {ONLINE ? 'Trực tuyến · Gặp gỡ & Câu cá cùng bạn bè' : 'Chế độ cục bộ · Tự động lưu'}
-            </span>
-          </div>
-
-          <span className="ml-eyebrow">COZY FISHING WORLD</span>
-
           <h1 className="ml-title">HỒ THANH BÌNH</h1>
 
           <p className="ml-subtitle">
-            Gặp gỡ bạn bè bên hồ 6 vùng sinh thái · Tự do phối đồ · Săn {ALL_FISH_SPECIES.length} loài cá 4 mùa
+            Khám phá 6 thế giới câu cá · Tự do phối đồ · Sưu tầm {ALL_FISH_SPECIES.length} loài thủy sinh 4 mùa
           </p>
-
-          <div className="ml-feature-pills">
-            <span className="ml-feat-pill">
-              <IconCompass /> 6 Vùng Sinh Thái
-            </span>
-            <span className="ml-feat-pill">
-              <IconFish /> {ALL_FISH_SPECIES.length} Loài Cá 4 Mùa
-            </span>
-            <span className="ml-feat-pill">
-              <IconShirt /> Tủ Đồ Tự Do
-            </span>
-            {ONLINE && (
-              <span className="ml-feat-pill">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                  <circle cx="9" cy="7" r="4" />
-                  <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                </svg>{' '}
-                Gặp Nhau Trực Tiếp
-              </span>
-            )}
-          </div>
         </section>
 
         {/* RIGHT FLOATING FROSTED GLASS CARD */}
@@ -295,35 +293,18 @@ function ModernLoginScreen({ onEnterSelect }: { onEnterSelect: () => void }) {
           ) : (
             <div className="ml-local-card">
               <header className="ml-local-head">
-                <span className="ml-local-badge">
-                  <IconHardDrive />
-                  <span>Hồ Sơ Cục Bộ</span>
-                </span>
                 <h2>Sẵn sàng ra bến câu</h2>
                 <p>
-                  Dữ liệu nhân vật của bạn được tự động lưu ngay trên trình duyệt — mỗi hồ sơ gắn liền 1 nhân vật cố định.
+                  {activeChar
+                    ? `Chào mừng trở lại, ${activeChar.name}!`
+                    : 'Tạo nhân vật của bạn để bắt đầu hành trình khám phá Hồ Thanh Bình.'}
                 </p>
               </header>
 
-              <div className="ml-local-status">
-                <div className="ml-local-row">
-                  <span>Nhân vật cố định</span>
-                  <b>{activeChar ? `${activeChar.name} · Lv.${activeChar.level}` : 'Chưa tạo nhân vật'}</b>
-                </div>
-                <div className="ml-local-row">
-                  <span>Trạng thái</span>
-                  <b>{activeChar ? '🔒 Đã gắn cố định' : 'Tạo cần thủ mới miễn phí'}</b>
-                </div>
-              </div>
-
               <button type="button" className="ml-local-cta" onClick={onEnterSelect}>
-                <span>{activeChar ? 'Vào Sảnh Nhân Vật' : 'Tạo Nhân Vật Cố Định'}</span>
+                <span>{activeChar ? 'Vào Sảnh Nhân Vật' : 'Tạo Nhân Vật Mới'}</span>
                 <IconArrowRight />
               </button>
-
-              <div className="ml-local-foot">
-                Tự động lưu · 1 nhân vật cố định · Chơi mượt không cần mạng
-              </div>
             </div>
           )}
         </section>
@@ -692,17 +673,18 @@ const LOGIN_SCREEN_CSS = `
 }
 @media (max-height: 500px) and (min-width: 600px) {
   .ml-screen {
-    align-items: center;
+    align-items: flex-start;
     padding:
-      calc(10px + env(safe-area-inset-top))
-      calc(16px + env(safe-area-inset-right))
-      calc(10px + env(safe-area-inset-bottom))
-      calc(16px + env(safe-area-inset-left));
+      calc(6px + env(safe-area-inset-top))
+      calc(14px + env(safe-area-inset-right))
+      calc(8px + env(safe-area-inset-bottom))
+      calc(14px + env(safe-area-inset-left));
   }
   .ml-shell {
     grid-template-columns: minmax(0, 1fr) minmax(300px, 370px);
     max-width: 820px;
-    gap: 20px;
+    gap: 18px;
+    margin: auto;
   }
   .ml-hero {
     align-items: flex-start;

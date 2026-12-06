@@ -798,75 +798,133 @@ export const DISTRICTS: (Rect & { m: TownMapId; name: string; level: string })[]
   },
 ];
 
-/** 4 công trình studio vẽ tay xếp cong duyên dáng quanh Vịnh Làng Trăng Khuyết (KHÔNG nhà hộp thô!) */
+/** 8 Công trình chuyên biệt bố trí gọn dọc Đại Lộ Phố Chợ Trăng Khuyết trung tâm — đi bộ vài bước tới mọi tiệm! */
 const STRUCTURES: Structure[] = [
   {
     id: 'questboard',
     m: 'lake',
     tex: 'b_quest',
-    tx: 16,
-    ty: 7.0,
+    tx: 10.0,
+    ty: 5.8,
     tw: 2,
     th: 2.0,
     solidRows: 1,
     label: '📋 Bảng Nhiệm Vụ Ngư Thủ',
     panel: 'quests',
-    door: [17, 9.5],
+    door: [11.0, 8.6],
+  },
+  {
+    id: 'enchantshop',
+    m: 'lake',
+    tex: 'b_enchant',
+    tx: 13.6,
+    ty: 4.8,
+    tw: 3.5,
+    th: 3.2,
+    solidRows: 2,
+    label: '🔮 Đài Phù Phép',
+    panel: 'enchantshop',
+    door: [15.4, 8.8],
   },
   {
     id: 'fishshop',
     m: 'lake',
     tex: 'b_fish',
-    tx: 23,
-    ty: 5.5,
+    tx: 18.8,
+    ty: 4.6,
     tw: 4,
     th: 3.5,
     solidRows: 3,
-    label: '🎣 Tiệm Câu Cá Ông Năm',
+    label: '🪱 Tiệm Mồi & Hỗ Trợ Ông Năm',
     panel: 'fishing',
-    door: [25.8, 9.5],
+    door: [20.8, 8.9],
     windows: [
-      { x: 23.6, y: 7.5, w: 0.55, h: 0.44 },
-      { x: 25.85, y: 7.5, w: 0.55, h: 0.44 },
+      { x: 19.4, y: 6.6, w: 0.55, h: 0.44 },
+      { x: 21.65, y: 6.6, w: 0.55, h: 0.44 },
     ],
+  },
+  {
+    id: 'fishmarket',
+    m: 'lake',
+    tex: 'b_market',
+    tx: 24.8,
+    ty: 4.8,
+    tw: 4,
+    th: 3.2,
+    solidRows: 2,
+    label: '🐟 Chợ Cá Cô Tư · Thu Mua & Định Giá',
+    panel: 'fishmarket',
+    door: [26.8, 8.9],
   },
   {
     id: 'fishboard',
     m: 'lake',
     tex: 'b_board',
-    tx: 34,
-    ty: 5.5,
+    tx: 30.8,
+    ty: 5.4,
     tw: 2,
     th: 2.5,
     solidRows: 1,
     label: '🏆 Bảng Vinh Danh Top Câu Cá',
     panel: 'fishrank',
-    door: [35, 8.5],
+    door: [31.8, 8.6],
+  },
+  {
+    id: 'rodshop',
+    m: 'lake',
+    tex: 'b_workshop',
+    tx: 38.2,
+    ty: 4.8,
+    tw: 3.6,
+    th: 3.2,
+    solidRows: 2,
+    label: '⚒️ Xưởng Luyện Cần & Vật Liệu',
+    panel: 'rodshop',
+    door: [40.0, 8.8],
+  },
+  {
+    id: 'gachashop',
+    m: 'lake',
+    tex: 'b_gacha',
+    tx: 43.4,
+    ty: 4.8,
+    tw: 3.5,
+    th: 3.2,
+    solidRows: 2,
+    label: '🎁 Quầy Hộp Báu & Đổi Sò',
+    panel: 'gachashop',
+    door: [45.2, 8.8],
   },
   {
     id: 'wardrobe',
     m: 'lake',
     tex: 'b_fashion',
-    tx: 42,
-    ty: 5.5,
+    tx: 48.2,
+    ty: 4.6,
     tw: 4,
     th: 3.5,
     solidRows: 3,
     label: '👗 Tiệm Thời Trang Cô Linh',
     panel: 'wardrobe',
-    door: [43.2, 9.5],
+    door: [50.2, 8.9],
     windows: [
-      { x: 42.6, y: 7.5, w: 0.55, h: 0.44 },
-      { x: 44.85, y: 7.5, w: 0.55, h: 0.44 },
+      { x: 48.8, y: 6.6, w: 0.55, h: 0.44 },
+      { x: 51.05, y: 6.6, w: 0.55, h: 0.44 },
     ],
   },
 ];
 
-/** 3 NPC chính đón chào ngư thủ dọc Quảng Trường Trăng Khuyết & Bến Gỗ Trung Tâm */
+/** 9 NPC chuyên trách đứng đón ngư thủ ngay cạnh từng cửa hàng trên Đại Lộ Trung Tâm & Bến Thuyền */
 const NPCS: NpcSpot[] = [
-  { id: 'fisher', x: 24.5, y: 9.2 },
-  { id: 'stylist', x: 44.5, y: 9.2 },
-  { id: 'boatman', x: 36.5, y: 12.2 },
+  { id: 'questkeeper', x: 12.3, y: 8.6 },
+  { id: 'enchanter', x: 17.4, y: 8.8 },
+  { id: 'fisher', x: 23.2, y: 8.9 },
+  { id: 'fishmonger', x: 29.2, y: 8.9 },
+  { id: 'rankmaster', x: 33.1, y: 8.6 },
+  { id: 'boatman', x: 36.8, y: 11.8 },
+  { id: 'rodsmith', x: 42.1, y: 8.8 },
+  { id: 'gachamaster', x: 47.2, y: 8.8 },
+  { id: 'stylist', x: 52.4, y: 8.9 },
 ];
 
 /** 8 thuyền neo dọc mọi bến câu + các tuyến thuyền chèo, thuyền buồm & đàn vịt tự nhiên khắp mặt hồ */
@@ -954,13 +1012,13 @@ export const LAKE_LIFE: LakeLife = {
 
 /** Cột đèn lồng gỗ ấm dọc Quảng Trường Trăng Khuyết, cầu gỗ và các bến câu */
 const LAMPS: [number, number][] = [
-  [18, 9],
+  [17, 9],
   [22, 10],
   [28, 9],
-  [32, 8],
-  [38, 8],
+  [33, 9],
+  [36, 9],
   [41, 9],
-  [47, 10],
+  [46, 9],
   [30, 18],
   [40, 18],
   [21, 15],
@@ -978,32 +1036,32 @@ const SIGNS: { x: number; y: number; text: string }[] = [
   {
     x: 31.2,
     y: 11.2,
-    text: '🪧 [Vùng 1: Vịnh Làng Thanh Bình] Bước ra cầu gỗ bấm [E] hoặc [Space] để thả câu! Lên thuyền bằng [E] hoặc [V], mở Kho Cá bằng [B].',
+    text: '🪧 [Quảng Trường Ngư Vương] Toàn bộ 8 cửa tiệm (Mồi, Chợ Cá, Xưởng Cần, Hộp Báu, Thời Trang, Phù Phép) trải dọc Đại Lộ Trăng Khuyết ngay trước mắt — đứng sát mép nước bấm [V] để hạ thủy thuyền!',
   },
   {
     x: 15.2,
     y: 10.6,
-    text: '🪧 [Vùng 2: Đầm Sen Cổ Thụ] Men theo vườn hoa anh đào qua Cầu Đá Vòm tới Đảo Chòi Trà · Cá Koi Hoàng Kim & 🌸 Hồng Liên Thần Ngư!',
+    text: '🪧 [Vùng 2: Đầm Sen Cổ Thụ] Men theo vườn hoa anh đào qua Cầu Đá Vòm tới Đảo Chòi Trà săn 🌸 Hồng Liên Thần Ngư!',
   },
   {
     x: 37.5,
     y: 35.6,
-    text: '🪧 [Vùng 3: Đảo Ngọc & Vực Thẳm Lòng Hồ] Rừng anh đào trung tâm hồ · Cá tầm gai, cá hải tượng & 🦑 Thủy Quái Leviathan!',
+    text: '🪧 [Vùng 3: Đảo Ngọc & Lòng Hồ Sâu] Vùng nước sâu quanh Đảo Ngọc là nơi cá hải tượng & 🦑 Thủy Quái Leviathan thường xuyên xuất hiện!',
   },
   {
     x: 5.8,
     y: 38.4,
-    text: '🪧 [Vùng 4: Đầm Sương Đom Đóm] Bước trên sàn gỗ rêu săn cá dạ quang phát sáng ban đêm & 🔮 Nguyệt Tinh Cổ Ngư!',
+    text: '🪧 [Vùng 4: Đầm Sương Đom Đóm] Sàn gỗ rêu giữa làn sương tím huyền ảo — săn cá dạ quang & 🔮 Nguyệt Tinh Cổ Ngư!',
   },
   {
     x: 61.2,
     y: 38.2,
-    text: '🪧 [Vùng 5: Vịnh San Hô & Hải Đăng] Bãi cát vàng, Hải Đăng San Hô & 👑 Hải Hoàng Kỳ Lân Ngư!',
+    text: '🪧 [Vùng 5: Vịnh San Hô & Hải Đăng] Bãi cát vàng rực nắng bên ngọn Hải Đăng cổ — săn 👑 Hải Hoàng Kỳ Lân Ngư!',
   },
   {
     x: 51.6,
     y: 9.8,
-    text: '🪧 [Vùng 6: Vịnh Thác Băng Bắc Cực] Qua Đèo Tuyết phía Bắc tới Bến Thác Băng · Cá tuyết pha lê & ❄️ Băng Long Thần Ngư!',
+    text: '🪧 [Vùng 6: Vịnh Thác Băng Bắc Cực] Qua Đèo Tuyết hoặc chèo thuyền vào vịnh băng săn ❄️ Băng Long Thần Ngư dưới chân Thác Băng!',
   },
 ];
 
@@ -1015,7 +1073,6 @@ const GLOW_COLORS: Record<string, { color: number; radius: number }> = {
   river_lantern: { color: 0xfcd34d, radius: 32 },
   glow_shroom: { color: 0x5eead4, radius: 24 },
   ice_crystal: { color: 0x7dd3fc, radius: 32 },
-  waystone: { color: 0x38bdf8, radius: 30 },
   sun_gate_arch: { color: 0xfdba74, radius: 78 },
   sunset_crystal: { color: 0xfb923c, radius: 36 },
   astral_spire: { color: 0xa78bfa, radius: 64 },
@@ -1076,6 +1133,108 @@ function waterBiomeFor(x: number, y: number): number {
   if (x + wave * 0.6 <= 23.5 && y + wave * 0.5 >= 31.5) return TILE.WATER_MIST;
   if (y + wave * 0.55 >= 23) return TILE.WATER_DEEP;
   return TILE.WATER_SHALLOW;
+}
+
+/**
+ * Dọn tiểu cảnh chồng lấn, lát thềm quảng trường dưới từng cửa hàng, khóa va chạm theo ô nguyên
+ * và dành sẵn khoảng trống quanh cửa ra vào & từng NPC chủ tiệm.
+ */
+function applyStructuresAndNpcPads(
+  structures: Structure[],
+  npcs: NpcSpot[],
+  w: number,
+  h: number,
+  ground: number[][],
+  solid: boolean[][],
+  boatSolid: boolean[][],
+  props: Prop[],
+  reserveFn: (x0: number, y0: number, x1: number, y1: number) => void,
+) {
+  const ok = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h;
+  const PROTECTED = new Set([
+    'bridge_stone_h',
+    'bridge_stone_v',
+  ]);
+
+  const hitsFootprint = (px: number, py: number): boolean => {
+    const tx = Math.floor(px / T);
+    const ty = Math.floor((py - 8) / T);
+    for (const s of structures) {
+      const x0 = Math.floor(s.tx);
+      const x1 = Math.ceil(s.tx + s.tw);
+      const y0 = Math.floor(s.ty);
+      const b = Math.ceil(s.ty + s.th);
+      if (tx >= x0 && tx < x1 && ty >= y0 && ty <= b) return true;
+      const dx = Math.floor(s.door[0]);
+      const dy = Math.floor(s.door[1]);
+      if (Math.abs(tx - dx) <= 1 && Math.abs(ty - dy) <= 1) return true;
+    }
+    for (const n of npcs) {
+      const nx = Math.floor(n.x);
+      const ny = Math.floor(n.y);
+      if (Math.abs(tx - nx) <= 1 && Math.abs(ty - ny) <= 1) return true;
+    }
+    return false;
+  };
+
+  for (let i = props.length - 1; i >= 0; i--) {
+    const p = props[i];
+    if (PROTECTED.has(p.tex)) continue;
+    if (hitsFootprint(p.x, p.y)) {
+      const tx = Math.floor(p.x / T);
+      const ty = Math.floor((p.y - 8) / T);
+      if (ok(tx, ty) && !isWaterTile(ground[ty][tx])) {
+        solid[ty][tx] = false;
+      }
+      props.splice(i, 1);
+    }
+  }
+
+  for (const s of structures) {
+    const x0 = Math.floor(s.tx);
+    const x1 = Math.ceil(s.tx + s.tw);
+    const y0 = Math.floor(s.ty);
+    const b = Math.ceil(s.ty + s.th);
+    for (let y = y0; y <= b; y++) {
+      for (let x = x0; x < x1; x++) {
+        if (ok(x, y) && !isWaterTile(ground[y][x]) && ground[y][x] !== TILE.DOCK && ground[y][x] !== TILE.DOCK_EDGE) {
+          ground[y][x] = TILE.PLAZA;
+        }
+      }
+    }
+    const dx = Math.floor(s.door[0]);
+    const dy = Math.floor(s.door[1]);
+    for (let y = dy - 1; y <= dy; y++) {
+      for (let x = dx - 1; x <= dx + 1; x++) {
+        if (ok(x, y) && !isWaterTile(ground[y][x]) && ground[y][x] !== TILE.DOCK && ground[y][x] !== TILE.DOCK_EDGE) {
+          if (ground[y][x] !== TILE.PLAZA) ground[y][x] = TILE.PATH;
+          solid[y][x] = false;
+        }
+      }
+    }
+    for (let y = b - s.solidRows; y < b; y++) {
+      for (let x = x0; x < x1; x++) {
+        if (ok(x, y)) {
+          solid[y][x] = true;
+          boatSolid[y][x] = true;
+        }
+      }
+    }
+    reserveFn(x0 - 1, y0 - 1, x1, b + 1);
+    reserveFn(dx - 1, dy - 1, dx + 1, dy + 1);
+  }
+
+  for (const n of npcs) {
+    const nx = Math.floor(n.x);
+    const ny = Math.floor(n.y);
+    reserveFn(nx - 1, ny - 1, nx + 1, ny + 1);
+    if (ok(nx, ny) && !isWaterTile(ground[ny][nx])) {
+      solid[ny][nx] = false;
+      if (ground[ny][nx] !== TILE.DOCK && ground[ny][nx] !== TILE.DOCK_EDGE && ground[ny][nx] !== TILE.PLAZA) {
+        ground[ny][nx] = TILE.PATH;
+      }
+    }
+  }
 }
 
 /** Dựng bản đồ Quần Đảo Vịnh Thanh Bình 72×52 (Map #1 — giữ nguyên 100% mọi tọa độ!) */
@@ -1249,37 +1408,37 @@ function buildLakeMap(): MapData {
     }
   }
 
-  // Đại lộ Trăng Khuyết cát vàng nắng uốn cong mềm mại theo vòng cung vịnh!
+  // Đại lộ Trăng Khuyết cát vàng nắng uốn cong mềm mại dọc toàn bộ 8 cửa tiệm trung tâm!
   paintRibbon(
     [
-      [15, 10.5],
-      [19, 9.6],
-      [25, 9.4],
+      [10.5, 9.5],
+      [15, 9.6],
+      [21, 9.5],
+      [28, 9.5],
       [35, 9.5],
-      [44, 9.4],
-      [49, 10.0],
-      [51.5, 9.5],
+      [42, 9.5],
+      [48, 9.5],
+      [52.5, 9.3],
     ],
-    1.55,
+    1.65,
     () => TILE.PATH,
   );
 
-  // Quảng trường đá sa thạch Trăng Khuyết ôm quanh La Bàn Nắng trung tâm (x=35, y=9.8)
-  for (let y = 7; y <= 12; y++) {
-    for (let x = 21; x <= 48; x++) {
+  // Quảng trường đá sa thạch Trăng Khuyết ôm quanh 8 cửa tiệm trung tâm
+  for (let y = 6; y <= 11; y++) {
+    for (let x = 10; x <= 52; x++) {
       if (isWaterTile(ground[y][x])) continue;
-      const arcY = 9.5 + Math.pow((x - 35) / 14.0, 2) * 1.45;
+      const arcY = 9.3 + Math.pow((x - 35) / 18.0, 2) * 1.1;
       const distArc = Math.abs(y - arcY);
-      const centralDist = Math.hypot((x - 35) / 4.8, (y - 9.8) / 2.25);
-      if (centralDist <= 1.0 || (distArc <= 1.15 && x >= 22 && x <= 47)) {
+      const centralDist = Math.hypot((x - 35.5) / 4.2, (y - 8.5) / 2.6);
+      if (centralDist <= 1.0 || (distArc <= 1.25 && x >= 11 && x <= 51)) {
         ground[y][x] = TILE.PLAZA;
         solid[y][x] = false;
         boatSolid[y][x] = true;
       }
     }
   }
-  // Sân đá tròn xinh xắn trước Bảng Nhiệm Vụ phía Tây
-  paintDisc(17.2, 9.5, 2.2, 1.45, () => TILE.PLAZA, true);
+  reserve(9, 4, 53, 12);
 
   // Dải cát kem ấm ôm dịu sát mép nước Vịnh Trăng Khuyết
   for (let x = 20; x <= 49; x++) {
@@ -1297,7 +1456,7 @@ function buildLakeMap(): MapData {
       ground[fy][fx] = (fx + fy) % 2 === 0 ? TILE.FLOWERS : TILE.PETALS;
     }
   }
-  reserve(14, 4, 50, 12);
+  reserve(13, 4, 52, 12);
 
   // --- ĐẠI CẦU GỖ TRUNG TÂM & ĐÔI CẦU VỊNH DUYÊN DÁNG (VÙNG 1) ---
   // Cầu Gỗ Trung Tâm rộng rãi (x: 33..37, y: 11..18) + Sàn câu chữ T & đôi ban công ngắm hồ (x: 29..41, y: 18..20)
@@ -1317,18 +1476,18 @@ function buildLakeMap(): MapData {
   fill(46, 15, 49, 16, TILE.DOCK);
   reserve(45, 11, 50, 17);
 
-  // Tiểu cảnh ấm cúng dọc Vịnh Làng Trăng Khuyết (bàn dã ngoại, giàn hoa, ghế gỗ, thùng cá, cọc neo!)
-  placeL('flower_trellis', 29, 7, true);
-  placeL('flower_trellis', 40, 7, true);
+  // Tiểu cảnh ấm cúng dọc Vịnh Làng Trăng Khuyết (xếp gọn giữa các khe cửa tiệm, không che cửa hay chắn lối!)
+  placeL('flower_trellis', 33, 5, true);
+  placeL('flower_trellis', 36, 5, true);
   placeL('picnic_table', 20, 11, true);
   placeL('picnic_table', 49, 11, true);
-  for (const [fx, fy] of [[22, 8], [28, 8], [32, 7], [37, 7], [41, 8], [46, 8]]) {
+  for (const [fx, fy] of [[17, 8], [33, 8], [36, 8], [41, 8], [46, 8]]) {
     placeL('flowerbed', fx, fy, true);
   }
   placeL('bench', 27, 11, true);
   placeL('bench', 43, 11, true);
-  placeL('barrel', 22, 7, true);
-  placeL('crate', 27, 7, true);
+  placeL('barrel', 22, 8, true);
+  placeL('crate', 28, 8, true);
   placeL('net_rack', 30, 20, true);
   placeL('crate', 40, 20, true);
   placeL('barrel', 21, 16, true);
@@ -1610,40 +1769,14 @@ function buildLakeMap(): MapData {
   placeL('crate', 64, 15, true);
   placeL('dock_post', 57, 16, false, false);
 
-  // ---------------- 9. CÔNG TRÌNH STUDIO, ĐÈN LỒNG & ĐÁ DỊCH CHUYỂN ----------------
-  for (const s of STRUCTURES) {
-    const b = Math.ceil(s.ty + s.th);
-    for (let y = b - s.solidRows; y < b; y++) {
-      for (let x = s.tx; x < s.tx + s.tw; x++) {
-        if (ok(x, y)) {
-          solid[y][x] = true;
-          boatSolid[y][x] = true;
-        }
-      }
-    }
-    reserve(s.tx - 1, Math.floor(s.ty) - 1, s.tx + s.tw, b + 1);
-  }
+  // ---------------- 9. CÔNG TRÌNH STUDIO & ĐÈN LỒNG ----------------
+  applyStructuresAndNpcPads(STRUCTURES, NPCS, w, h, ground, solid, boatSolid, props, reserve);
 
+  // Đèn lồng bản đồ Hồ Thanh Bình: dùng hộp va chạm pixel 8×8 thống nhất (PROP_FOOTPRINTS) để không bít hẹp cầu gỗ/lối đi
   for (const [lx, ly] of LAMPS) {
-    if (ok(lx, ly)) {
+    if (ok(lx, ly) && !reserved[ly][lx] && !isWaterTile(ground[ly][lx])) {
       props.push({ tex: 'lamp', x: lx * T + 8, y: ly * T + 16 });
       reserved[ly][lx] = true;
-    }
-  }
-
-  // Đá dịch chuyển (waystone) đặt duyên dáng bên cạnh từng điểm Waypoint (KHÔNG chắn lối đi!)
-  const waystoneSpots: [number, number][] = [
-    [37, 8], // wp_village (bên rìa vườn hoa La Bàn)
-    [39, 19], // wp_zone1 (góc Đông Cầu Trung Tâm)
-    [15, 21], // wp_zone2 (góc sàn Chòi Sen)
-    [37, 30], // wp_zone3 (góc Đảo Ngọc)
-    [12, 36], // wp_zone4 (góc Cầu Đầm Sương)
-    [55, 39], // wp_zone5 (góc Cầu San Hô)
-    [61, 18], // wp_zone6 (góc Bến Thác Băng)
-  ];
-  for (const [wx, wy] of waystoneSpots) {
-    if (ok(wx, wy) && !isWaterTile(ground[wy][wx])) {
-      placeL('waystone', wx, wy, true, false);
     }
   }
 
@@ -1795,68 +1928,84 @@ const CORAL_STRUCTURES: Structure[] = [
     id: 'tikishop',
     m: 'coral_island',
     tex: 'b_tikishop',
-    tx: 6,
+    tx: 8.5,
     ty: 17.5,
     tw: 4,
     th: 3.5,
     solidRows: 3,
-    label: '🌺 Tiệm Câu Tiki Ông Năm',
+    label: '🌺 Tiệm Mồi Tiki Ông Năm',
     panel: 'fishing',
-    door: [10.4, 20.5],
+    door: [10.5, 21.5],
     windows: [
-      { x: 6.6, y: 19.5, w: 0.55, h: 0.44 },
-      { x: 8.85, y: 19.5, w: 0.55, h: 0.44 },
+      { x: 9.1, y: 19.5, w: 0.55, h: 0.44 },
+      { x: 11.35, y: 19.5, w: 0.55, h: 0.44 },
     ],
   },
   {
     id: 'questboard',
     m: 'coral_island',
     tex: 'b_quest',
-    tx: 8,
-    ty: 22.0,
+    tx: 8.5,
+    ty: 23.6,
     tw: 2,
     th: 2.0,
     solidRows: 1,
     label: '📋 Bảng Nhiệm Vụ Đảo San Hô',
     panel: 'quests',
-    door: [10.4, 23.5],
-  },
-  {
-    id: 'pearlrank',
-    m: 'coral_island',
-    tex: 'b_pearlshrine',
-    tx: 6,
-    ty: 25.0,
-    tw: 4,
-    th: 3.0,
-    solidRows: 2,
-    label: '🏆 Đền Ngọc Vinh Danh San Hô',
-    panel: 'fishrank',
-    door: [10.4, 27.5],
+    door: [9.5, 26.4],
   },
   {
     id: 'resortvilla',
     m: 'coral_island',
     tex: 'b_resort_villa',
-    tx: 6,
-    ty: 29.5,
+    tx: 8.5,
+    ty: 28.5,
     tw: 4,
     th: 3.5,
     solidRows: 3,
     label: '🌴 Biệt Thự Thời Trang Cô Linh',
     panel: 'wardrobe',
-    door: [10.4, 32.5],
+    door: [10.5, 32.5],
     windows: [
-      { x: 6.6, y: 31.5, w: 0.55, h: 0.44 },
-      { x: 8.85, y: 31.5, w: 0.55, h: 0.44 },
+      { x: 9.1, y: 30.5, w: 0.55, h: 0.44 },
+      { x: 11.35, y: 30.5, w: 0.55, h: 0.44 },
     ],
+  },
+  {
+    id: 'coral_fishmarket',
+    m: 'coral_island',
+    tex: 'b_market',
+    tx: 32.5,
+    ty: 9.2,
+    tw: 3.6,
+    th: 2.8,
+    solidRows: 2,
+    label: '🐟 Chợ Cá Đảo Cướp Biển · Thu Mua Cá',
+    panel: 'fishmarket',
+    door: [34.3, 12.6],
+  },
+  {
+    id: 'pearlrank',
+    m: 'coral_island',
+    tex: 'b_pearlshrine',
+    tx: 55.5,
+    ty: 20.0,
+    tw: 4,
+    th: 3.0,
+    solidRows: 2,
+    label: '🏆 Đền Ngọc Vinh Danh San Hô',
+    panel: 'fishrank',
+    door: [57.5, 23.6],
   },
 ];
 
 const CORAL_NPCS: NpcSpot[] = [
-  { id: 'fisher', x: 11.4, y: 20.6 },
+  { id: 'fisher', x: 12.8, y: 21.5 },
+  { id: 'questkeeper', x: 11.0, y: 26.4 },
   { id: 'boatman', x: 14.5, y: 23.2 },
-  { id: 'stylist', x: 11.4, y: 32.6 },
+  { id: 'stylist', x: 12.8, y: 32.5 },
+  { id: 'fishmonger', x: 36.5, y: 12.6 },
+  { id: 'rankmaster', x: 55.0, y: 23.6 },
 ];
 
 /** 8 thuyền neo dọc 4 đảo san hô + 4 tuyến thuyền buồm, chiến thuyền hải tặc & đàn vịt biển */
@@ -2570,32 +2719,8 @@ function buildCoralIslandMap(): MapData {
     }
   }
 
-  // ---------------- 7. CÔNG TRÌNH STUDIO & ĐÁ DỊCH CHUYỂN (WAYSTONE) ----------------
-  for (const s of CORAL_STRUCTURES) {
-    const b = Math.ceil(s.ty + s.th);
-    for (let y = b - s.solidRows; y < b; y++) {
-      for (let x = s.tx; x < s.tx + s.tw; x++) {
-        if (ok(x, y)) {
-          solid[y][x] = true;
-          boatSolid[y][x] = true;
-        }
-      }
-    }
-    reserve(s.tx - 1, Math.floor(s.ty) - 1, s.tx + s.tw, b + 1);
-  }
-
-  const coralWaystones: [number, number][] = [
-    [14, 24], // wp_coral_harbor
-    [23, 22], // wp_zone7
-    [36, 15], // wp_zone8
-    [55, 26], // wp_zone9
-    [40, 42], // wp_zone10
-  ];
-  for (const [wx, wy] of coralWaystones) {
-    if (ok(wx, wy) && !isWaterTile(ground[wy][wx])) {
-      placeProp('waystone', wx, wy, true, false);
-    }
-  }
+  // ---------------- 7. CÔNG TRÌNH STUDIO ----------------
+  applyStructuresAndNpcPads(CORAL_STRUCTURES, CORAL_NPCS, w, h, ground, solid, boatSolid, props, reserve);
 
   // ---------------- 8. RẶNG DỪA NHIỆT ĐỚI & TIỂU CẢNH TỰ NHIÊN TRÊN 4 ĐẢO ----------------
   for (let x = 0; x < w; x++) {
@@ -2728,48 +2853,61 @@ const LANTERN_STRUCTURES: Structure[] = [
     id: 'lanternshop',
     m: 'lantern_town',
     tex: 'b_lantern_shop',
-    tx: 13,
+    tx: 14,
     ty: 40.0,
     tw: 4,
     th: 3.5,
     solidRows: 3,
-    label: '🏮 Tiệm Câu Phố Hội Ông Năm',
+    label: '🏮 Tiệm Mồi Phố Hội Ông Năm',
     panel: 'fishing',
-    door: [15.5, 44.0],
+    door: [16.0, 44.2],
     windows: [
-      { x: 13.6, y: 42.0, w: 0.55, h: 0.44 },
-      { x: 15.85, y: 42.0, w: 0.55, h: 0.44 },
+      { x: 14.6, y: 42.0, w: 0.55, h: 0.44 },
+      { x: 16.85, y: 42.0, w: 0.55, h: 0.44 },
     ],
   },
   {
     id: 'questboard',
     m: 'lantern_town',
     tex: 'b_quest',
-    tx: 19,
-    ty: 41.5,
+    tx: 21.0,
+    ty: 40.8,
     tw: 2,
     th: 2.0,
     solidRows: 1,
-    label: '📋 Bảng Nhiệm Vụ Cổ Trấn',
+    label: '📋 Bảng Nhiệm Vụ Phố Hoa Đăng',
     panel: 'quests',
-    door: [20.0, 44.0],
+    door: [22.0, 43.6],
   },
   {
     id: 'silkboutique',
     m: 'lantern_town',
     tex: 'b_silk_boutique',
-    tx: 28,
+    tx: 29,
     ty: 40.0,
     tw: 4,
     th: 3.5,
     solidRows: 3,
     label: '🌸 Tiệm Lụa Cổ Trấn Cô Linh',
     panel: 'wardrobe',
-    door: [30.0, 44.0],
+    door: [31.0, 44.2],
     windows: [
-      { x: 28.6, y: 42.0, w: 0.55, h: 0.44 },
-      { x: 30.85, y: 42.0, w: 0.55, h: 0.44 },
+      { x: 29.6, y: 42.0, w: 0.55, h: 0.44 },
+      { x: 31.85, y: 42.0, w: 0.55, h: 0.44 },
     ],
+  },
+  {
+    id: 'lantern_fishmarket',
+    m: 'lantern_town',
+    tex: 'b_market',
+    tx: 39.0,
+    ty: 40.5,
+    tw: 4,
+    th: 3.0,
+    solidRows: 2,
+    label: '🐟 Chợ Cá Phố Cổ · Thu Mua Cá',
+    panel: 'fishmarket',
+    door: [41.0, 44.2],
   },
   {
     id: 'pagodarank',
@@ -2787,9 +2925,12 @@ const LANTERN_STRUCTURES: Structure[] = [
 ];
 
 const LANTERN_NPCS: NpcSpot[] = [
-  { id: 'fisher', x: 17.5, y: 43.2 },
-  { id: 'stylist', x: 27.2, y: 43.2 },
-  { id: 'boatman', x: 27.8, y: 36.2 },
+  { id: 'fisher', x: 18.5, y: 44.2 },
+  { id: 'questkeeper', x: 23.6, y: 43.6 },
+  { id: 'boatman', x: 28.0, y: 36.2 },
+  { id: 'stylist', x: 33.6, y: 44.2 },
+  { id: 'fishmonger', x: 43.6, y: 44.2 },
+  { id: 'rankmaster', x: 44.8, y: 12.5 },
 ];
 
 /** 8 thuyền neo dọc song ngạn & các bến hoa đăng + 4 tuyến thuyền lướt suốt dòng sông chữ S */
@@ -3409,32 +3550,8 @@ function buildLanternTownMap(): MapData {
     }
   }
 
-  // ---------------- 8. CÔNG TRÌNH STUDIO & ĐÁ DỊCH CHUYỂN (WAYSTONE) ----------------
-  for (const s of LANTERN_STRUCTURES) {
-    const b = Math.ceil(s.ty + s.th);
-    for (let y = b - s.solidRows; y < b; y++) {
-      for (let x = s.tx; x < s.tx + s.tw; x++) {
-        if (ok(x, y)) {
-          solid[y][x] = true;
-          boatSolid[y][x] = true;
-        }
-      }
-    }
-    reserve(s.tx - 1, Math.floor(s.ty) - 1, s.tx + s.tw, b + 1);
-  }
-
-  const lanternWaystones: [number, number][] = [
-    [25, 38], // wp_lantern_harbor
-    [28, 33], // wp_zone11
-    [12, 14], // wp_zone12
-    [35, 26], // wp_zone13
-    [58, 26], // wp_zone14
-  ];
-  for (const [wx, wy] of lanternWaystones) {
-    if (ok(wx, wy) && !isWaterTile(ground[wy][wx])) {
-      placeProp('waystone', wx, wy, true, false);
-    }
-  }
+  // ---------------- 8. CÔNG TRÌNH STUDIO ----------------
+  applyStructuresAndNpcPads(LANTERN_STRUCTURES, LANTERN_NPCS, w, h, ground, solid, boatSolid, props, reserve);
 
   // ---------------- 9. RỪNG TRÚC XANH, HOA ANH ĐÀO & HÀNG LIỄU BỜ SÔNG ----------------
   for (let x = 0; x < w; x++) {
@@ -3567,71 +3684,87 @@ function buildLanternTownMap(): MapData {
 
 const AURORA_STRUCTURES: Structure[] = [
   {
-    id: 'questboard',
-    m: 'aurora_fjord',
-    tex: 'b_quest',
-    tx: 20,
-    ty: 42.0,
-    tw: 2,
-    th: 2.0,
-    solidRows: 1,
-    label: '📋 Bảng Nhiệm Vụ Bắc Cực',
-    panel: 'quests',
-    door: [21.0, 44.5],
-  },
-  {
     id: 'auroralodge',
     m: 'aurora_fjord',
     tex: 'b_aurora_lodge',
-    tx: 25,
+    tx: 19,
     ty: 41.5,
     tw: 4,
     th: 3.5,
     solidRows: 3,
-    label: '❄️ Nhà Gỗ Câu Cá Ông Năm',
+    label: '❄️ Tiệm Mồi Bắc Cực Ông Năm',
     panel: 'fishing',
-    door: [27.0, 45.5],
+    door: [21.0, 45.5],
     windows: [
-      { x: 25.6, y: 43.5, w: 0.55, h: 0.44 },
-      { x: 27.85, y: 43.5, w: 0.55, h: 0.44 },
+      { x: 19.6, y: 43.5, w: 0.55, h: 0.44 },
+      { x: 21.85, y: 43.5, w: 0.55, h: 0.44 },
     ],
   },
   {
-    id: 'onsenrank',
+    id: 'questboard',
     m: 'aurora_fjord',
-    tex: 'b_onsen_pavilion',
-    tx: 34,
-    ty: 45.0,
+    tex: 'b_quest',
+    tx: 26.5,
+    ty: 42.0,
+    tw: 2,
+    th: 2.0,
+    solidRows: 1,
+    label: '📋 Bảng Nhiệm Vụ Cực Quang',
+    panel: 'quests',
+    door: [27.5, 44.8],
+  },
+  {
+    id: 'aurora_fishmarket',
+    m: 'aurora_fjord',
+    tex: 'b_market',
+    tx: 41.0,
+    ty: 41.8,
     tw: 4,
     th: 3.0,
     solidRows: 2,
-    label: '🏆 Lầu Suối Nóng Vinh Danh Cực Quang',
-    panel: 'fishrank',
-    door: [36.0, 48.5],
+    label: '🐟 Chợ Cá Cực Quang · Thu Mua Cá',
+    panel: 'fishmarket',
+    door: [43.0, 45.2],
   },
   {
     id: 'iceboutique',
     m: 'aurora_fjord',
     tex: 'b_ice_boutique',
-    tx: 43,
+    tx: 48.5,
     ty: 41.5,
     tw: 4,
     th: 3.5,
     solidRows: 3,
     label: '💎 Tiệm Thời Trang Băng Cô Linh',
     panel: 'wardrobe',
-    door: [45.0, 45.5],
+    door: [50.5, 45.5],
     windows: [
-      { x: 43.6, y: 43.5, w: 0.55, h: 0.44 },
-      { x: 45.85, y: 43.5, w: 0.55, h: 0.44 },
+      { x: 49.1, y: 43.5, w: 0.55, h: 0.44 },
+      { x: 51.35, y: 43.5, w: 0.55, h: 0.44 },
     ],
+  },
+  {
+    id: 'onsenrank',
+    m: 'aurora_fjord',
+    tex: 'b_onsen_pavilion',
+    tx: 26,
+    ty: 7.8,
+    tw: 4,
+    th: 3.0,
+    solidRows: 2,
+    label: '🏆 Lầu Vinh Danh Cực Bắc',
+    panel: 'fishrank',
+    door: [28.0, 11.4],
   },
 ];
 
 const AURORA_NPCS: NpcSpot[] = [
-  { id: 'fisher', x: 29.5, y: 44.2 },
-  { id: 'stylist', x: 42.5, y: 44.2 },
+  { id: 'fisher', x: 23.5, y: 45.5 },
+  { id: 'questkeeper', x: 29.2, y: 44.8 },
   { id: 'boatman', x: 38.5, y: 38.4 },
+  { id: 'fishmonger', x: 45.5, y: 45.2 },
+  { id: 'stylist', x: 53.0, y: 45.5 },
+  { id: 'rankmaster', x: 30.6, y: 11.4 },
 ];
 
 /** 8 thuyền neo dọc các cầu cảng băng tuyết + 4 tuyến thuyền lướt dọc Hẻm Vịnh Chữ V */
@@ -4278,32 +4411,8 @@ function buildAuroraFjordMap(): MapData {
     }
   }
 
-  // ---------------- 8. CÔNG TRÌNH STUDIO & ĐÁ DỊCH CHUYỂN (WAYSTONE) ----------------
-  for (const s of AURORA_STRUCTURES) {
-    const b = Math.ceil(s.ty + s.th);
-    for (let y = b - s.solidRows; y < b; y++) {
-      for (let x = s.tx; x < s.tx + s.tw; x++) {
-        if (ok(x, y)) {
-          solid[y][x] = true;
-          boatSolid[y][x] = true;
-        }
-      }
-    }
-    reserve(s.tx - 1, Math.floor(s.ty) - 1, s.tx + s.tw, b + 1);
-  }
-
-  const auroraWaystones: [number, number][] = [
-    [34, 40], // wp_aurora_harbor
-    [39, 32], // wp_zone15
-    [15, 24], // wp_zone16
-    [51, 24], // wp_zone17
-    [37, 11], // wp_zone18
-  ];
-  for (const [wx, wy] of auroraWaystones) {
-    if (ok(wx, wy) && !isWaterTile(ground[wy][wx])) {
-      placeProp('waystone', wx, wy, true, false);
-    }
-  }
+  // ---------------- 8. CÔNG TRÌNH STUDIO ----------------
+  applyStructuresAndNpcPads(AURORA_STRUCTURES, AURORA_NPCS, w, h, ground, solid, boatSolid, props, reserve);
 
   // ---------------- 9. RỪNG THÔNG TUYẾT TRÊN ĐÔI VÁCH NÚI CHỮ V & HOA ĐÀO SUỐI NÓNG ----------------
   for (let x = 0; x < w; x++) {
@@ -4437,71 +4546,87 @@ function buildAuroraFjordMap(): MapData {
 
 const SUNSET_STRUCTURES: Structure[] = [
   {
+    id: 'sunsetshop',
+    m: 'sunset_mirage',
+    tex: 'b_lantern_shop',
+    tx: 12.0,
+    ty: 26.2,
+    tw: 4,
+    th: 3.5,
+    solidRows: 3,
+    label: '🌅 Tiệm Mồi Gương Vàng Ông Năm',
+    panel: 'fishing',
+    door: [14.0, 30.3],
+    windows: [
+      { x: 12.6, y: 28.2, w: 0.55, h: 0.44 },
+      { x: 14.85, y: 28.2, w: 0.55, h: 0.44 },
+    ],
+  },
+  {
     id: 'questboard',
     m: 'sunset_mirage',
     tex: 'b_quest',
-    tx: 8,
-    ty: 32.0,
+    tx: 11.5,
+    ty: 33.5,
     tw: 2,
     th: 2.0,
     solidRows: 1,
     label: '📋 Bảng Nhiệm Vụ Hoàng Hôn',
     panel: 'quests',
-    door: [9.0, 34.5],
+    door: [12.5, 36.2],
   },
   {
-    id: 'sunsetshop',
+    id: 'sunsetvilla',
     m: 'sunset_mirage',
-    tex: 'b_lantern_shop',
-    tx: 11,
-    ty: 26.5,
+    tex: 'b_resort_villa',
+    tx: 14.5,
+    ty: 39.8,
     tw: 4,
     th: 3.5,
     solidRows: 3,
-    label: '🌅 Tiệm Câu Gương Vàng Ông Năm',
-    panel: 'fishing',
-    door: [13.0, 30.8],
+    label: '👗 Biệt Thự Hoàng Hôn Cô Linh',
+    panel: 'wardrobe',
+    door: [16.5, 43.9],
     windows: [
-      { x: 11.6, y: 28.5, w: 0.55, h: 0.44 },
-      { x: 13.85, y: 28.5, w: 0.55, h: 0.44 },
+      { x: 15.1, y: 41.8, w: 0.55, h: 0.44 },
+      { x: 17.35, y: 41.8, w: 0.55, h: 0.44 },
     ],
   },
   {
     id: 'sunsetrank',
     m: 'sunset_mirage',
     tex: 'b_pearlshrine',
-    tx: 8,
-    ty: 36.5,
+    tx: 56,
+    ty: 11.0,
     tw: 4,
     th: 3.0,
     solidRows: 2,
-    label: '🏆 Đền Vinh Danh Ảo Ảnh',
+    label: '🏆 Đền Vinh Danh Vầng Dương',
     panel: 'fishrank',
-    door: [10.0, 40.3],
+    door: [58.0, 14.6],
   },
   {
-    id: 'sunsetvilla',
+    id: 'sunset_fishmarket',
     m: 'sunset_mirage',
-    tex: 'b_resort_villa',
-    tx: 14,
-    ty: 40.2,
-    tw: 4,
-    th: 3.5,
-    solidRows: 3,
-    label: '👗 Biệt Thự Hoàng Hôn Cô Linh',
-    panel: 'wardrobe',
-    door: [16.0, 44.3],
-    windows: [
-      { x: 14.6, y: 42.2, w: 0.55, h: 0.44 },
-      { x: 16.85, y: 42.2, w: 0.55, h: 0.44 },
-    ],
+    tex: 'b_market',
+    tx: 53.0,
+    ty: 19.2,
+    tw: 3.8,
+    th: 2.8,
+    solidRows: 2,
+    label: '🐟 Chợ Cá Biển Gương · Thu Mua Cá',
+    panel: 'fishmarket',
+    door: [54.9, 22.6],
   },
 ];
 
 const SUNSET_NPCS: NpcSpot[] = [
-  { id: 'fisher', x: 15.5, y: 31.6 },
-  { id: 'stylist', x: 19.2, y: 43.2 },
+  { id: 'fisher', x: 16.5, y: 30.3 },
   { id: 'boatman', x: 20.5, y: 32.8 },
+  { id: 'questkeeper', x: 14.1, y: 36.2 },
+  { id: 'stylist', x: 19.0, y: 43.9 },
+  { id: 'rankmaster', x: 55.4, y: 14.6 },
+  { id: 'fishmonger', x: 57.2, y: 22.6 },
 ];
 
 const SUNSET_LIFE: LakeLife = {
@@ -5010,28 +5135,7 @@ function buildSunsetMirageMap(): MapData {
     }
   }
 
-  for (const s of SUNSET_STRUCTURES) {
-    const b = Math.ceil(s.ty + s.th);
-    for (let y = b - s.solidRows; y < b; y++) {
-      for (let x = s.tx; x < s.tx + s.tw; x++) {
-        if (ok(x, y)) {
-          solid[y][x] = true;
-          boatSolid[y][x] = true;
-        }
-      }
-    }
-    reserve(s.tx - 1, Math.floor(s.ty) - 1, s.tx + s.tw, b + 1);
-  }
-
-  for (const [wx, wy] of [
-    [16, 36], // wp_sunset_harbor
-    [34, 38], // wp_zone19
-    [53, 19], // wp_zone20
-  ] as [number, number][]) {
-    if (ok(wx, wy) && !isWaterTile(ground[wy][wx])) {
-      placeProp('waystone', wx, wy, true, false);
-    }
-  }
+  applyStructuresAndNpcPads(SUNSET_STRUCTURES, SUNSET_NPCS, w, h, ground, solid, boatSolid, props, reserve);
 
   // ---------------- 7. VIỀN BẢN ĐỒ & THẢM CÂY DỪA + HOA ANH ĐÀO HOÀNG HÔN ----------------
   for (let x = 0; x < w; x++) {
@@ -5129,71 +5233,87 @@ function buildSunsetMirageMap(): MapData {
 
 const STARFALL_STRUCTURES: Structure[] = [
   {
-    id: 'questboard',
-    m: 'starfall_abyss',
-    tex: 'b_quest',
-    tx: 22,
-    ty: 41.5,
-    tw: 2,
-    th: 2.0,
-    solidRows: 1,
-    label: '📋 Bảng Nhiệm Vụ Tinh Vân',
-    panel: 'quests',
-    door: [23.0, 44.2],
-  },
-  {
     id: 'starfallshop',
     m: 'starfall_abyss',
     tex: 'b_aurora_lodge',
-    tx: 26,
+    tx: 22,
     ty: 41.5,
     tw: 4,
     th: 3.5,
     solidRows: 3,
-    label: '🌠 Đài Câu Sao Băng Ông Năm',
+    label: '🌠 Tiệm Mồi Sao Băng Ông Năm',
     panel: 'fishing',
-    door: [28.0, 45.6],
+    door: [24.0, 45.6],
     windows: [
-      { x: 26.6, y: 43.5, w: 0.55, h: 0.44 },
-      { x: 28.85, y: 43.5, w: 0.55, h: 0.44 },
+      { x: 22.6, y: 43.5, w: 0.55, h: 0.44 },
+      { x: 24.85, y: 43.5, w: 0.55, h: 0.44 },
     ],
   },
   {
-    id: 'starfallrank',
+    id: 'questboard',
     m: 'starfall_abyss',
-    tex: 'b_onsen_pavilion',
-    tx: 34,
-    ty: 43.8,
-    tw: 4,
-    th: 3.0,
+    tex: 'b_quest',
+    tx: 29.0,
+    ty: 42.0,
+    tw: 2,
+    th: 2.0,
+    solidRows: 1,
+    label: '📋 Bảng Nhiệm Vụ Sao Băng',
+    panel: 'quests',
+    door: [30.0, 44.8],
+  },
+  {
+    id: 'starfall_fishmarket',
+    m: 'starfall_abyss',
+    tex: 'b_market',
+    tx: 38.5,
+    ty: 41.8,
+    tw: 3.8,
+    th: 2.8,
     solidRows: 2,
-    label: '🏆 Điện Vinh Danh Tinh Tú',
-    panel: 'fishrank',
-    door: [36.0, 47.4],
+    label: '🐟 Chợ Cá Sao Băng · Thu Mua Cá',
+    panel: 'fishmarket',
+    door: [40.4, 45.2],
   },
   {
     id: 'starfallboutique',
     m: 'starfall_abyss',
     tex: 'b_ice_boutique',
-    tx: 42,
+    tx: 46,
     ty: 41.5,
     tw: 4,
     th: 3.5,
     solidRows: 3,
     label: '💎 Tiệm Lụa Ngân Hà Cô Linh',
     panel: 'wardrobe',
-    door: [44.0, 45.6],
+    door: [48.0, 45.6],
     windows: [
-      { x: 42.6, y: 43.5, w: 0.55, h: 0.44 },
-      { x: 44.85, y: 43.5, w: 0.55, h: 0.44 },
+      { x: 46.6, y: 43.5, w: 0.55, h: 0.44 },
+      { x: 48.85, y: 43.5, w: 0.55, h: 0.44 },
     ],
+  },
+  {
+    id: 'starfallrank',
+    m: 'starfall_abyss',
+    tex: 'b_onsen_pavilion',
+    tx: 32,
+    ty: 24.2,
+    tw: 4,
+    th: 2.8,
+    solidRows: 1,
+    label: '🏆 Điện Vinh Danh Tinh Tú',
+    panel: 'fishrank',
+    door: [34.0, 27.6],
   },
 ];
 
 const STARFALL_NPCS: NpcSpot[] = [
-  { id: 'fisher', x: 30.8, y: 43.8 },
-  { id: 'stylist', x: 41.2, y: 43.8 },
+  { id: 'fisher', x: 26.5, y: 45.6 },
+  { id: 'questkeeper', x: 31.6, y: 44.8 },
   { id: 'boatman', x: 39.2, y: 38.0 },
+  { id: 'fishmonger', x: 42.8, y: 45.2 },
+  { id: 'stylist', x: 50.4, y: 45.6 },
+  { id: 'rankmaster', x: 36.8, y: 28.5 },
 ];
 
 const STARFALL_LIFE: LakeLife = {
@@ -5254,14 +5374,14 @@ const STARFALL_SIGNS: { x: number; y: number; text: string }[] = [
     text: '🪧 [Bến Đài Thiên Văn · Thế Giới Khung Giờ] Bước qua Cầu Ánh Sao lên Đảo Thiên Hà Trôi (Vùng 21), rẽ sang đôi Đảo Sao Rơi, hoặc tiến thẳng Bắc tới Hố Đen Pha Lê Sao Băng (Vùng 22)!',
   },
   {
-    x: 34.0,
-    y: 26.0,
-    text: '🪧 [Vùng 21: Bến Thiên Hà Trôi] Đảo tròn khảm đá mặt trăng lơ lửng giữa dải tinh vân lam–tím · Nơi đàn cá ngân hà hội tụ!',
+    x: 38.5,
+    y: 25.5,
+    text: '🪧 [Vùng 21: Bến Thiên Hà Trôi] Đảo tròn khảm đá mặt trăng giữa dải tinh vân — Điện Vinh Danh ở trung tâm, Đảo Sao Rơi Tây có Bảng Nhiệm Vụ, Đảo Sao Rơi Đông có Chợ Cá!',
   },
   {
-    x: 15.0,
-    y: 25.0,
-    text: '🪧 [Đảo Sao Rơi Tây · Vùng 21] Mảnh thiên thạch phát sáng xanh lục lam — đứng mũi cầu Bắc ngắm mưa sao băng cực đẹp!',
+    x: 12.8,
+    y: 27.6,
+    text: '🪧 [Đảo Sao Rơi Tây · Vùng 21] Mảnh thiên thạch phát sáng xanh lục lam — có Bảng Nhiệm Vụ Cô Mai và mũi cầu ngắm mưa sao băng cực đẹp!',
   },
   {
     x: 34.2,
@@ -5666,28 +5786,7 @@ function buildStarfallAbyssMap(): MapData {
     }
   }
 
-  for (const s of STARFALL_STRUCTURES) {
-    const b = Math.ceil(s.ty + s.th);
-    for (let y = b - s.solidRows; y < b; y++) {
-      for (let x = s.tx; x < s.tx + s.tw; x++) {
-        if (ok(x, y)) {
-          solid[y][x] = true;
-          boatSolid[y][x] = true;
-        }
-      }
-    }
-    reserve(s.tx - 1, Math.floor(s.ty) - 1, s.tx + s.tw, b + 1);
-  }
-
-  for (const [wx, wy] of [
-    [34, 40], // wp_starfall_harbor
-    [38, 27], // wp_zone21
-    [37, 13], // wp_zone22
-  ] as [number, number][]) {
-    if (ok(wx, wy) && !isWaterTile(ground[wy][wx])) {
-      placeProp('waystone', wx, wy, true, false);
-    }
-  }
+  applyStructuresAndNpcPads(STARFALL_STRUCTURES, STARFALL_NPCS, w, h, ground, solid, boatSolid, props, reserve);
 
   // ---------------- 6. VIỀN BẢN ĐỒ & THÔNG BĂNG / ANH ĐÀO DẠ QUANG / NẤM PHÁT SÁNG ----------------
   for (let x = 0; x < w; x++) {

@@ -1,7 +1,7 @@
-// Studio Ghibli × Anime 2× HD Custom Boats (6 mẫu) & Phase 8 FX Textures
-// Dùng chung cho Phaser WorldScene (boat_tex_* & fx_*) và UI Xưởng Thuyền (getBoatPreviewUrl 1:1)
+// Studio Ghibli × Anime 2× HD Custom Boats (6 mẫu, tách 2 lớp Back + Front chuẩn 2.5D) & Phase 8 FX Textures
+// Dùng chung cho Phaser WorldScene (boat_tex_*_back / boat_tex_*_front / boat_oar_* & fx_*) và UI Xưởng Thuyền (getBoatPreviewUrl 1:1)
 
-import type Phaser from 'phaser';
+import Phaser from 'phaser';
 import type { CustomBoatId } from '../game/types';
 
 type Ctx = CanvasRenderingContext2D;
@@ -15,6 +15,29 @@ export const BOAT_TEXTURE_KEYS: Record<CustomBoatId, string> = {
   boat_phoenix: 'boat_tex_phoenix',
 };
 
+export const BOAT_BACK_TEXTURE_KEYS: Record<CustomBoatId, string> = {
+  boat_bamboo: 'boat_tex_bamboo_back',
+  boat_coral: 'boat_tex_coral_back',
+  boat_lantern: 'boat_tex_lantern_back',
+  boat_pirate: 'boat_tex_pirate_back',
+  boat_aurora: 'boat_tex_aurora_back',
+  boat_phoenix: 'boat_tex_phoenix_back',
+};
+
+export const BOAT_FRONT_TEXTURE_KEYS: Record<CustomBoatId, string> = {
+  boat_bamboo: 'boat_tex_bamboo_front',
+  boat_coral: 'boat_tex_coral_front',
+  boat_lantern: 'boat_tex_lantern_front',
+  boat_pirate: 'boat_tex_pirate_front',
+  boat_aurora: 'boat_tex_aurora_front',
+  boat_phoenix: 'boat_tex_phoenix_front',
+};
+
+export const BOAT_OAR_TEXTURE_KEYS: Partial<Record<CustomBoatId, string>> = {
+  boat_bamboo: 'boat_oar_bamboo',
+  boat_lantern: 'boat_oar_lantern',
+};
+
 export const PHASE8_FX_KEYS = {
   fireworkStar: 'fx_firework_star',
   skyLantern: 'fx_sky_lantern',
@@ -23,8 +46,9 @@ export const PHASE8_FX_KEYS = {
   wakeSpark: 'fx_wake_spark',
 } as const;
 
-const BOAT_W = 180;
-const BOAT_H = 110;
+export const BOAT_W = 180;
+export const BOAT_H = 110;
+const BOAT_HD_SCALE = 2;
 const PREVIEW_DPR = 2;
 const previewUrlCache = new Map<CustomBoatId, string>();
 
@@ -64,33 +88,119 @@ function drawRadialGlow(
   ctx.fill();
 }
 
-function drawWaterlineFoam(ctx: Ctx, cx: number, y: number, rx: number, tint = 'rgba(224, 247, 255, 0.72)') {
+/** Bóng nước mềm dưới đáy thuyền (thuộc lớp Back) */
+function drawUnderHullShadow(ctx: Ctx, cx: number, y: number, rx: number) {
   ctx.save();
-  // Soft water shadow under hull
-  const sh = ctx.createRadialGradient(cx, y + 4, 6, cx, y + 4, rx * 1.06);
-  sh.addColorStop(0, 'rgba(9, 25, 48, 0.34)');
-  sh.addColorStop(0.7, 'rgba(9, 25, 48, 0.14)');
-  sh.addColorStop(1, 'rgba(9, 25, 48, 0)');
+  const sh = ctx.createRadialGradient(cx, y + 3, 8, cx, y + 3, rx * 1.08);
+  sh.addColorStop(0, 'rgba(7, 22, 44, 0.36)');
+  sh.addColorStop(0.68, 'rgba(7, 22, 44, 0.16)');
+  sh.addColorStop(1, 'rgba(7, 22, 44, 0)');
   ctx.fillStyle = sh;
   ctx.beginPath();
-  ctx.ellipse(cx, y + 4, rx * 1.06, 10, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, y + 3, rx * 1.08, 10.5, 0, 0, Math.PI * 2);
   ctx.fill();
+  ctx.restore();
+}
 
-  // Gentle Ghibli foam arc
+/** Gợn bọt sóng ôm mép đáy mạn ngoài (thuộc lớp Front) */
+function drawWaterlineFoam(ctx: Ctx, cx: number, y: number, rx: number, tint = 'rgba(224, 247, 255, 0.78)') {
+  ctx.save();
   ctx.strokeStyle = tint;
-  ctx.lineWidth = 2.2;
+  ctx.lineWidth = 2.3;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(cx - rx * 0.86, y + 2);
-  ctx.quadraticCurveTo(cx - rx * 0.35, y + 6.5, cx + rx * 0.15, y + 5.2);
-  ctx.quadraticCurveTo(cx + rx * 0.62, y + 4.2, cx + rx * 0.92, y - 0.5);
+  ctx.moveTo(cx - rx * 0.86, y + 1);
+  ctx.quadraticCurveTo(cx - rx * 0.34, y + 6.5, cx + rx * 0.12, y + 5.5);
+  ctx.quadraticCurveTo(cx + rx * 0.62, y + 4.4, cx + rx * 0.90, y - 0.8);
   ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-  ctx.lineWidth = 1.25;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.62)';
+  ctx.lineWidth = 1.3;
   ctx.beginPath();
-  ctx.moveTo(cx - rx * 0.62, y + 6.8);
-  ctx.quadraticCurveTo(cx, y + 9.5, cx + rx * 0.65, y + 5.5);
+  ctx.moveTo(cx - rx * 0.58, y + 6.8);
+  ctx.quadraticCurveTo(cx, y + 9.2, cx + rx * 0.62, y + 5.6);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Đệm ngồi êm ái đặt ngay băng ghế giữa lòng thuyền (x = 90, y = 70) để nhân vật ngồi tự nhiên */
+function drawSeatCushion(
+  ctx: Ctx,
+  cx: number,
+  cy: number,
+  w: number,
+  h: number,
+  topCol: string,
+  botCol: string,
+  trimCol: string,
+  outlineCol: string,
+) {
+  ctx.save();
+  const g = ctx.createLinearGradient(cx, cy - h * 0.5, cx, cy + h * 0.5);
+  g.addColorStop(0, topCol);
+  g.addColorStop(1, botCol);
+  ctx.fillStyle = g;
+  ctx.strokeStyle = outlineCol;
+  ctx.lineWidth = 1.35;
+  ctx.beginPath();
+  ctx.roundRect(cx - w * 0.5, cy - h * 0.5, w, h, h * 0.45);
+  ctx.fill();
+  ctx.stroke();
+
+  // Viền chỉ thêu mềm
+  ctx.strokeStyle = trimCol;
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(cx - w * 0.36, cy - h * 0.16);
+  ctx.quadraticCurveTo(cx, cy - h * 0.32, cx + w * 0.36, cy - h * 0.16);
+  ctx.stroke();
+
+  // Bóng tiếp xúc dịu dưới chỗ nhân vật ngồi
+  const seatSh = ctx.createRadialGradient(cx, cy + 1, 2, cx, cy + 1, w * 0.44);
+  seatSh.addColorStop(0, 'rgba(18, 12, 8, 0.32)');
+  seatSh.addColorStop(1, 'rgba(18, 12, 8, 0)');
+  ctx.fillStyle = seatSh;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 1, w * 0.44, h * 0.42, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+/** Vẽ mái chèo gỗ nghỉ dọc mạn thuyền (dùng cho preview xưởng thuyền & thuyền neo) */
+function drawStaticRestingOar(ctx: Ctx, style: 'bamboo' | 'lantern') {
+  ctx.save();
+  ctx.translate(64, 79);
+  ctx.rotate(0.20);
+  const shaftG = ctx.createLinearGradient(-34, 0, 26, 0);
+  if (style === 'lantern') {
+    shaftG.addColorStop(0, '#fcd34d');
+    shaftG.addColorStop(0.55, '#b91c1c');
+    shaftG.addColorStop(1, '#7f1d1d');
+  } else {
+    shaftG.addColorStop(0, '#f7dba2');
+    shaftG.addColorStop(0.6, '#cf8f4a');
+    shaftG.addColorStop(1, '#985923');
+  }
+  ctx.fillStyle = shaftG;
+  ctx.strokeStyle = style === 'lantern' ? '#450a0a' : '#4a2912';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(-24, -1.9, 44, 3.8, 1.9);
+  ctx.fill();
+  ctx.stroke();
+
+  // Lưỡi mái chèo bản rộng bo mềm
+  ctx.beginPath();
+  ctx.ellipse(-28, 0, 10.5, 4.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Ánh sáng highlight dọc thân mái chèo
+  ctx.strokeStyle = 'rgba(255, 250, 232, 0.55)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(-21, -0.7);
+  ctx.lineTo(16, -0.7);
   ctx.stroke();
   ctx.restore();
 }
@@ -98,159 +208,218 @@ function drawWaterlineFoam(ctx: Ctx, cx: number, y: number, rx: number, tint = '
 // ============================================================================
 // 1. BOAT_BAMBOO — Thuyền Nan Quê (N)
 // ============================================================================
-function drawBoatBamboo(ctx: Ctx) {
-  drawWaterlineFoam(ctx, 90, 91, 68, 'rgba(224, 246, 255, 0.72)');
+function drawBoatBambooBack(ctx: Ctx) {
+  drawUnderHullShadow(ctx, 90, 92, 72);
 
-  // Inner hull cavity (far side wall)
-  const innerG = ctx.createLinearGradient(0, 62, 0, 86);
-  innerG.addColorStop(0, '#854d27');
-  innerG.addColorStop(1, '#5c3419');
-  ctx.fillStyle = innerG;
-  ctx.beginPath();
-  ctx.moveTo(22, 69);
-  ctx.quadraticCurveTo(90, 59, 160, 66);
-  ctx.quadraticCurveTo(136, 84, 90, 86);
-  ctx.quadraticCurveTo(44, 84, 22, 69);
-  ctx.closePath();
-  ctx.fill();
-
-  // Woven bamboo floor slats & benches
-  ctx.fillStyle = '#c89254';
-  ctx.strokeStyle = '#6b3e1e';
-  ctx.lineWidth = 1.4;
-  // Center rowing bench
-  ctx.beginPath();
-  ctx.roundRect(72, 67, 36, 8.5, 3);
-  ctx.fill();
-  ctx.stroke();
-  // Front bench
-  ctx.beginPath();
-  ctx.roundRect(120, 68.5, 22, 6.5, 2.5);
-  ctx.fill();
-  ctx.stroke();
-  // Stern seat
-  ctx.beginPath();
-  ctx.roundRect(36, 69.5, 20, 6.5, 2.5);
-  ctx.fill();
-  ctx.stroke();
-
-  // Outer hull body (warm honey bamboo-cedar planks)
-  const hullG = ctx.createLinearGradient(0, 68, 0, 96);
-  hullG.addColorStop(0, '#e5b16d');
-  hullG.addColorStop(0.42, '#c88642');
-  hullG.addColorStop(0.82, '#9a5d29');
-  hullG.addColorStop(1, '#6f3e19');
-  ctx.fillStyle = hullG;
+  // Mép mạn xa phía sau lưng nhân vật (tạo chiều sâu lòng thuyền 3D thật)
+  const backRimG = ctx.createLinearGradient(0, 56, 0, 74);
+  backRimG.addColorStop(0, '#c88642');
+  backRimG.addColorStop(1, '#7c451e');
+  ctx.fillStyle = backRimG;
   ctx.strokeStyle = '#4a2912';
-  ctx.lineWidth = 2.1;
+  ctx.lineWidth = 2.0;
   ctx.lineJoin = 'round';
   ctx.beginPath();
-  ctx.moveTo(18, 66);
-  ctx.quadraticCurveTo(54, 77, 94, 77);
-  ctx.quadraticCurveTo(134, 76, 164, 62);
-  ctx.quadraticCurveTo(154, 84, 134, 91);
-  ctx.quadraticCurveTo(92, 97, 46, 91);
-  ctx.quadraticCurveTo(26, 84, 18, 66);
+  ctx.moveTo(16, 65);
+  ctx.quadraticCurveTo(90, 52, 165, 61);
+  ctx.quadraticCurveTo(150, 79, 90, 84);
+  ctx.quadraticCurveTo(32, 79, 16, 65);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Horizontal plank seams & woven bamboo ribs
-  ctx.strokeStyle = 'rgba(74, 41, 18, 0.36)';
-  ctx.lineWidth = 1.15;
+  // Lòng khoang thuyền sâu ấm với vân nan tre đan
+  const cavityG = ctx.createLinearGradient(0, 57, 0, 86);
+  cavityG.addColorStop(0, '#6e3d1c');
+  cavityG.addColorStop(0.55, '#8c5126');
+  cavityG.addColorStop(1, '#4d2810');
+  ctx.fillStyle = cavityG;
   ctx.beginPath();
-  ctx.moveTo(28, 79);
-  ctx.quadraticCurveTo(92, 87, 152, 76);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(38, 86);
-  ctx.quadraticCurveTo(92, 92, 142, 84);
-  ctx.stroke();
+  ctx.moveTo(22, 66);
+  ctx.quadraticCurveTo(90, 56, 159, 63);
+  ctx.quadraticCurveTo(142, 82, 90, 85);
+  ctx.quadraticCurveTo(40, 82, 22, 66);
+  ctx.closePath();
+  ctx.fill();
 
-  // Vertical bamboo lash ribs
-  for (const rx of [44, 68, 92, 116, 138]) {
-    ctx.strokeStyle = 'rgba(255, 237, 204, 0.34)';
-    ctx.lineWidth = 1.6;
+  // Các thanh sườn nan trong lòng thuyền
+  ctx.strokeStyle = 'rgba(54, 28, 12, 0.42)';
+  ctx.lineWidth = 1.2;
+  for (const sx of [44, 62, 118, 136]) {
     ctx.beginPath();
-    ctx.moveTo(rx, 76.5);
-    ctx.lineTo(rx - 1.5, 91);
+    ctx.moveTo(sx, 61);
+    ctx.quadraticCurveTo(sx + (sx < 90 ? 2 : -2), 72, sx, 81);
     ctx.stroke();
   }
 
-  // Polished gunwale rim (top curve)
-  const rimG = ctx.createLinearGradient(20, 0, 162, 0);
-  rimG.addColorStop(0, '#b57435');
-  rimG.addColorStop(0.5, '#f2c882');
-  rimG.addColorStop(1, '#c8843e');
-  ctx.strokeStyle = rimG;
-  ctx.lineWidth = 3.2;
+  // Viền mạn sau bắt sáng nhẹ
+  ctx.strokeStyle = '#e8b672';
+  ctx.lineWidth = 2.1;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(19, 66.5);
-  ctx.quadraticCurveTo(92, 80.5, 163, 62.5);
+  ctx.moveTo(18, 64.5);
+  ctx.quadraticCurveTo(90, 52.8, 163, 60.8);
   ctx.stroke();
 
-  // Rope coil at prow
-  ctx.strokeStyle = '#e7c996';
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.arc(149, 69, 4.5, 0.2, Math.PI * 1.9);
-  ctx.stroke();
-
-  // Bamboo oar resting along stern side
-  ctx.save();
-  ctx.translate(64, 78);
-  ctx.rotate(0.24);
-  const oarG = ctx.createLinearGradient(-34, 0, 26, 0);
-  oarG.addColorStop(0, '#f3d194');
-  oarG.addColorStop(1, '#b67332');
-  ctx.fillStyle = oarG;
-  ctx.strokeStyle = '#4a2912';
+  // Băng ghế đuôi & ghế mũi
+  ctx.fillStyle = '#c5894b';
+  ctx.strokeStyle = '#5c3419';
   ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.roundRect(-24, -1.8, 42, 3.6, 1.8);
+  ctx.roundRect(35, 66, 20, 7.5, 2.5);
   ctx.fill();
   ctx.stroke();
-  // Oar blade
   ctx.beginPath();
-  ctx.ellipse(-28, 0, 10, 4.2, 0, 0, Math.PI * 2);
+  ctx.roundRect(124, 65.5, 22, 7.5, 2.5);
   ctx.fill();
   ctx.stroke();
-  ctx.restore();
+
+  // Băng ghế giữa rộng rãi + đệm cói dệt êm ái ngay đúng tâm ngồi của nhân vật
+  ctx.fillStyle = '#d49a58';
+  ctx.beginPath();
+  ctx.roundRect(68, 65, 44, 10, 3);
+  ctx.fill();
+  ctx.stroke();
+  drawSeatCushion(ctx, 90, 69.5, 34, 8.5, '#fef3c7', '#e5c185', '#0284c7', '#6b3e1e');
+
+  // Giỏ tre đựng cá nhỏ xinh đặt gọn ở đuôi thuyền (không chắn nhân vật)
+  ctx.fillStyle = '#b97b3e';
+  ctx.strokeStyle = '#593115';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.ellipse(45, 65, 7.5, 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#6f3e19';
+  ctx.beginPath();
+  ctx.ellipse(45, 64, 4.8, 2.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawBoatBambooFront(ctx: Ctx) {
+  // Thành thuyền mạn gần cao hơn & cong mềm ôm gọn ngang đùi/gối nhân vật (giấu trọn giày/cẳng chân trong khoang!)
+  const hullG = ctx.createLinearGradient(0, 62, 0, 98);
+  hullG.addColorStop(0, '#f0be7a');
+  hullG.addColorStop(0.35, '#d18e46');
+  hullG.addColorStop(0.76, '#9c5d27');
+  hullG.addColorStop(1, '#683915');
+  ctx.fillStyle = hullG;
+  ctx.strokeStyle = '#4a2912';
+  ctx.lineWidth = 2.2;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(15, 64);
+  ctx.quadraticCurveTo(54, 74, 92, 74);
+  ctx.quadraticCurveTo(134, 73, 166, 59);
+  ctx.quadraticCurveTo(157, 84, 136, 92);
+  ctx.quadraticCurveTo(92, 99, 44, 92);
+  ctx.quadraticCurveTo(23, 84, 15, 64);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Các đường ghép ván gỗ cong theo thân thuyền
+  ctx.strokeStyle = 'rgba(74, 41, 18, 0.38)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(24, 77);
+  ctx.quadraticCurveTo(92, 87, 155, 74);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(35, 85.5);
+  ctx.quadraticCurveTo(92, 93.5, 144, 84);
+  ctx.stroke();
+
+  // Sọc nan tre dọc bắt nắng nhẹ
+  for (const rx of [42, 66, 90, 114, 138]) {
+    ctx.strokeStyle = 'rgba(255, 240, 212, 0.34)';
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.moveTo(rx, 74.5);
+    ctx.lineTo(rx - 1.5, 92);
+    ctx.stroke();
+  }
+
+  // Viền mạn trên dày, bo tròn sáng bóng nắng sớm (tạo ranh giới rõ giữa lòng thuyền & ngoài mạn)
+  const rimG = ctx.createLinearGradient(16, 0, 166, 0);
+  rimG.addColorStop(0, '#b57435');
+  rimG.addColorStop(0.48, '#f9d896');
+  rimG.addColorStop(1, '#c8843e');
+  ctx.strokeStyle = rimG;
+  ctx.lineWidth = 3.8;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(16.5, 64.5);
+  ctx.quadraticCurveTo(92, 78.5, 165, 59.8);
+  ctx.stroke();
+
+  // Viền tối cực mảnh dưới gờ mạn tạo chiều nổi 3D
+  ctx.strokeStyle = 'rgba(74, 41, 18, 0.45)';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(20, 67.5);
+  ctx.quadraticCurveTo(92, 81, 161, 63);
+  ctx.stroke();
+
+  // Chốt khóa mái chèo đồng ấm bên mạn
+  ctx.fillStyle = '#fbbf24';
+  ctx.strokeStyle = '#6b3e1e';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.arc(72, 75, 2.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Cuộn dây thừng cột mũi thuyền
+  ctx.strokeStyle = '#edd2a1';
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.arc(151, 67, 4.6, 0.15, Math.PI * 1.9);
+  ctx.stroke();
+
+  drawWaterlineFoam(ctx, 90, 93, 70, 'rgba(224, 247, 255, 0.78)');
 }
 
 // ============================================================================
 // 2. BOAT_CORAL — Thuyền Buồm San Hô (R)
 // ============================================================================
-function drawBoatCoral(ctx: Ctx) {
-  drawWaterlineFoam(ctx, 90, 92, 72, 'rgba(186, 242, 255, 0.85)');
+function drawBoatCoralBack(ctx: Ctx) {
+  drawUnderHullShadow(ctx, 90, 93, 74);
 
-  // Wooden mast & boom (behind cockpit)
+  // Cột buồm lùi gọn về đuôi-giữa (x = 58) để cánh buồm tạo khung nền sau lưng nhân vật, KHÔNG che mặt!
   ctx.strokeStyle = '#7c4d2b';
   ctx.lineWidth = 3.6;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(82, 74);
-  ctx.lineTo(80, 14);
+  ctx.moveTo(60, 72);
+  ctx.lineTo(58, 12);
   ctx.stroke();
 
-  // Coral-pink mast pennant waving gently left
-  const penG = ctx.createLinearGradient(50, 14, 80, 18);
+  // Dây neo buồm mảnh nối nhẹ ra mũi thuyền
+  ctx.strokeStyle = 'rgba(224, 242, 254, 0.65)';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(58, 15);
+  ctx.lineTo(162, 58);
+  ctx.stroke();
+
+  // Cờ đuôi nheo màu san hô bay phấp phới
+  const penG = ctx.createLinearGradient(28, 12, 58, 18);
   penG.addColorStop(0, '#fb7185');
   penG.addColorStop(1, '#fda4af');
   ctx.fillStyle = penG;
   ctx.strokeStyle = '#9f1239';
   ctx.lineWidth = 1.1;
   ctx.beginPath();
-  ctx.moveTo(80, 15);
-  ctx.quadraticCurveTo(64, 11, 48, 17);
-  ctx.quadraticCurveTo(63, 21, 80, 22);
+  ctx.moveTo(58, 13);
+  ctx.quadraticCurveTo(42, 9, 26, 15);
+  ctx.quadraticCurveTo(41, 20, 58, 20);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Billowing main crescent sail (Ghibli cream-pearl & turquoise trim)
-  const sailG = ctx.createLinearGradient(80, 18, 134, 62);
+  // Cánh buồm lưỡi liềm phồng gió phía đuôi thuyền (làm phông sáng sang trọng sau lưng nhân vật)
+  const sailG = ctx.createLinearGradient(22, 18, 66, 62);
   sailG.addColorStop(0, '#ffffff');
   sailG.addColorStop(0.55, '#ecfeff');
   sailG.addColorStop(1, '#bae6fd');
@@ -258,277 +427,317 @@ function drawBoatCoral(ctx: Ctx) {
   ctx.strokeStyle = '#0369a1';
   ctx.lineWidth = 1.7;
   ctx.beginPath();
-  ctx.moveTo(82, 18);
-  ctx.quadraticCurveTo(126, 30, 134, 62);
-  ctx.quadraticCurveTo(106, 56, 82, 62);
-  ctx.quadraticCurveTo(92, 40, 82, 18);
+  ctx.moveTo(58, 17);
+  ctx.quadraticCurveTo(22, 32, 24, 60);
+  ctx.quadraticCurveTo(44, 55, 62, 60);
+  ctx.quadraticCurveTo(54, 38, 58, 17);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Coral accent stripe across sail
+  // Dải ruy-băng san hô chạy ngang cánh buồm
   ctx.strokeStyle = '#fb7185';
-  ctx.lineWidth = 3.4;
+  ctx.lineWidth = 3.2;
   ctx.beginPath();
-  ctx.moveTo(86, 48);
-  ctx.quadraticCurveTo(109, 44, 130, 52);
+  ctx.moveTo(27, 46);
+  ctx.quadraticCurveTo(44, 42, 58, 48);
   ctx.stroke();
 
-  // Small jib sail at rear-left for balanced silhouette
-  ctx.fillStyle = 'rgba(240, 253, 255, 0.94)';
+  // Cánh buồm phụ trong suốt nhẹ ở phía phải cột buồm
+  ctx.fillStyle = 'rgba(240, 253, 255, 0.88)';
   ctx.strokeStyle = '#0284c7';
-  ctx.lineWidth = 1.4;
+  ctx.lineWidth = 1.3;
   ctx.beginPath();
-  ctx.moveTo(78, 23);
-  ctx.quadraticCurveTo(54, 42, 46, 62);
-  ctx.quadraticCurveTo(62, 57, 78, 60);
+  ctx.moveTo(61, 21);
+  ctx.quadraticCurveTo(79, 34, 83, 56);
+  ctx.quadraticCurveTo(70, 53, 61, 57);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Teak deck interior
-  ctx.fillStyle = '#d49b63';
-  ctx.strokeStyle = '#6c3e20';
-  ctx.lineWidth = 1.4;
+  // Mạn xa & khoang sàn gỗ tếch cao cấp
+  ctx.fillStyle = '#0ea5e9';
+  ctx.strokeStyle = '#0c4a6e';
+  ctx.lineWidth = 1.8;
   ctx.beginPath();
-  ctx.moveTo(22, 69);
-  ctx.quadraticCurveTo(90, 61, 162, 64);
-  ctx.quadraticCurveTo(132, 82, 90, 82);
-  ctx.quadraticCurveTo(44, 82, 22, 69);
+  ctx.moveTo(16, 65);
+  ctx.quadraticCurveTo(90, 53, 166, 59);
+  ctx.quadraticCurveTo(148, 80, 90, 84);
+  ctx.quadraticCurveTo(32, 80, 16, 65);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Sleek pearl-white & turquoise coastal hull
-  const hullG = ctx.createLinearGradient(0, 64, 0, 96);
+  const deckG = ctx.createLinearGradient(0, 58, 0, 84);
+  deckG.addColorStop(0, '#c68a53');
+  deckG.addColorStop(1, '#7c4824');
+  ctx.fillStyle = deckG;
+  ctx.beginPath();
+  ctx.moveTo(22, 66);
+  ctx.quadraticCurveTo(90, 56, 160, 61);
+  ctx.quadraticCurveTo(142, 81, 90, 84);
+  ctx.quadraticCurveTo(38, 81, 22, 66);
+  ctx.closePath();
+  ctx.fill();
+
+  // Đệm ghế resort màu ngọc lam + viền san hô
+  drawSeatCushion(ctx, 90, 69.5, 36, 9, '#ecfeff', '#67e8f9', '#fb7185', '#0c4a6e');
+}
+
+function drawBoatCoralFront(ctx: Ctx) {
+  // Thân thuyền trắng ngọc trai & xanh ngọc bích mượt mà ôm gọn phần chân nhân vật
+  const hullG = ctx.createLinearGradient(0, 60, 0, 98);
   hullG.addColorStop(0, '#ffffff');
-  hullG.addColorStop(0.45, '#e0f7fa');
+  hullG.addColorStop(0.40, '#e0f7fa');
   hullG.addColorStop(0.72, '#38bdf8');
   hullG.addColorStop(1, '#0369a1');
   ctx.fillStyle = hullG;
   ctx.strokeStyle = '#0c4a6e';
-  ctx.lineWidth = 2.1;
+  ctx.lineWidth = 2.2;
+  ctx.lineJoin = 'round';
   ctx.beginPath();
-  ctx.moveTo(18, 67);
-  ctx.quadraticCurveTo(90, 77, 166, 61);
-  ctx.quadraticCurveTo(156, 86, 134, 92);
-  ctx.quadraticCurveTo(88, 97, 42, 91);
-  ctx.quadraticCurveTo(24, 84, 18, 67);
+  ctx.moveTo(15, 65);
+  ctx.quadraticCurveTo(54, 74, 92, 74);
+  ctx.quadraticCurveTo(136, 73, 167, 58);
+  ctx.quadraticCurveTo(158, 85, 136, 93);
+  ctx.quadraticCurveTo(90, 99, 42, 92);
+  ctx.quadraticCurveTo(22, 84, 15, 65);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Rose-coral hull wave ribbon
-  ctx.strokeStyle = '#fb7185';
+  // Viền mạn gỗ tếch ấm chạy dọc gờ trên
+  ctx.strokeStyle = '#f59e0b';
   ctx.lineWidth = 3.2;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(27, 76);
-  ctx.quadraticCurveTo(90, 86, 155, 72);
+  ctx.moveTo(16.5, 65.5);
+  ctx.quadraticCurveTo(92, 78, 165.5, 59);
   ctx.stroke();
 
-  // Scallop shell ornament on bow
+  // Dải sóng màu san hô dọc thân
+  ctx.strokeStyle = '#fb7185';
+  ctx.lineWidth = 3.4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(25, 76);
+  ctx.quadraticCurveTo(92, 87, 156, 71);
+  ctx.stroke();
+
+  // Huy hiệu vỏ sò ngọc trai ở mũi thuyền
   ctx.save();
-  ctx.translate(144, 75);
+  ctx.translate(145, 75);
   ctx.fillStyle = '#fecdd3';
   ctx.strokeStyle = '#be123c';
-  ctx.lineWidth = 1.2;
+  ctx.lineWidth = 1.3;
   ctx.beginPath();
-  ctx.arc(0, 0, 5.5, Math.PI, 0);
-  ctx.lineTo(0, 5);
+  ctx.arc(0, 0, 5.8, Math.PI, 0);
+  ctx.lineTo(0, 5.2);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
   ctx.restore();
+
+  drawWaterlineFoam(ctx, 90, 94, 73, 'rgba(186, 242, 255, 0.88)');
 }
 
 // ============================================================================
 // 3. BOAT_LANTERN — Đò Hoa Đăng Cổ Trấn (SR)
 // ============================================================================
-function drawBoatLantern(ctx: Ctx) {
-  drawWaterlineFoam(ctx, 90, 92, 72, 'rgba(254, 240, 138, 0.72)');
+function drawLanternOrnament(ctx: Ctx, lx: number, ly: number, r: number) {
+  ctx.strokeStyle = '#fde047';
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.moveTo(lx, ly - r - 6);
+  ctx.lineTo(lx, ly - r);
+  ctx.stroke();
 
-  // Warm lantern glow halos cast over water & air
-  drawRadialGlow(ctx, 154, 48, 26, 'rgba(251, 191, 36, 0.50)', 'rgba(251, 191, 36, 0)');
-  drawRadialGlow(ctx, 25, 50, 24, 'rgba(251, 146, 60, 0.45)', 'rgba(251, 146, 60, 0)');
-
-  // Ornate curved wooden lantern poles (stern & bow)
+  const lg = ctx.createRadialGradient(lx, ly, 1, lx, ly, r * 1.15);
+  lg.addColorStop(0, '#fffbeb');
+  lg.addColorStop(0.45, '#fde047');
+  lg.addColorStop(0.82, '#ef4444');
+  lg.addColorStop(1, '#991b1b');
+  ctx.fillStyle = lg;
   ctx.strokeStyle = '#7f1d1d';
-  ctx.lineWidth = 2.8;
-  ctx.lineCap = 'round';
-  // Stern pole
+  ctx.lineWidth = 1.2;
   ctx.beginPath();
-  ctx.moveTo(32, 68);
-  ctx.quadraticCurveTo(22, 42, 26, 36);
-  ctx.lineTo(31, 37);
-  ctx.stroke();
-  // Bow pole
-  ctx.beginPath();
-  ctx.moveTo(148, 66);
-  ctx.quadraticCurveTo(159, 40, 154, 34);
-  ctx.lineTo(149, 36);
+  ctx.ellipse(lx, ly, r * 0.92, r, 0, 0, Math.PI * 2);
+  ctx.fill();
   ctx.stroke();
 
-  // Golden auspicious canopy arch behind seat
-  ctx.strokeStyle = '#fbbf24';
-  ctx.lineWidth = 2.3;
-  ctx.beginPath();
-  ctx.moveTo(46, 68);
-  ctx.quadraticCurveTo(64, 38, 86, 40);
-  ctx.stroke();
-  // Silk crimson canopy drape on stern side
-  const canG = ctx.createLinearGradient(44, 38, 86, 64);
-  canG.addColorStop(0, '#b91c1c');
-  canG.addColorStop(1, '#7f1d1d');
-  ctx.fillStyle = canG;
+  ctx.fillStyle = '#fbbf24';
+  ctx.fillRect(lx - r * 0.45, ly - r - 1.2, r * 0.9, 2.2);
+  ctx.fillRect(lx - r * 0.45, ly + r - 1, r * 0.9, 2.2);
+
   ctx.strokeStyle = '#f59e0b';
   ctx.lineWidth = 1.6;
   ctx.beginPath();
-  ctx.moveTo(44, 67);
-  ctx.quadraticCurveTo(50, 42, 85, 39);
-  ctx.quadraticCurveTo(78, 52, 74, 66);
-  ctx.closePath();
-  ctx.fill();
+  ctx.moveTo(lx, ly + r + 1);
+  ctx.lineTo(lx, ly + r + 7);
   ctx.stroke();
+}
 
-  // Inner lacquer deck
-  ctx.fillStyle = '#5c1919';
-  ctx.beginPath();
-  ctx.moveTo(22, 67);
-  ctx.quadraticCurveTo(90, 58, 160, 62);
-  ctx.quadraticCurveTo(132, 82, 90, 82);
-  ctx.quadraticCurveTo(44, 82, 22, 67);
-  ctx.closePath();
-  ctx.fill();
+function drawBoatLanternBack(ctx: Ctx) {
+  drawUnderHullShadow(ctx, 90, 93, 74);
 
-  // Imperial red lacquer sampan hull
-  const hullG = ctx.createLinearGradient(0, 62, 0, 96);
-  hullG.addColorStop(0, '#ef4444');
-  hullG.addColorStop(0.45, '#b91c1c');
-  hullG.addColorStop(0.85, '#7f1d1d');
-  hullG.addColorStop(1, '#450a0a');
-  ctx.fillStyle = hullG;
-  ctx.strokeStyle = '#450a0a';
-  ctx.lineWidth = 2.1;
-  ctx.beginPath();
-  ctx.moveTo(16, 61);
-  ctx.quadraticCurveTo(44, 75, 92, 76);
-  ctx.quadraticCurveTo(138, 75, 166, 56);
-  ctx.quadraticCurveTo(156, 84, 134, 91);
-  ctx.quadraticCurveTo(90, 97, 44, 91);
-  ctx.quadraticCurveTo(23, 82, 16, 61);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
+  // Hào quang ấm áp của đôi đèn lồng Hội An
+  drawRadialGlow(ctx, 155, 46, 26, 'rgba(251, 191, 36, 0.50)', 'rgba(251, 191, 36, 0)');
+  drawRadialGlow(ctx, 24, 49, 24, 'rgba(251, 146, 60, 0.45)', 'rgba(251, 146, 60, 0)');
 
-  // Gold leaf gunwale trim & scroll clouds
-  ctx.strokeStyle = '#fcd34d';
+  // Cột treo đèn lồng uốn cong ở đuôi & mũi
+  ctx.strokeStyle = '#7f1d1d';
   ctx.lineWidth = 2.8;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(17, 62);
-  ctx.quadraticCurveTo(92, 81, 165, 57);
+  ctx.moveTo(31, 66);
+  ctx.quadraticCurveTo(20, 40, 25, 34);
+  ctx.lineTo(30, 36);
   ctx.stroke();
-
-  // Auspicious gold wave filigree along lower hull
-  ctx.strokeStyle = 'rgba(253, 224, 71, 0.78)';
-  ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(36, 82);
-  ctx.bezierCurveTo(56, 77, 72, 89, 92, 84);
-  ctx.bezierCurveTo(112, 79, 126, 89, 146, 78);
+  ctx.moveTo(149, 64);
+  ctx.quadraticCurveTo(160, 38, 155, 32);
+  ctx.lineTo(150, 34);
   ctx.stroke();
 
-  // Draw the 2 glowing red-gold festival lanterns (stern & bow)
-  const drawLantern = (lx: number, ly: number, r: number) => {
-    // Hanging gold cord
-    ctx.strokeStyle = '#fde047';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(lx, ly - r - 6);
-    ctx.lineTo(lx, ly - r);
-    ctx.stroke();
+  // Mái vòm lụa son đuôi thuyền (nằm gọn bên trái sau lưng nhân vật)
+  const canG = ctx.createLinearGradient(36, 36, 76, 64);
+  canG.addColorStop(0, '#dc2626');
+  canG.addColorStop(1, '#7f1d1d');
+  ctx.fillStyle = canG;
+  ctx.strokeStyle = '#fbbf24';
+  ctx.lineWidth = 1.7;
+  ctx.beginPath();
+  ctx.moveTo(38, 65);
+  ctx.quadraticCurveTo(44, 38, 74, 38);
+  ctx.quadraticCurveTo(68, 52, 65, 64);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
 
-    // Glowing lantern body
-    const lg = ctx.createRadialGradient(lx, ly, 1, lx, ly, r * 1.1);
-    lg.addColorStop(0, '#fffbeb');
-    lg.addColorStop(0.45, '#fde047');
-    lg.addColorStop(0.82, '#ef4444');
-    lg.addColorStop(1, '#991b1b');
-    ctx.fillStyle = lg;
-    ctx.strokeStyle = '#7f1d1d';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.ellipse(lx, ly, r * 0.92, r, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+  // Mạn xa sơn mài son & khoang thuyền gỗ đỏ
+  ctx.fillStyle = '#991b1b';
+  ctx.strokeStyle = '#450a0a';
+  ctx.lineWidth = 1.9;
+  ctx.beginPath();
+  ctx.moveTo(16, 61);
+  ctx.quadraticCurveTo(90, 52, 165, 56);
+  ctx.quadraticCurveTo(146, 80, 90, 84);
+  ctx.quadraticCurveTo(34, 80, 16, 61);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
 
-    // Top & bottom gold caps
-    ctx.fillStyle = '#fbbf24';
-    ctx.fillRect(lx - r * 0.45, ly - r - 1.2, r * 0.9, 2.2);
-    ctx.fillRect(lx - r * 0.45, ly + r - 1, r * 0.9, 2.2);
-    // Red-gold tassel
-    ctx.strokeStyle = '#f59e0b';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(lx, ly + r + 1);
-    ctx.lineTo(lx, ly + r + 7);
-    ctx.stroke();
-  };
+  ctx.fillStyle = '#5c1919';
+  ctx.beginPath();
+  ctx.moveTo(22, 64);
+  ctx.quadraticCurveTo(90, 56, 159, 60);
+  ctx.quadraticCurveTo(140, 81, 90, 84);
+  ctx.quadraticCurveTo(40, 81, 22, 64);
+  ctx.closePath();
+  ctx.fill();
 
-  drawLantern(25, 49, 7.2);
-  drawLantern(154, 47, 8.2);
-  drawStar4(ctx, 154, 47, 4, '#ffffff', 0.85);
+  // Đệm lụa gấm đỏ thêu chỉ vàng
+  drawSeatCushion(ctx, 90, 69.5, 36, 9, '#ef4444', '#991b1b', '#fde047', '#450a0a');
+
+  // Đèn lồng đuôi nằm phía sau
+  drawLanternOrnament(ctx, 24, 48, 7.2);
+}
+
+function drawBoatLanternFront(ctx: Ctx) {
+  // Thân đò sơn mài đỏ son sang trọng ôm kín gối/chân nhân vật
+  const hullG = ctx.createLinearGradient(0, 58, 0, 98);
+  hullG.addColorStop(0, '#ef4444');
+  hullG.addColorStop(0.45, '#b91c1c');
+  hullG.addColorStop(0.84, '#7f1d1d');
+  hullG.addColorStop(1, '#450a0a');
+  ctx.fillStyle = hullG;
+  ctx.strokeStyle = '#450a0a';
+  ctx.lineWidth = 2.2;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(15, 61);
+  ctx.quadraticCurveTo(50, 74, 92, 74);
+  ctx.quadraticCurveTo(138, 73, 167, 54);
+  ctx.quadraticCurveTo(157, 84, 135, 92);
+  ctx.quadraticCurveTo(90, 99, 43, 92);
+  ctx.quadraticCurveTo(22, 82, 15, 61);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Viền mạn dát vàng kim sáng bóng
+  ctx.strokeStyle = '#fcd34d';
+  ctx.lineWidth = 3.2;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(16.5, 61.5);
+  ctx.quadraticCurveTo(92, 78.5, 165.5, 55);
+  ctx.stroke();
+
+  // Hoa văn mây sóng vàng dọc mạn thuyền
+  ctx.strokeStyle = 'rgba(253, 224, 71, 0.82)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(34, 81);
+  ctx.bezierCurveTo(54, 76, 72, 88, 92, 83);
+  ctx.bezierCurveTo(112, 78, 128, 88, 148, 76);
+  ctx.stroke();
+
+  // Đèn lồng mũi rực sáng phía trước
+  drawLanternOrnament(ctx, 155, 45, 8.2);
+  drawStar4(ctx, 155, 45, 4, '#ffffff', 0.85);
+
+  drawWaterlineFoam(ctx, 90, 94, 73, 'rgba(254, 240, 138, 0.78)');
 }
 
 // ============================================================================
 // 4. BOAT_PIRATE — Chiến Thuyền Hải Tặc (SSR)
 // ============================================================================
-function drawBoatPirate(ctx: Ctx) {
-  drawWaterlineFoam(ctx, 90, 93, 74, 'rgba(253, 186, 116, 0.72)');
+function drawBoatPirateBack(ctx: Ctx) {
+  drawUnderHullShadow(ctx, 90, 94, 76);
 
-  // Tall obsidian mast & rigging
+  // Cột buồm gỗ mun lùi về đuôi (x = 58) để lá cờ & cánh buồm hải tặc không che nhân vật
   ctx.strokeStyle = '#292524';
   ctx.lineWidth = 4;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(84, 74);
-  ctx.lineTo(84, 12);
+  ctx.moveTo(58, 72);
+  ctx.lineTo(58, 10);
   ctx.stroke();
 
-  // Black & gold Corsair banner flying left
-  const flagG = ctx.createLinearGradient(34, 14, 84, 24);
+  // Cờ hải tặc đen viền vàng tung bay
+  const flagG = ctx.createLinearGradient(14, 12, 58, 22);
   flagG.addColorStop(0, '#09090b');
   flagG.addColorStop(1, '#27272a');
   ctx.fillStyle = flagG;
   ctx.strokeStyle = '#eab308';
   ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.moveTo(84, 13);
-  ctx.quadraticCurveTo(60, 10, 38, 16);
-  ctx.lineTo(45, 22);
-  ctx.lineTo(36, 28);
-  ctx.quadraticCurveTo(60, 24, 84, 27);
+  ctx.moveTo(58, 11);
+  ctx.quadraticCurveTo(36, 8, 16, 14);
+  ctx.lineTo(23, 20);
+  ctx.lineTo(14, 26);
+  ctx.quadraticCurveTo(36, 22, 58, 25);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Golden skull/emblem on flag
+  // Biểu tượng hải tặc vàng trên lá cờ
   ctx.fillStyle = '#fde047';
   ctx.beginPath();
-  ctx.arc(62, 19.5, 3.3, 0, Math.PI * 2);
+  ctx.arc(38, 17.5, 3.1, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = '#fde047';
   ctx.lineWidth = 1.1;
   ctx.beginPath();
-  ctx.moveTo(57, 23.5);
-  ctx.lineTo(67, 17);
-  ctx.moveTo(57, 17);
-  ctx.lineTo(67, 23.5);
+  ctx.moveTo(33.5, 21.5);
+  ctx.lineTo(42.5, 15);
+  ctx.moveTo(33.5, 15);
+  ctx.lineTo(42.5, 21.5);
   ctx.stroke();
 
-  // Tattered warm-crimson & charcoal mainsail
-  const sailG = ctx.createLinearGradient(84, 28, 134, 62);
+  // Buồm chiến thuyền tối màu viền vàng phía đuôi
+  const sailG = ctx.createLinearGradient(26, 27, 74, 58);
   sailG.addColorStop(0, '#3f3f46');
   sailG.addColorStop(0.55, '#18181b');
   sailG.addColorStop(1, '#450a0a');
@@ -536,72 +745,88 @@ function drawBoatPirate(ctx: Ctx) {
   ctx.strokeStyle = '#f59e0b';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(85, 29);
-  ctx.quadraticCurveTo(124, 34, 132, 60);
-  ctx.quadraticCurveTo(108, 56, 85, 60);
+  ctx.moveTo(57, 27);
+  ctx.quadraticCurveTo(26, 33, 24, 58);
+  ctx.quadraticCurveTo(44, 54, 62, 58);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
-  // Gold crossed stripe on sail
-  ctx.strokeStyle = 'rgba(250, 204, 21, 0.72)';
-  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = 'rgba(250, 204, 21, 0.75)';
+  ctx.lineWidth = 2.1;
   ctx.beginPath();
-  ctx.moveTo(92, 46);
-  ctx.quadraticCurveTo(110, 44, 126, 50);
+  ctx.moveTo(28, 45);
+  ctx.quadraticCurveTo(44, 42, 57, 47);
   ctx.stroke();
 
-  // Raised stern captain's quarterdeck
+  // Khoang lái thuyền trưởng nâng cao ở đuôi + mạn sau
   ctx.fillStyle = '#2c1810';
   ctx.strokeStyle = '#b45309';
   ctx.lineWidth = 1.6;
   ctx.beginPath();
-  ctx.moveTo(18, 52);
-  ctx.lineTo(54, 58);
-  ctx.lineTo(54, 74);
-  ctx.lineTo(22, 74);
+  ctx.moveTo(16, 51);
+  ctx.lineTo(54, 57);
+  ctx.quadraticCurveTo(94, 54, 158, 56);
+  ctx.quadraticCurveTo(146, 80, 90, 84);
+  ctx.quadraticCurveTo(34, 80, 16, 51);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Ebony-mahogany galleon hull with brass keel
-  const hullG = ctx.createLinearGradient(0, 56, 0, 96);
-  hullG.addColorStop(0, '#44261a');
-  hullG.addColorStop(0.42, '#271714');
+  // Sàn gỗ tối khoang giữa + ghế da nâu đinh đồng cho thuyền trưởng
+  ctx.fillStyle = '#3b2016';
+  ctx.beginPath();
+  ctx.moveTo(26, 61);
+  ctx.quadraticCurveTo(92, 56, 154, 60);
+  ctx.quadraticCurveTo(140, 81, 90, 84);
+  ctx.quadraticCurveTo(42, 80, 26, 61);
+  ctx.closePath();
+  ctx.fill();
+
+  drawSeatCushion(ctx, 90, 69.5, 36, 9, '#9a3412', '#451a03', '#facc15', '#1c1917');
+}
+
+function drawBoatPirateFront(ctx: Ctx) {
+  // Thân chiến thuyền gỗ mun dày bọc đồng chắc chắn
+  const hullG = ctx.createLinearGradient(0, 54, 0, 98);
+  hullG.addColorStop(0, '#4c2a1c');
+  hullG.addColorStop(0.42, '#291815');
   hullG.addColorStop(0.84, '#181113');
   hullG.addColorStop(1, '#09090b');
   ctx.fillStyle = hullG;
   ctx.strokeStyle = '#09090b';
   ctx.lineWidth = 2.2;
+  ctx.lineJoin = 'round';
   ctx.beginPath();
-  ctx.moveTo(16, 54);
-  ctx.lineTo(52, 64);
-  ctx.quadraticCurveTo(96, 74, 158, 58);
-  ctx.quadraticCurveTo(152, 84, 134, 92);
-  ctx.quadraticCurveTo(88, 97, 38, 91);
-  ctx.quadraticCurveTo(22, 80, 16, 54);
+  ctx.moveTo(15, 54);
+  ctx.lineTo(50, 65);
+  ctx.quadraticCurveTo(94, 74, 160, 56);
+  ctx.quadraticCurveTo(153, 84, 134, 93);
+  ctx.quadraticCurveTo(88, 99, 37, 92);
+  ctx.quadraticCurveTo(21, 80, 15, 54);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Heavy bronze armor belt & brass rivets
-  const trimG = ctx.createLinearGradient(20, 0, 160, 0);
+  // Đai giáp đồng vàng chạy dọc gờ mạn
+  const trimG = ctx.createLinearGradient(18, 0, 162, 0);
   trimG.addColorStop(0, '#92400e');
   trimG.addColorStop(0.5, '#facc15');
   trimG.addColorStop(1, '#d97706');
   ctx.strokeStyle = trimG;
-  ctx.lineWidth = 3.1;
+  ctx.lineWidth = 3.4;
+  ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(18, 56);
-  ctx.lineTo(52, 66);
-  ctx.quadraticCurveTo(98, 76, 158, 60);
+  ctx.moveTo(17, 56);
+  ctx.lineTo(50, 66.5);
+  ctx.quadraticCurveTo(96, 76, 160, 58);
   ctx.stroke();
 
-  // Glowing amber portholes (cannon ports)
+  // 4 ô cửa sổ pháo phát sáng hổ phách
   for (const [px, py] of [
-    [48, 78],
-    [76, 82],
-    [104, 82],
-    [130, 77],
+    [47, 79],
+    [76, 83],
+    [104, 83],
+    [131, 77],
   ]) {
     ctx.fillStyle = '#fb923c';
     ctx.strokeStyle = '#fde047';
@@ -616,106 +841,147 @@ function drawBoatPirate(ctx: Ctx) {
     ctx.fill();
   }
 
-  // Fierce golden dragon-head prow & spiked bowsprit
+  // Mũi giáo & tượng đầu rồng vàng uy phong
   ctx.strokeStyle = '#b45309';
   ctx.lineWidth = 3.2;
   ctx.beginPath();
-  ctx.moveTo(150, 62);
-  ctx.lineTo(173, 47);
+  ctx.moveTo(150, 61);
+  ctx.lineTo(174, 46);
   ctx.stroke();
 
-  const headG = ctx.createLinearGradient(148, 48, 170, 68);
+  const headG = ctx.createLinearGradient(148, 47, 171, 67);
   headG.addColorStop(0, '#fde047');
   headG.addColorStop(1, '#d97706');
   ctx.fillStyle = headG;
   ctx.strokeStyle = '#78350f';
   ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.moveTo(148, 66);
-  ctx.quadraticCurveTo(158, 46, 170, 50);
-  ctx.lineTo(164, 57);
-  ctx.lineTo(171, 61);
-  ctx.quadraticCurveTo(160, 69, 148, 66);
+  ctx.moveTo(148, 65);
+  ctx.quadraticCurveTo(158, 45, 171, 49);
+  ctx.lineTo(165, 56);
+  ctx.lineTo(172, 60);
+  ctx.quadraticCurveTo(160, 68, 148, 65);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Fiery eye on figurehead
   ctx.fillStyle = '#ef4444';
   ctx.beginPath();
-  ctx.arc(161, 54.5, 1.7, 0, Math.PI * 2);
+  ctx.arc(161.5, 53.5, 1.7, 0, Math.PI * 2);
   ctx.fill();
+
+  drawWaterlineFoam(ctx, 90, 94, 75, 'rgba(253, 186, 116, 0.78)');
 }
 
 // ============================================================================
 // 5. BOAT_AURORA — Du Thuyền Cực Quang (UR)
 // ============================================================================
-function drawBoatAurora(ctx: Ctx) {
-  // Luminous aurora ambient reflection under yacht
-  drawRadialGlow(ctx, 92, 86, 74, 'rgba(139, 92, 246, 0.36)', 'rgba(34, 211, 238, 0)');
-  drawWaterlineFoam(ctx, 92, 92, 74, 'rgba(167, 243, 208, 0.88)');
+function drawBoatAuroraBack(ctx: Ctx) {
+  drawRadialGlow(ctx, 92, 86, 76, 'rgba(139, 92, 246, 0.36)', 'rgba(34, 211, 238, 0)');
+  drawUnderHullShadow(ctx, 92, 93, 76);
 
-  // Crystalline translucent stern aurora wing-fins
-  const finG = ctx.createLinearGradient(14, 28, 64, 72);
-  finG.addColorStop(0, 'rgba(52, 211, 153, 0.90)');
-  finG.addColorStop(0.45, 'rgba(56, 189, 248, 0.85)');
-  finG.addColorStop(1, 'rgba(167, 139, 250, 0.92)');
+  // Đôi vây pha lê cực quang phát sáng sau đuôi du thuyền
+  const finG = ctx.createLinearGradient(12, 26, 62, 70);
+  finG.addColorStop(0, 'rgba(52, 211, 153, 0.92)');
+  finG.addColorStop(0.45, 'rgba(56, 189, 248, 0.88)');
+  finG.addColorStop(1, 'rgba(167, 139, 250, 0.94)');
   ctx.fillStyle = finG;
   ctx.strokeStyle = '#e0f2fe';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(38, 68);
-  ctx.quadraticCurveTo(18, 42, 12, 28);
-  ctx.quadraticCurveTo(36, 36, 56, 56);
+  ctx.moveTo(36, 67);
+  ctx.quadraticCurveTo(16, 40, 10, 26);
+  ctx.quadraticCurveTo(34, 34, 54, 54);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Secondary lower crystal fin
-  ctx.fillStyle = 'rgba(192, 132, 252, 0.78)';
+  ctx.fillStyle = 'rgba(192, 132, 252, 0.82)';
   ctx.beginPath();
-  ctx.moveTo(48, 69);
-  ctx.quadraticCurveTo(30, 48, 28, 34);
-  ctx.quadraticCurveTo(50, 42, 66, 62);
+  ctx.moveTo(46, 68);
+  ctx.quadraticCurveTo(28, 46, 26, 32);
+  ctx.quadraticCurveTo(48, 40, 64, 60);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Translucent rainbow aurora ribbon arching softly above stern
-  const arcG = ctx.createLinearGradient(26, 26, 146, 50);
-  arcG.addColorStop(0, 'rgba(52, 211, 153, 0.82)');
-  arcG.addColorStop(0.35, 'rgba(34, 211, 238, 0.85)');
-  arcG.addColorStop(0.7, 'rgba(167, 139, 250, 0.85)');
-  arcG.addColorStop(1, 'rgba(244, 114, 182, 0.75)');
+  // Dải lụa cực quang cầu vồng uốn vòng dịu sau lưng nhân vật
+  const arcG = ctx.createLinearGradient(24, 24, 154, 48);
+  arcG.addColorStop(0, 'rgba(52, 211, 153, 0.84)');
+  arcG.addColorStop(0.35, 'rgba(34, 211, 238, 0.88)');
+  arcG.addColorStop(0.7, 'rgba(167, 139, 250, 0.86)');
+  arcG.addColorStop(1, 'rgba(244, 114, 182, 0.78)');
   ctx.strokeStyle = arcG;
-  ctx.lineWidth = 4.2;
+  ctx.lineWidth = 4.0;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(24, 42);
-  ctx.bezierCurveTo(64, 16, 118, 22, 158, 46);
+  ctx.moveTo(22, 40);
+  ctx.bezierCurveTo(64, 15, 118, 20, 160, 44);
   ctx.stroke();
 
-  // Pearlescent white-ice & sapphire yacht hull
-  const hullG = ctx.createLinearGradient(0, 56, 0, 96);
+  // Mạn xa pha lê băng & khoang ngồi sapphire sang trọng
+  ctx.fillStyle = '#4f46e5';
+  ctx.strokeStyle = '#312e81';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(16, 63);
+  ctx.quadraticCurveTo(92, 52, 170, 49);
+  ctx.quadraticCurveTo(150, 80, 90, 84);
+  ctx.quadraticCurveTo(32, 80, 16, 63);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  const deckG = ctx.createLinearGradient(0, 56, 0, 84);
+  deckG.addColorStop(0, '#312e81');
+  deckG.addColorStop(1, '#1e1b4b');
+  ctx.fillStyle = deckG;
+  ctx.beginPath();
+  ctx.moveTo(22, 64);
+  ctx.quadraticCurveTo(92, 56, 160, 55);
+  ctx.quadraticCurveTo(142, 81, 90, 84);
+  ctx.quadraticCurveTo(38, 81, 22, 64);
+  ctx.closePath();
+  ctx.fill();
+
+  drawSeatCushion(ctx, 90, 69.5, 38, 9, '#e0f2fe', '#a78bfa', '#34d399', '#312e81');
+
+  drawStar4(ctx, 42, 32, 4.2, '#a7f3d0', 0.9);
+  drawStar4(ctx, 118, 26, 3.6, '#f0abfc', 0.88);
+}
+
+function drawBoatAuroraFront(ctx: Ctx) {
+  // Thân du thuyền trắng băng ngọc trai chuyển lam ngọc ôm trọn phần chân nhân vật
+  const hullG = ctx.createLinearGradient(0, 54, 0, 98);
   hullG.addColorStop(0, '#ffffff');
   hullG.addColorStop(0.35, '#e0f7fa');
-  hullG.addColorStop(0.7, '#6366f1');
+  hullG.addColorStop(0.70, '#6366f1');
   hullG.addColorStop(1, '#312e81');
   ctx.fillStyle = hullG;
   ctx.strokeStyle = '#312e81';
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2.1;
+  ctx.lineJoin = 'round';
   ctx.beginPath();
-  ctx.moveTo(18, 63);
-  ctx.quadraticCurveTo(62, 74, 108, 72);
-  ctx.quadraticCurveTo(148, 68, 170, 50);
-  ctx.quadraticCurveTo(158, 84, 134, 92);
-  ctx.quadraticCurveTo(86, 97, 38, 90);
-  ctx.quadraticCurveTo(22, 80, 18, 63);
+  ctx.moveTo(16, 63);
+  ctx.quadraticCurveTo(60, 74, 104, 73);
+  ctx.quadraticCurveTo(146, 68, 171, 49);
+  ctx.quadraticCurveTo(159, 85, 134, 93);
+  ctx.quadraticCurveTo(86, 99, 37, 91);
+  ctx.quadraticCurveTo(20, 81, 16, 63);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Iridescent aurora prism band along hull
+  // Viền mạn ánh băng sáng bóng
+  ctx.strokeStyle = '#e0f2fe';
+  ctx.lineWidth = 2.8;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(17.5, 63.5);
+  ctx.quadraticCurveTo(96, 78, 169.5, 50.5);
+  ctx.stroke();
+
+  // Dải lăng kính cực quang 4 sắc dọc mạn thuyền
   const bandG = ctx.createLinearGradient(24, 74, 164, 62);
   bandG.addColorStop(0, '#34d399');
   bandG.addColorStop(0.38, '#22d3ee');
@@ -725,74 +991,73 @@ function drawBoatAurora(ctx: Ctx) {
   ctx.lineWidth = 4.2;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(26, 75);
-  ctx.quadraticCurveTo(96, 86, 161, 61);
+  ctx.moveTo(25, 76);
+  ctx.quadraticCurveTo(96, 87, 162, 60);
   ctx.stroke();
 
-  // Glowing starlight crystal orb at swan prow
-  drawRadialGlow(ctx, 167, 46, 16, 'rgba(103, 232, 249, 0.85)', 'rgba(103, 232, 249, 0)');
+  // Viên tinh cầu ánh sao trên mũi thiên nga
+  drawRadialGlow(ctx, 168, 45, 16, 'rgba(103, 232, 249, 0.86)', 'rgba(103, 232, 249, 0)');
   ctx.fillStyle = '#ecfeff';
   ctx.strokeStyle = '#06b6d4';
   ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.moveTo(167, 38);
-  ctx.lineTo(173, 46);
-  ctx.lineTo(167, 54);
-  ctx.lineTo(161, 46);
+  ctx.moveTo(168, 37);
+  ctx.lineTo(174, 45);
+  ctx.lineTo(168, 53);
+  ctx.lineTo(162, 45);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Twinkling aurora sparkles
-  drawStar4(ctx, 167, 46, 5.2, '#ffffff', 0.95);
-  drawStar4(ctx, 44, 34, 4.2, '#a7f3d0', 0.9);
-  drawStar4(ctx, 118, 28, 3.6, '#f0abfc', 0.88);
-  drawStar4(ctx, 132, 80, 3.2, '#67e8f9', 0.85);
+  drawStar4(ctx, 168, 45, 5.2, '#ffffff', 0.96);
+  drawStar4(ctx, 132, 81, 3.2, '#67e8f9', 0.88);
+
+  drawWaterlineFoam(ctx, 92, 94, 75, 'rgba(167, 243, 208, 0.90)');
 }
 
 // ============================================================================
 // 6. BOAT_PHOENIX — Thiên Chu Phượng Hoàng (MYTHIC)
 // ============================================================================
-function drawBoatPhoenix(ctx: Ctx) {
-  // Blazing Mythic golden-crimson aura behind vessel
-  drawRadialGlow(ctx, 94, 64, 82, 'rgba(251, 146, 60, 0.34)', 'rgba(244, 63, 94, 0)');
-  drawRadialGlow(ctx, 152, 42, 32, 'rgba(254, 240, 138, 0.52)', 'rgba(249, 115, 22, 0)');
-  drawWaterlineFoam(ctx, 92, 93, 76, 'rgba(254, 215, 170, 0.92)');
+function drawPhoenixPlume(
+  ctx: Ctx,
+  sx: number,
+  sy: number,
+  cx1: number,
+  cy1: number,
+  tx: number,
+  ty: number,
+  cx2: number,
+  cy2: number,
+  c1: string,
+  c2: string,
+) {
+  const g = ctx.createLinearGradient(sx, sy, tx, ty);
+  g.addColorStop(0, c1);
+  g.addColorStop(1, c2);
+  ctx.fillStyle = g;
+  ctx.strokeStyle = '#7c2d12';
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  ctx.quadraticCurveTo(cx1, cy1, tx, ty);
+  ctx.quadraticCurveTo(cx2, cy2, sx + 8, sy + 6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
 
-  // Sweeping multilayered flame-phoenix tail plumes fanning from stern (left)
-  const drawPlume = (
-    sx: number,
-    sy: number,
-    cx1: number,
-    cy1: number,
-    tx: number,
-    ty: number,
-    cx2: number,
-    cy2: number,
-    c1: string,
-    c2: string,
-  ) => {
-    const g = ctx.createLinearGradient(sx, sy, tx, ty);
-    g.addColorStop(0, c1);
-    g.addColorStop(1, c2);
-    ctx.fillStyle = g;
-    ctx.strokeStyle = '#7c2d12';
-    ctx.lineWidth = 1.25;
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    ctx.quadraticCurveTo(cx1, cy1, tx, ty);
-    ctx.quadraticCurveTo(cx2, cy2, sx + 8, sy + 6);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  };
+function drawBoatPhoenixBack(ctx: Ctx) {
+  drawRadialGlow(ctx, 94, 64, 84, 'rgba(251, 146, 60, 0.34)', 'rgba(244, 63, 94, 0)');
+  drawRadialGlow(ctx, 152, 40, 32, 'rgba(254, 240, 138, 0.54)', 'rgba(249, 115, 22, 0)');
+  drawUnderHullShadow(ctx, 92, 94, 77);
 
-  drawPlume(44, 68, 18, 32, 8, 16, 32, 34, '#dc2626', '#fde047');
-  drawPlume(38, 72, 12, 48, 4, 38, 26, 54, '#e11d48', '#fb923c');
-  drawPlume(52, 66, 28, 22, 26, 10, 44, 30, '#f97316', '#fef08a');
+  // Bộ lông đuôi Phượng Hoàng rực lửa xòe rộng sau đuôi thuyền
+  drawPhoenixPlume(ctx, 42, 67, 16, 30, 6, 15, 30, 33, '#dc2626', '#fde047');
+  drawPhoenixPlume(ctx, 36, 71, 10, 46, 3, 36, 24, 52, '#e11d48', '#fb923c');
+  drawPhoenixPlume(ctx, 50, 65, 26, 20, 24, 9, 42, 28, '#f97316', '#fef08a');
 
-  // Arched radiant phoenix side wing framing the vessel
-  const wingG = ctx.createLinearGradient(58, 38, 126, 72);
+  // Cánh Phượng Hoàng lửa uốn cong phía sau làm ngai tựa cho nhân vật
+  const wingG = ctx.createLinearGradient(44, 34, 114, 70);
   wingG.addColorStop(0, '#fef08a');
   wingG.addColorStop(0.45, '#f97316');
   wingG.addColorStop(1, '#be123c');
@@ -800,68 +1065,98 @@ function drawBoatPhoenix(ctx: Ctx) {
   ctx.strokeStyle = '#7f1d1d';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(118, 70);
-  ctx.quadraticCurveTo(88, 36, 48, 44);
-  ctx.quadraticCurveTo(68, 56, 56, 62);
-  ctx.quadraticCurveTo(82, 62, 72, 72);
+  ctx.moveTo(106, 68);
+  ctx.quadraticCurveTo(78, 34, 42, 42);
+  ctx.quadraticCurveTo(60, 54, 50, 61);
+  ctx.quadraticCurveTo(74, 60, 66, 70);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Celestial crimson & molten-gold hull
-  const hullG = ctx.createLinearGradient(0, 58, 0, 96);
+  // Mạn xa & lòng ngai Phượng Hoàng sơn son thếp vàng
+  ctx.fillStyle = '#881337';
+  ctx.strokeStyle = '#4c0519';
+  ctx.lineWidth = 1.9;
+  ctx.beginPath();
+  ctx.moveTo(20, 64);
+  ctx.quadraticCurveTo(92, 53, 159, 57);
+  ctx.quadraticCurveTo(144, 80, 90, 84);
+  ctx.quadraticCurveTo(36, 80, 20, 64);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#4c0519';
+  ctx.beginPath();
+  ctx.moveTo(26, 65);
+  ctx.quadraticCurveTo(92, 57, 152, 60);
+  ctx.quadraticCurveTo(138, 81, 90, 84);
+  ctx.quadraticCurveTo(42, 81, 26, 65);
+  ctx.closePath();
+  ctx.fill();
+
+  drawSeatCushion(ctx, 90, 69.5, 38, 9.5, '#fef08a', '#f97316', '#dc2626', '#7c2d12');
+
+  drawStar4(ctx, 18, 22, 4.5, '#fde047', 0.92);
+  drawStar4(ctx, 94, 32, 3.8, '#fffbeb', 0.9);
+}
+
+function drawBoatPhoenixFront(ctx: Ctx) {
+  // Thân Thiên Chu đỏ hoàng kim rực rỡ ôm kín gối/chân nhân vật
+  const hullG = ctx.createLinearGradient(0, 56, 0, 98);
   hullG.addColorStop(0, '#fb923c');
-  hullG.addColorStop(0.32, '#dc2626');
+  hullG.addColorStop(0.34, '#dc2626');
   hullG.addColorStop(0.75, '#881337');
   hullG.addColorStop(1, '#4c0519');
   ctx.fillStyle = hullG;
   ctx.strokeStyle = '#4c0519';
-  ctx.lineWidth = 2.1;
+  ctx.lineWidth = 2.2;
+  ctx.lineJoin = 'round';
   ctx.beginPath();
-  ctx.moveTo(22, 65);
-  ctx.quadraticCurveTo(64, 75, 104, 74);
-  ctx.quadraticCurveTo(140, 72, 158, 58);
-  ctx.quadraticCurveTo(154, 84, 134, 92);
-  ctx.quadraticCurveTo(88, 98, 40, 91);
-  ctx.quadraticCurveTo(26, 82, 22, 65);
+  ctx.moveTo(20, 64);
+  ctx.quadraticCurveTo(60, 74, 100, 74);
+  ctx.quadraticCurveTo(138, 72, 160, 56);
+  ctx.quadraticCurveTo(155, 84, 134, 93);
+  ctx.quadraticCurveTo(88, 99, 39, 92);
+  ctx.quadraticCurveTo(24, 82, 20, 64);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Golden feather-scale armor trim along hull
-  const goldG = ctx.createLinearGradient(26, 68, 158, 60);
+  // Viền mạn dát vàng kim tỏa sáng
+  const goldG = ctx.createLinearGradient(22, 66, 160, 58);
   goldG.addColorStop(0, '#f59e0b');
   goldG.addColorStop(0.5, '#fef08a');
   goldG.addColorStop(1, '#f97316');
   ctx.strokeStyle = goldG;
-  ctx.lineWidth = 3.4;
+  ctx.lineWidth = 3.6;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(25, 67);
-  ctx.quadraticCurveTo(94, 82, 156, 60);
+  ctx.moveTo(22, 65.5);
+  ctx.quadraticCurveTo(94, 80, 158, 58);
   ctx.stroke();
 
-  // Layered golden feather scallops
-  ctx.fillStyle = 'rgba(253, 224, 71, 0.85)';
+  // Lớp vảy lông vũ vàng xếp tầng dọc mạn
+  ctx.fillStyle = 'rgba(253, 224, 71, 0.88)';
   ctx.strokeStyle = '#9a3412';
   ctx.lineWidth = 1;
   for (const [fx, fy] of [
     [52, 81],
-    [72, 84],
-    [92, 85],
-    [112, 83],
-    [130, 78],
+    [72, 84.5],
+    [92, 85.5],
+    [112, 83.5],
+    [130, 78.5],
   ]) {
     ctx.beginPath();
     ctx.moveTo(fx - 7, fy - 2);
-    ctx.quadraticCurveTo(fx, fy + 6, fx + 8, fy - 2);
+    ctx.quadraticCurveTo(fx, fy + 6.5, fx + 8, fy - 2);
     ctx.quadraticCurveTo(fx, fy + 1.5, fx - 7, fy - 2);
     ctx.fill();
     ctx.stroke();
   }
 
-  // Majestic Golden Phoenix Neck & Flaming Head at Prow (right)
-  const neckG = ctx.createLinearGradient(142, 68, 166, 20);
+  // Cổ & Đầu Phượng Hoàng lửa uy nghi ở mũi thuyền
+  const neckG = ctx.createLinearGradient(142, 68, 166, 18);
   neckG.addColorStop(0, '#f59e0b');
   neckG.addColorStop(0.55, '#fde047');
   neckG.addColorStop(1, '#fffbeb');
@@ -870,58 +1165,154 @@ function drawBoatPhoenix(ctx: Ctx) {
   ctx.lineWidth = 1.7;
   ctx.beginPath();
   ctx.moveTo(140, 72);
-  ctx.quadraticCurveTo(156, 56, 152, 34);
-  ctx.quadraticCurveTo(150, 22, 161, 22);
-  ctx.quadraticCurveTo(169, 23, 175, 29); // sharp golden beak
-  ctx.quadraticCurveTo(166, 33, 162, 36);
+  ctx.quadraticCurveTo(156, 56, 152, 33);
+  ctx.quadraticCurveTo(150, 21, 161, 21);
+  ctx.quadraticCurveTo(169, 22, 175, 28);
+  ctx.quadraticCurveTo(166, 32, 162, 35);
   ctx.quadraticCurveTo(164, 58, 152, 74);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Flowing flame crown plumes streaming back from phoenix head
-  drawPlume(154, 24, 138, 12, 126, 16, 142, 26, '#fde047', '#ef4444');
-  drawPlume(156, 28, 142, 22, 134, 28, 146, 33, '#fb923c', '#f43f5e');
+  drawPhoenixPlume(ctx, 154, 23, 138, 11, 126, 15, 142, 25, '#fde047', '#ef4444');
+  drawPhoenixPlume(ctx, 156, 27, 142, 21, 134, 27, 146, 32, '#fb923c', '#f43f5e');
 
-  // Luminous ruby-gold phoenix eye
   ctx.fillStyle = '#e11d48';
   ctx.beginPath();
-  ctx.arc(161.5, 27.5, 2, 0, Math.PI * 2);
+  ctx.arc(161.5, 26.5, 2, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.arc(162, 27, 0.8, 0, Math.PI * 2);
+  ctx.arc(162, 26, 0.8, 0, Math.PI * 2);
   ctx.fill();
 
-  // Floating celestial embers & star sparks
-  drawStar4(ctx, 162, 14, 4.8, '#fef08a', 0.96);
-  drawStar4(ctx, 18, 24, 4.5, '#fde047', 0.92);
-  drawStar4(ctx, 94, 34, 3.8, '#fffbeb', 0.9);
+  drawStar4(ctx, 162, 13, 4.8, '#fef08a', 0.96);
   drawStar4(ctx, 136, 48, 3.4, '#fda4af', 0.88);
+
+  drawWaterlineFoam(ctx, 92, 95, 76, 'rgba(254, 215, 170, 0.92)');
 }
 
-function drawBoatById(ctx: Ctx, boatId: CustomBoatId) {
+function drawBoatBackById(ctx: Ctx, boatId: CustomBoatId) {
   switch (boatId) {
     case 'boat_coral':
-      drawBoatCoral(ctx);
+      drawBoatCoralBack(ctx);
       break;
     case 'boat_lantern':
-      drawBoatLantern(ctx);
+      drawBoatLanternBack(ctx);
       break;
     case 'boat_pirate':
-      drawBoatPirate(ctx);
+      drawBoatPirateBack(ctx);
       break;
     case 'boat_aurora':
-      drawBoatAurora(ctx);
+      drawBoatAuroraBack(ctx);
       break;
     case 'boat_phoenix':
-      drawBoatPhoenix(ctx);
+      drawBoatPhoenixBack(ctx);
       break;
     case 'boat_bamboo':
     default:
-      drawBoatBamboo(ctx);
+      drawBoatBambooBack(ctx);
       break;
   }
+}
+
+function drawBoatFrontById(ctx: Ctx, boatId: CustomBoatId) {
+  switch (boatId) {
+    case 'boat_coral':
+      drawBoatCoralFront(ctx);
+      break;
+    case 'boat_lantern':
+      drawBoatLanternFront(ctx);
+      break;
+    case 'boat_pirate':
+      drawBoatPirateFront(ctx);
+      break;
+    case 'boat_aurora':
+      drawBoatAuroraFront(ctx);
+      break;
+    case 'boat_phoenix':
+      drawBoatPhoenixFront(ctx);
+      break;
+    case 'boat_bamboo':
+    default:
+      drawBoatBambooFront(ctx);
+      break;
+  }
+}
+
+function drawBoatById(ctx: Ctx, boatId: CustomBoatId) {
+  drawBoatBackById(ctx, boatId);
+  drawBoatFrontById(ctx, boatId);
+  if (boatId === 'boat_bamboo') drawStaticRestingOar(ctx, 'bamboo');
+  else if (boatId === 'boat_lantern') drawStaticRestingOar(ctx, 'lantern');
+}
+
+/** Tạo texture mái chèo riêng 2× HD có trục xoay tại chốt khóa mạn thuyền (origin 0.72, 0.5) */
+function makeBoatOarCanvas(style: 'bamboo' | 'lantern'): HTMLCanvasElement {
+  const w = 96;
+  const h = 32;
+  const cv = document.createElement('canvas');
+  cv.width = w * BOAT_HD_SCALE;
+  cv.height = h * BOAT_HD_SCALE;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return cv;
+  ctx.scale(BOAT_HD_SCALE, BOAT_HD_SCALE);
+  ctx.imageSmoothingEnabled = true;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  const cy = h * 0.5;
+  const shaftG = ctx.createLinearGradient(8, cy, 88, cy);
+  if (style === 'lantern') {
+    shaftG.addColorStop(0, '#fde047');
+    shaftG.addColorStop(0.32, '#ef4444');
+    shaftG.addColorStop(0.75, '#991b1b');
+    shaftG.addColorStop(1, '#fbbf24');
+  } else {
+    shaftG.addColorStop(0, '#fae2b0');
+    shaftG.addColorStop(0.45, '#d6944b');
+    shaftG.addColorStop(1, '#8c4f1d');
+  }
+  const ink = style === 'lantern' ? '#450a0a' : '#4a2912';
+
+  // Thân cán mái chèo (trục xoay ở x ≈ 69 -> originX = 0.72)
+  ctx.fillStyle = shaftG;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.roundRect(22, cy - 2.6, 66, 5.2, 2.6);
+  ctx.fill();
+  ctx.stroke();
+
+  // Đai đồng quanh trục xoay chốt mái chèo
+  ctx.fillStyle = '#fbbf24';
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(65, cy - 3.6, 8, 7.2, 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Lưỡi mái chèo bản rộng bo cong đẹp
+  ctx.fillStyle = shaftG;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.ellipse(17, cy, 13.5, 6.0, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Highlight nắng trên lưỡi và thân chèo
+  ctx.strokeStyle = 'rgba(255, 251, 235, 0.62)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(10, cy - 2.0);
+  ctx.quadraticCurveTo(18, cy - 3.4, 26, cy - 1.2);
+  ctx.moveTo(30, cy - 1.0);
+  ctx.lineTo(63, cy - 1.0);
+  ctx.stroke();
+
+  return cv;
 }
 
 // ============================================================================
@@ -938,7 +1329,6 @@ function makeFireworkStarCanvas(): HTMLCanvasElement {
   const c = size / 2;
 
   drawRadialGlow(ctx, c, c, 22, 'rgba(255, 255, 255, 0.95)', 'rgba(255, 255, 255, 0)');
-  // 8-point crisp star (white so Phaser setTint produces vibrant multicolor fireworks)
   drawStar4(ctx, c, c, 20, '#ffffff', 0.96);
   ctx.save();
   ctx.translate(c, c);
@@ -958,10 +1348,8 @@ function makeSkyLanternCanvas(): HTMLCanvasElement {
   if (!ctx) return cv;
   const cx = w / 2;
 
-  // Soft golden candlelight aura
   drawRadialGlow(ctx, cx, 38, 30, 'rgba(253, 224, 71, 0.56)', 'rgba(251, 146, 60, 0)');
 
-  // Kongming lantern paper dome
   const bodyG = ctx.createRadialGradient(cx, 44, 3, cx, 36, 26);
   bodyG.addColorStop(0, '#ffffff');
   bodyG.addColorStop(0.28, '#fef08a');
@@ -979,7 +1367,6 @@ function makeSkyLanternCanvas(): HTMLCanvasElement {
   ctx.fill();
   ctx.stroke();
 
-  // Delicate vertical paper-rib lines
   ctx.strokeStyle = 'rgba(154, 52, 18, 0.34)';
   ctx.lineWidth = 1.1;
   ctx.beginPath();
@@ -989,7 +1376,6 @@ function makeSkyLanternCanvas(): HTMLCanvasElement {
   ctx.quadraticCurveTo(cx + 9, 34, cx + 5, 16);
   ctx.stroke();
 
-  // Open rim & glowing warm inner flame
   ctx.fillStyle = '#7c2d12';
   ctx.beginPath();
   ctx.ellipse(cx, 56, 11.5, 3.2, 0, 0, Math.PI * 2);
@@ -999,7 +1385,6 @@ function makeSkyLanternCanvas(): HTMLCanvasElement {
   ctx.ellipse(cx, 55.5, 5.2, 2.2, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Tiny warm spark beneath lantern
   drawStar4(ctx, cx, 65, 3.8, '#fde047', 0.82);
   return cv;
 }
@@ -1013,10 +1398,8 @@ function makePetHalo5Canvas(): HTMLCanvasElement {
   if (!ctx) return cv;
   const c = size / 2;
 
-  // Soft celestial aqua-gold aura
   drawRadialGlow(ctx, c, c, 44, 'rgba(56, 189, 248, 0.24)', 'rgba(56, 189, 248, 0)');
 
-  // Outer starlight rune ring
   const ringG = ctx.createLinearGradient(8, 8, size - 8, size - 8);
   ringG.addColorStop(0, '#67e8f9');
   ringG.addColorStop(0.5, '#fde047');
@@ -1027,7 +1410,6 @@ function makePetHalo5Canvas(): HTMLCanvasElement {
   ctx.arc(c, c, 34, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Inner dashed astral ring
   ctx.save();
   ctx.setLineDash([6, 6]);
   ctx.strokeStyle = 'rgba(254, 240, 138, 0.78)';
@@ -1037,7 +1419,6 @@ function makePetHalo5Canvas(): HTMLCanvasElement {
   ctx.stroke();
   ctx.restore();
 
-  // 4 cardinal glowing star crests
   for (let i = 0; i < 4; i++) {
     const a = (i * Math.PI) / 2;
     const sx = c + Math.cos(a) * 34;
@@ -1057,7 +1438,6 @@ function makePetHalo10Canvas(): HTMLCanvasElement {
   if (!ctx) return cv;
   const c = size / 2;
 
-  // Mythic golden-violet celestial bloom
   const bg = ctx.createRadialGradient(c, c, 8, c, c, 62);
   bg.addColorStop(0, 'rgba(254, 240, 138, 0.34)');
   bg.addColorStop(0.5, 'rgba(192, 132, 252, 0.24)');
@@ -1067,7 +1447,6 @@ function makePetHalo10Canvas(): HTMLCanvasElement {
   ctx.arc(c, c, 62, 0, Math.PI * 2);
   ctx.fill();
 
-  // 8 ornate Mythic radiant light petals
   for (let i = 0; i < 8; i++) {
     const a = (i * Math.PI) / 4;
     ctx.save();
@@ -1086,7 +1465,6 @@ function makePetHalo10Canvas(): HTMLCanvasElement {
     ctx.restore();
   }
 
-  // Double celestial mandala rings
   const ringG = ctx.createLinearGradient(14, 14, size - 14, size - 14);
   ringG.addColorStop(0, '#fde047');
   ringG.addColorStop(0.5, '#f472b6');
@@ -1103,7 +1481,6 @@ function makePetHalo10Canvas(): HTMLCanvasElement {
   ctx.arc(c, c, 33, 0, Math.PI * 2);
   ctx.stroke();
 
-  // 8 glowing crystal star tips
   for (let i = 0; i < 8; i++) {
     const a = (i * Math.PI) / 4;
     const r = i % 2 === 0 ? 42 : 48;
@@ -1133,6 +1510,21 @@ function makeWakeSparkCanvas(): HTMLCanvasElement {
 // PUBLIC API: PHASER REGISTRATION & 1:1 SHIPYARD UI PREVIEW URL
 // ============================================================================
 
+function registerHdBoatCanvas(scene: Phaser.Scene, key: string, painter: (ctx: Ctx) => void): void {
+  if (scene.textures.exists(key)) return;
+  const cv = document.createElement('canvas');
+  cv.width = BOAT_W * BOAT_HD_SCALE;
+  cv.height = BOAT_H * BOAT_HD_SCALE;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  ctx.scale(BOAT_HD_SCALE, BOAT_HD_SCALE);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  painter(ctx);
+  const tex = scene.textures.addCanvas(key, cv);
+  tex?.setFilter(Phaser.Textures.FilterMode.LINEAR);
+}
+
 export function registerBoatFxTextures(scene: Phaser.Scene): void {
   if (typeof document === 'undefined') return;
 
@@ -1146,16 +1538,23 @@ export function registerBoatFxTextures(scene: Phaser.Scene): void {
   ];
 
   for (const boatId of boatIds) {
-    const key = BOAT_TEXTURE_KEYS[boatId];
+    // 1. Bản đầy đủ (dùng cho fallback & tương thích ngược)
+    registerHdBoatCanvas(scene, BOAT_TEXTURE_KEYS[boatId], (ctx) => drawBoatById(ctx, boatId));
+    // 2. Lớp Back (lòng khoang, đệm ghế, buồm/cánh phía sau nhân vật)
+    registerHdBoatCanvas(scene, BOAT_BACK_TEXTURE_KEYS[boatId], (ctx) => drawBoatBackById(ctx, boatId));
+    // 3. Lớp Front (mạn ngoài, gờ thuyền, đầu mũi & bọt nước ôm phía trước gối/chân nhân vật!)
+    registerHdBoatCanvas(scene, BOAT_FRONT_TEXTURE_KEYS[boatId], (ctx) => drawBoatFrontById(ctx, boatId));
+  }
+
+  // Mái chèo tách riêng có hoạt ảnh chèo mượt cho Thuyền Nan & Đò Hoa Đăng
+  const oarEntries: Array<[string, 'bamboo' | 'lantern']> = [
+    [BOAT_OAR_TEXTURE_KEYS.boat_bamboo!, 'bamboo'],
+    [BOAT_OAR_TEXTURE_KEYS.boat_lantern!, 'lantern'],
+  ];
+  for (const [key, style] of oarEntries) {
     if (scene.textures.exists(key)) continue;
-    const cv = document.createElement('canvas');
-    cv.width = BOAT_W;
-    cv.height = BOAT_H;
-    const ctx = cv.getContext('2d');
-    if (ctx) {
-      drawBoatById(ctx, boatId);
-      scene.textures.addCanvas(key, cv);
-    }
+    const tex = scene.textures.addCanvas(key, makeBoatOarCanvas(style));
+    tex?.setFilter(Phaser.Textures.FilterMode.LINEAR);
   }
 
   const fxEntries: Array<[string, () => HTMLCanvasElement]> = [

@@ -88,7 +88,7 @@ export function WheelView() {
   return (
     <div className="mall-wheel">
       <p>
-        🎪 Chú hề vẫy tay: <i>"Quay thử vận may đi! Mỗi ngày lượt đầu miễn phí."</i>
+        🎪 Chú hề vẫy tay: <i>"Quay thử vận may đi! Dùng Kim Cương hoặc Xu Sự Kiện để rinh quà lớn."</i>
       </p>
       <LuckyWheel />
     </div>

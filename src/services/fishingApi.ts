@@ -7,6 +7,7 @@ import type { DurationRoll } from '../game/logic/shop';
 import { useGame } from '../store';
 import { ONLINE } from './config';
 import { db, useOnline } from './online';
+import { devWarn, safeUiError } from './safeError';
 
 // Hồ Câu Cá · Thả diều · Rương đồ 30 ô — bản online, server quyết định mọi kết quả.
 // Hợp đồng: docs/fishing-api.md. File này chỉ gọi RPC + đồng bộ kết quả về state trên máy
@@ -192,11 +193,11 @@ export const useServerFishing = () => useOnline((s) => ONLINE && s.status === 'i
 // ---------------------------------------------------------------- lỗi → toast tiếng Việt
 
 const FISH_ERRORS: [RegExp, string][] = [
-  [/not authenticated|jwt|permission denied|auth\.uid|chưa đăng nhập/i, 'Cần đăng nhập để dùng Hồ Câu Cá online'],
-  [/could not find the function|PGRST202|schema cache|does not exist/i, 'Máy chủ chưa bật tính năng câu cá — thử lại sau ít phút'],
-  [/failed to fetch|networkerror|network request|load failed/i, 'Không kết nối được máy chủ — kiểm tra mạng'],
+  [/not authenticated|jwt|permission denied|auth\.uid|chưa đăng nhập/i, 'Vui lòng đăng nhập để sử dụng tính năng này'],
+  [/could not find the function|PGRST202|schema cache|does not exist/i, 'Tính năng đang tạm bảo trì — thử lại sau ít phút'],
+  [/failed to fetch|networkerror|network request|load failed/i, 'Kết nối mạng chập chờn — thử lại sau nhé'],
   [/rate limit|too many/i, 'Thao tác quá nhanh, đợi một lát nhé'],
-  [/chest.*full|inventory.*full/i, 'Rương đầy (30/30 ô) — vứt bớt đồ rồi thử lại'],
+  [/chest.*full|inventory.*full/i, 'Rương đầy (30/30 ô) — dọn bớt đồ rồi thử lại'],
   [/insufficient.*gold|not enough gold/i, 'Không đủ vàng'],
   [/insufficient.*gem|not enough gem/i, 'Không đủ kim cương'],
   [/too early|quá sớm/i, 'Giật cần sớm quá!'],
@@ -204,7 +205,7 @@ const FISH_ERRORS: [RegExp, string][] = [
 
 export function viFishError(msg: string): string {
   const clean = msg.replace(/^(P0001|ERROR):\s*/i, '').trim();
-  return FISH_ERRORS.find(([re]) => re.test(clean))?.[1] ?? (clean || 'Máy chủ báo lỗi');
+  return FISH_ERRORS.find(([re]) => re.test(clean))?.[1] ?? safeUiError(clean, 'Thao tác chưa thực hiện được, thử lại sau nhé');
 }
 
 interface RpcOpts {
@@ -221,7 +222,7 @@ async function rpc<T>(name: string, args: Record<string, unknown> = {}, opts: Rp
   } catch (e) {
     const msg = viFishError(e instanceof Error ? e.message : String(e));
     useChest.setState({ error: msg });
-    if (opts.quiet) console.warn(`[fishing] ${name}:`, msg);
+    if (opts.quiet) devWarn(`[fishing] ${name}:`, msg);
     else useGame.getState().toast(msg, 'err');
     return null;
   }
@@ -251,13 +252,23 @@ function applyWallet(w: Wallet | null | undefined, sent?: Wallet) {
   const gold = Number(w.gold);
   const gems = Number(w.gems);
   if (!Number.isFinite(gold) || !Number.isFinite(gems)) return;
-  useGame.getState().apply((g) => {
-    const dGold = sent ? g.gold - sent.gold : 0;
-    const dGems = sent ? g.gems - sent.gems : 0;
-    g.gold = Math.max(0, gold + dGold);
-    g.gems = Math.max(0, gems + dGems);
-  });
-  useChest.setState({ wallet: { gold, gems } });
+  const cur = useGame.getState().game;
+  const dGold = sent ? cur.gold - sent.gold : 0;
+  const dGems = sent ? cur.gems - sent.gems : 0;
+  const nextGold = Math.max(0, gold + dGold);
+  const nextGems = Math.max(0, gems + dGems);
+  if (Math.abs(nextGold - cur.gold) >= 1 || Math.abs(nextGems - cur.gems) >= 1) {
+    useGame.getState().apply((g) => {
+      const dg = sent ? g.gold - sent.gold : 0;
+      const dj = sent ? g.gems - sent.gems : 0;
+      g.gold = Math.max(0, gold + dg);
+      g.gems = Math.max(0, gems + dj);
+    });
+  }
+  const prevW = useChest.getState().wallet;
+  if (!prevW || prevW.gold !== gold || prevW.gems !== gems) {
+    useChest.setState({ wallet: { gold, gems } });
+  }
 }
 
 async function syncWalletRaw(opts: RpcOpts): Promise<Wallet | null> {
@@ -321,7 +332,7 @@ export function loadCatalog(): Promise<Catalog | null> {
       })
       .catch((e) => {
         catalogP = null;
-        console.warn('[fishing] catalog', e);
+        devWarn('[fishing] catalog', e);
         useChest.setState({ error: viFishError(e instanceof Error ? e.message : String(e)) });
         return null;
       });

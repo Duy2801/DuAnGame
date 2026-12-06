@@ -4,6 +4,7 @@ import { applyFoodBuff, buffValue, itemBuffs } from './buffs';
 import { DEATH_GOLD_LOSS, DEATH_GOLD_LOSS_CAP, GEAR, HEAL_ITEMS, MONSTERS, NIGHT_REWARD } from '../config/combat';
 import { ALCHEMY_RECIPES, EQUIPMENT, EQUIP_BY_ID, POTION_BY_ID, SHOP_POTIONS, WEAPON_BOXES, WEAPON_DUP_GOLD, isRareWeapon } from '../config/equipment';
 import type { RodRarity } from '../config/shops';
+import { pickWeightedByVipTier } from '../config/shellShop';
 import { ITEMS } from '../config/farm';
 import { addMineEnergy, energyNow, maxEnergy } from './mine';
 import { bountyTrack } from './bounty';
@@ -252,29 +253,20 @@ export function equipItem(g: GameState, id: string): string {
 const WEAPON_RARITIES: RodRarity[] = ['N', 'R', 'SR', 'SSR', 'UR'];
 const WEAPON_POOL = EQUIPMENT.filter((e) => e.slot === 'weapon');
 
-function rollWeapon(odds: Record<RodRarity, number>, forcePitySR?: boolean): EquipDef {
-  let rar: RodRarity = 'N';
-  if (forcePitySR) {
-    // Bảo hiểm ×10: giữ nguyên tỉ lệ 0.01% của UR và 0.1% của SSR, còn lại ra SR
-    const r = Math.random();
-    if (r < odds.UR) rar = 'UR';
-    else if (r < odds.UR + odds.SSR) rar = 'SSR';
-    else rar = 'SR';
-  } else {
-    const entries = WEAPON_RARITIES.map((k) => [k, odds[k]] as const);
-    const total = entries.reduce((s, [, w]) => s + w, 0);
-    let pick = Math.random() * total;
-    rar = entries[entries.length - 1][0];
-    for (const [k, w] of entries) {
-      pick -= w;
-      if (pick <= 0) {
-        rar = k;
-        break;
-      }
+function rollWeapon(odds: Record<RodRarity, number>): EquipDef {
+  const entries = WEAPON_RARITIES.map((k) => [k, odds[k]] as const);
+  const total = entries.reduce((s, [, w]) => s + w, 0);
+  let pick = Math.random() * total;
+  let rar: RodRarity = entries[entries.length - 1][0];
+  for (const [k, w] of entries) {
+    pick -= w;
+    if (pick <= 0) {
+      rar = k;
+      break;
     }
   }
   const pool = WEAPON_POOL.filter((w) => (w.rarity ?? 'N') === rar);
-  return pool[Math.floor(Math.random() * pool.length)] ?? WEAPON_POOL[0];
+  return pool.length ? pickWeightedByVipTier(pool) : WEAPON_POOL[0];
 }
 
 export interface WeaponPull {
@@ -286,8 +278,8 @@ export interface WeaponPull {
 }
 
 /**
- * Mở 1 hoặc 10 Hộp Quà Random Thần Binh:
- * - Tỉ lệ Kiếm Hiếm Chí Tôn (UR): đúng 0.01% (0.0001).
+ * Mở 1 hoặc 10 Hộp Quà Random Thần Binh (thuần ngẫu nhiên — không bảo hiểm SR+):
+ * - Kiếm càng VIP tỉ lệ rơi càng thấp theo bậc hộp.
  * - Kiếm Hiếm (SR, SSR, UR): KHÔNG có kiếm ngày — mở trúng là nhận ♾️ VĨNH VIỄN ('perm')!
  * - Kiếm Thường (N, R): Chỉ có kiếm ngày (random 3 Ngày / 7 Ngày)!
  */
@@ -298,16 +290,10 @@ export function openWeaponBox(g: GameState, boxId: string, n: 1 | 10): WeaponPul
   if (box.cost.gems) spendGems(g, box.cost.gems * n);
 
   const pulls: WeaponPull[] = [];
-  const pityMin: RodRarity = 'SR';
-  const minIdx = WEAPON_RARITIES.indexOf(pityMin);
   let bestNew: EquipDef | null = null;
 
   for (let i = 0; i < n; i++) {
-    const forcePity =
-      n === 10 &&
-      i === 9 &&
-      !pulls.some((p) => WEAPON_RARITIES.indexOf(p.weapon.rarity ?? 'N') >= minIdx);
-    const weapon = rollWeapon(box.odds, forcePity);
+    const weapon = rollWeapon(box.odds);
     const rar = weapon.rarity ?? 'N';
     const wasOwned = g.player.owned.includes(weapon.id);
     // Kiếm hiếm (SR/SSR/UR) KHÔNG có kiếm ngày -> luôn Vĩnh Viễn ('perm'); chỉ kiếm thường (N/R) mới có kiếm ngày (3d/7d)!

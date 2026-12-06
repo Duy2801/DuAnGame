@@ -16,7 +16,10 @@ import { gainXp, xpToNext } from './player';
 export function orderPool(g: GameState): string[] {
   const rank = rankIndex(g.guildXp);
   const ids = new Set<string>(CROPS.filter((c) => c.seedCost !== null && c.rankReq <= rank).map((c) => c.id));
-  for (const a of g.animals) ids.add(ANIMALS[a.kind].product);
+  for (const a of g.animals ?? []) {
+    const def = ANIMALS[a.kind];
+    if (def?.product) ids.add(def.product);
+  }
   // cá: 3 loài dễ nhất + loài đã từng câu được
   for (const f of FISH.slice(0, 3)) ids.add(f.id);
   for (const id of Object.keys(g.fishing.best)) ids.add(id);
@@ -38,8 +41,9 @@ export function makeOrder(g: GameState): Order {
   const pool = orderPool(g);
   // chỉ những người có món mình thích trong số hàng người chơi kiếm được mới đặt đơn
   const likedBy = (n: (typeof ORDER_NPCS)[number]) => pool.filter((id) => n.likes.includes(ITEMS[id].kind));
-  const npc = pick(ORDER_NPCS.filter((n) => likedBy(n).length > 0));
-  const liked = likedBy(npc);
+  const eligibleNpcs = ORDER_NPCS.filter((n) => likedBy(n).length > 0);
+  const npc = eligibleNpcs.length > 0 ? pick(eligibleNpcs) : ORDER_NPCS[0];
+  const liked = npc ? likedBy(npc) : [];
   const kinds = g.player.level < 3 ? 1 : g.player.level < 8 ? randInt(1, 2) : randInt(1, 3);
   const chosen = shuffle(liked.length >= kinds ? [...liked] : [...pool]).slice(0, kinds);
   const value = ORDER_VALUE.base + ORDER_VALUE.perLevel * g.player.level;
@@ -64,6 +68,7 @@ export function makeOrder(g: GameState): Order {
 
 /** gọi mỗi tick: đủ số ô, ô nào hết giờ chờ thì có đơn mới */
 export function refillOrders(g: GameState, now: number) {
+  if (!Array.isArray(g.orders)) g.orders = [];
   while (g.orders.length < ORDER_SLOTS) g.orders.push({ order: null, readyAt: 0 });
   for (const s of g.orders) if (!s.order && now >= s.readyAt) s.order = makeOrder(g);
 }
@@ -78,12 +83,12 @@ export function deliverOrder(g: GameState, slot: number, now: number): string {
   for (const [id, n] of Object.entries(o.items)) removeItem(g, id, n);
   earnGold(g, o.gold);
   g.gems += o.gems;
-  const ups = gainXp(g, o.xp);
+  gainXp(g, o.xp);
   g.stats.orders++;
   s.order = null;
   s.readyAt = now + ORDER_REFILL_MS;
   const who = ORDER_NPC_BY_ID[o.npc];
-  return `${who.emoji} ${who.name}: Cảm ơn nhiều! ${rewardText({ gold: o.gold, gems: o.gems })} +${fmt(o.xp)} XP${ups ? ' · LÊN CẤP!' : ''}`;
+  return `${who.emoji} ${who.name}: Cảm ơn nhiều! ${rewardText({ gold: o.gold, gems: o.gems })} +${fmt(o.xp)} XP`;
 }
 
 export function skipOrder(g: GameState, slot: number, now: number): string {

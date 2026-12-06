@@ -32,9 +32,9 @@ export const FISH_BEHAVIORS: Record<FishBehaviorId, FishBehaviorDef> = {
     name: 'Êm Ái',
     emoji: '🌊',
     color: '#38bdf8',
-    tip: 'Bơi nhịp nhàng, dễ canh chuẩn tâm!',
-    speedMult: 0.92,
-    burstFactor: 0.08,
+    tip: 'Bơi nhịp nhàng, canh chuẩn tâm để tích chuỗi!',
+    speedMult: 1.0,
+    burstFactor: 0.12,
     hasSurge: false,
   },
   dart: {
@@ -42,9 +42,9 @@ export const FISH_BEHAVIORS: Record<FishBehaviorId, FishBehaviorDef> = {
     name: 'Lao Vút',
     emoji: '⚡',
     color: '#facc15',
-    tip: 'Đột ngột lao vút rồi chững lại — canh nhịp chững để giật!',
-    speedMult: 1.06,
-    burstFactor: 0.55,
+    tip: 'Đột ngột lao vút rồi chững nhanh — canh đúng nhịp chững để giật!',
+    speedMult: 1.2,
+    burstFactor: 0.72,
     hasSurge: false,
   },
   sinker: {
@@ -53,8 +53,8 @@ export const FISH_BEHAVIORS: Record<FishBehaviorId, FishBehaviorDef> = {
     emoji: '⚓',
     color: '#fb923c',
     tip: 'Kéo ghì nặng về hai đầu dây — giữ nhịp kéo dứt khoát!',
-    speedMult: 0.98,
-    burstFactor: 0.35,
+    speedMult: 1.12,
+    burstFactor: 0.45,
     hasSurge: false,
   },
   erratic: {
@@ -62,9 +62,9 @@ export const FISH_BEHAVIORS: Record<FishBehaviorId, FishBehaviorDef> = {
     name: 'Lắt Léo',
     emoji: '🌀',
     color: '#c084fc',
-    tip: 'Đảo hướng bất ngờ — tập trung khi cá trượt vào vùng xanh!',
-    speedMult: 1.08,
-    burstFactor: 0.65,
+    tip: 'Đảo hướng liên tục — tập trung cao độ khi bóng cá vào vùng xanh!',
+    speedMult: 1.24,
+    burstFactor: 0.8,
     hasSurge: false,
   },
   apex: {
@@ -72,9 +72,9 @@ export const FISH_BEHAVIORS: Record<FishBehaviorId, FishBehaviorDef> = {
     name: 'Thủy Quái',
     emoji: '🐉',
     color: '#f43f5e',
-    tip: 'Cẩn thận pha QUẪY MẠNH đỏ rực — chớp thời cơ KIỆT SỨC để kéo ×2!',
-    speedMult: 1.12,
-    burstFactor: 0.72,
+    tip: 'Cảnh giác pha QUẪY MẠNH đỏ rực — chớp thời cơ KIỆT SỨC để kéo ×2!',
+    speedMult: 1.3,
+    burstFactor: 0.88,
     hasSurge: true,
   },
 };
@@ -90,7 +90,7 @@ function hashStr(s: string): number {
 
 /** Xác định kiểu AI bơi lội riêng cho từng loài cá trong 206 loài */
 export function getFishBehavior(fishId: string, rarity: string, difficulty: number): FishBehaviorDef {
-  if (rarity === 'mythic' || rarity === 'legendary' || difficulty >= 0.88) {
+  if (rarity === 'mythic' || rarity === 'legendary' || (rarity === 'epic' && difficulty >= 0.7) || difficulty >= 0.8) {
     return FISH_BEHAVIORS.apex;
   }
   const n = fishId.toLowerCase();
@@ -117,56 +117,90 @@ export interface BaitAffinityResult {
   rareMult: number; // > 1 là tăng cá hiếm
 }
 
-/** Kiểm tra mồi hiện tại có "Hợp Mồi" với vùng câu / đêm / mưa hay không */
+/** Kiểm tra mồi hiện tại có "Hợp Mồi" với vùng câu / đêm / mưa / gió / sương mù / bão hay không */
 export function checkBaitAffinity(
   baitId: string | null | undefined,
   zoneId: number,
   isNightNow: boolean,
   isRainNow: boolean,
+  weatherId?: 'clear' | 'windy' | 'fog' | 'rain' | 'storm',
 ): BaitAffinityResult {
   if (!baitId) return { matched: false, label: '', biteMult: 1, rareMult: 1 };
   const zone = ZONE_BY_ID[zoneId];
   const mapId = zone?.mapId ?? 'lake';
+  const isStorm = weatherId === 'storm';
+  const isWindy = weatherId === 'windy' || isStorm;
+  const isFog = weatherId === 'fog';
 
   if (baitId === 'bait_worm' && (zoneId <= 3 || isRainNow)) {
     return {
       matched: true,
       label: isRainNow ? 'Hợp Mồi Mưa (Giun tươi)' : 'Hợp Mồi Nước Ngọt',
-      biteMult: 0.78,
-      rareMult: 1.25,
+      biteMult: 0.9,
+      rareMult: 1.12,
     };
   }
-  if (baitId === 'bait_dough' && mapId === 'lake') {
-    return { matched: true, label: 'Hợp Mồi Hồ Thanh Bình', biteMult: 0.76, rareMult: 1.3 };
-  }
-  if (baitId === 'bait_cricket' && (zoneId === 2 || zoneId === 3 || mapId === 'lantern_town')) {
-    return { matched: true, label: 'Hợp Mồi Suối & Phố Đèn', biteMult: 0.75, rareMult: 1.32 };
-  }
-  if (baitId === 'bait_shrimp' && (zoneId === 4 || zoneId === 5 || mapId === 'coral_island' || mapId === 'lantern_town')) {
-    return { matched: true, label: 'Hợp Mồi Cửa Biển & Đầm Lầy', biteMult: 0.74, rareMult: 1.35 };
-  }
-  if (baitId === 'bait_squid' && (mapId === 'coral_island' || zoneId >= 6)) {
-    return { matched: true, label: 'Hợp Mồi Đại Dương', biteMult: 0.72, rareMult: 1.4 };
-  }
-  if (baitId === 'bait_glow' && (isNightNow || mapId === 'aurora_fjord' || mapId === 'starfall_abyss')) {
+  if (baitId === 'bait_dough' && (mapId === 'lake' || weatherId === 'clear')) {
     return {
       matched: true,
-      label: isNightNow ? 'Hợp Mồi Câu Đêm Dạ Quang!' : 'Hợp Mồi Vực Băng & Tinh Vân!',
-      biteMult: 0.7,
-      rareMult: 1.5,
+      label: weatherId === 'clear' ? 'Hợp Mồi Trời Quang' : 'Hợp Mồi Hồ Thanh Bình',
+      biteMult: 0.89,
+      rareMult: 1.14,
     };
   }
-  if (baitId === 'bait_lure_silver' && (mapId === 'coral_island' || mapId === 'aurora_fjord' || mapId === 'sunset_mirage')) {
-    return { matched: true, label: 'Hợp Mồi Cá Săn Mồi!', biteMult: 0.72, rareMult: 1.45 };
+  if (baitId === 'bait_cricket' && (zoneId === 2 || zoneId === 3 || mapId === 'lantern_town' || isWindy)) {
+    return {
+      matched: true,
+      label: isWindy ? 'Hợp Mồi Gió Mạnh (Dế Mèn)' : 'Hợp Mồi Suối & Phố Đèn',
+      biteMult: 0.88,
+      rareMult: 1.15,
+    };
   }
-  if (baitId === 'bait_gold' && (mapId === 'lantern_town' || mapId === 'sunset_mirage')) {
-    return { matched: true, label: 'Hợp Mồi Hoàng Kim!', biteMult: 0.7, rareMult: 1.45 };
+  if (baitId === 'bait_shrimp' && (zoneId === 4 || zoneId === 5 || mapId === 'coral_island' || mapId === 'lantern_town' || isRainNow)) {
+    return {
+      matched: true,
+      label: isRainNow ? 'Hợp Mồi Mưa Rào (Tép Tươi)' : 'Hợp Mồi Cửa Biển & Đầm Lầy',
+      biteMult: 0.88,
+      rareMult: 1.17,
+    };
   }
-  if (baitId === 'bait_dragon_blood' && (zoneId >= 15 || mapId === 'starfall_abyss' || mapId === 'sunset_mirage')) {
-    return { matched: true, label: 'Hợp Mồi Thủy Quái!', biteMult: 0.68, rareMult: 1.5 };
+  if (baitId === 'bait_squid' && (mapId === 'coral_island' || zoneId >= 6 || isStorm)) {
+    return {
+      matched: true,
+      label: isStorm ? 'Hợp Mồi Giông Bão (Mực Ống)!' : 'Hợp Mồi Đại Dương',
+      biteMult: 0.86,
+      rareMult: 1.18,
+    };
+  }
+  if (baitId === 'bait_glow' && (isNightNow || isFog || mapId === 'aurora_fjord' || mapId === 'starfall_abyss')) {
+    return {
+      matched: true,
+      label: isFog ? 'Hợp Mồi Sương Mù Dạ Quang!' : isNightNow ? 'Hợp Mồi Câu Đêm Dạ Quang!' : 'Hợp Mồi Vực Băng & Tinh Vân!',
+      biteMult: 0.85,
+      rareMult: 1.22,
+    };
+  }
+  if (baitId === 'bait_lure_silver' && (isWindy || mapId === 'coral_island' || mapId === 'aurora_fjord' || mapId === 'sunset_mirage')) {
+    return {
+      matched: true,
+      label: isWindy ? 'Hợp Mồi Gió Săn Mồi!' : 'Hợp Mồi Cá Săn Mồi!',
+      biteMult: 0.86,
+      rareMult: 1.2,
+    };
+  }
+  if (baitId === 'bait_gold' && (mapId === 'lantern_town' || mapId === 'sunset_mirage' || weatherId === 'clear')) {
+    return { matched: true, label: 'Hợp Mồi Hoàng Kim!', biteMult: 0.85, rareMult: 1.2 };
+  }
+  if (baitId === 'bait_dragon_blood' && (isStorm || zoneId >= 15 || mapId === 'starfall_abyss' || mapId === 'sunset_mirage')) {
+    return {
+      matched: true,
+      label: isStorm ? 'Hợp Mồi Bão Săn Thủy Quái!' : 'Hợp Mồi Thủy Quái!',
+      biteMult: 0.84,
+      rareMult: 1.24,
+    };
   }
   if (baitId === 'bait_abyss') {
-    return { matched: true, label: 'Cộng Hưởng Long Châu Mọi Vùng!', biteMult: 0.75, rareMult: 1.35 };
+    return { matched: true, label: 'Cộng Hưởng Long Châu Mọi Vùng!', biteMult: 0.86, rareMult: 1.18 };
   }
   return { matched: false, label: '', biteMult: 1, rareMult: 1 };
 }
@@ -180,7 +214,7 @@ export interface HotFishOffer {
 
 const HOT_FISH_CYCLE_MS = 2 * 60 * 60 * 1000;
 
-/** 4 loài cá đang được Chợ Nổi thu mua giá HOT (×1.85 .. ×2.20), đổi mỗi 2 giờ */
+/** 4 loài cá đang được Chợ Nổi thu mua giá HOT (×1.28 .. ×1.45), đổi mỗi 2 giờ */
 export function getDailyHotFish(now: number = Date.now()): {
   slotKey: number;
   msLeft: number;
@@ -192,7 +226,7 @@ export function getDailyHotFish(now: number = Date.now()): {
   const eligible = ALL_FISH_SPECIES.filter((s) => !s.isSuperRare && s.rarity !== 'mythic');
   const picked: HotFishOffer[] = [];
   const used = new Set<string>();
-  const mults = [2.2, 2.0, 1.9, 1.85];
+  const mults = [1.45, 1.38, 1.32, 1.28];
 
   for (let i = 0; i < 4 && eligible.length > 0; i++) {
     let idx = hashStr(`hotfish:${slotKey}:${i}:v1`) % eligible.length;
@@ -229,51 +263,51 @@ export const WORLD_MICRO_EVENTS: WorldMicroEventDef[] = [
     name: 'Mưa Sao Băng Hồ Thanh Bình',
     emoji: '☄️',
     color: '#c084fc',
-    desc: 'Bụi sao rơi xuống mặt hồ · ×1.55 Đột Biến & +20% Cá Hiếm!',
-    biteMult: 0.92,
-    rareMult: 1.2,
-    mutationMult: 1.55,
-    sizeBonus: 0.08,
+    desc: 'Bụi sao rơi xuống mặt hồ · ×1.28 Đột Biến & +12% Cá Hiếm!',
+    biteMult: 0.95,
+    rareMult: 1.12,
+    mutationMult: 1.28,
+    sizeBonus: 0.05,
   },
   {
     id: 'rainbow_tide',
     name: 'Thủy Triều Cầu Vồng',
     emoji: '🌈',
     color: '#38bdf8',
-    desc: 'Luồng nước ấm đổi sắc · +35% Cá Hiếm & +15% Đột Biến!',
-    biteMult: 0.9,
-    rareMult: 1.35,
-    mutationMult: 1.15,
-    sizeBonus: 0.1,
+    desc: 'Luồng nước ấm đổi sắc · +18% Cá Hiếm & +10% Đột Biến!',
+    biteMult: 0.94,
+    rareMult: 1.18,
+    mutationMult: 1.1,
+    sizeBonus: 0.06,
   },
   {
     id: 'calm_breeze',
     name: 'Làn Gió Thanh Bình',
     emoji: '🍃',
     color: '#34d399',
-    desc: 'Mặt nước êm ả dễ câu · -25% Thời Gian Chờ & +15% Cá Hiếm!',
-    biteMult: 0.75,
-    rareMult: 1.15,
-    mutationMult: 1.05,
-    sizeBonus: 0.06,
+    desc: 'Mặt nước êm ả dễ câu · -15% Thời Gian Chờ & +10% Cá Hiếm!',
+    biteMult: 0.85,
+    rareMult: 1.1,
+    mutationMult: 1.04,
+    sizeBonus: 0.04,
   },
   {
     id: 'giant_migration',
     name: 'Đàn Cự Ngư Di Cư',
     emoji: '🐋',
     color: '#fbbf24',
-    desc: 'Đàn cá lớn kéo về bờ · +32% Kích Thước & +20% Cá Hiếm!',
-    biteMult: 0.88,
-    rareMult: 1.2,
-    mutationMult: 1.1,
-    sizeBonus: 0.32,
+    desc: 'Đàn cá lớn kéo về bờ · +16% Kích Thước & +12% Cá Hiếm!',
+    biteMult: 0.93,
+    rareMult: 1.12,
+    mutationMult: 1.06,
+    sizeBonus: 0.16,
   },
 ];
 
-const MICRO_CYCLE_MS = 20 * 60_000;
-const MICRO_ACTIVE_MS = 8 * 60_000;
+const MICRO_CYCLE_MS = 25 * 60_000;
+const MICRO_ACTIVE_MS = 6 * 60_000;
 
-/** Trả về Tiểu Sự Kiện Thiên Nhiên đang diễn ra (8 phút kích hoạt / 20 phút chu kỳ) */
+/** Trả về Tiểu Sự Kiện Thiên Nhiên đang diễn ra (6 phút kích hoạt / 25 phút chu kỳ) */
 export function getActiveMicroEvent(now: number = Date.now()): {
   active: boolean;
   event: WorldMicroEventDef;
@@ -572,9 +606,9 @@ export const SEAFOOD_RECIPES: SeafoodRecipeDef[] = [
     name: 'Cá Nướng Rơm Muối Ớt',
     emoji: '🍢',
     tier: 'N',
-    desc: '2 con cá bất kỳ nướng than củi thơm lừng — giúp tay câu cực kỳ nhạy bén!',
+    desc: '2 con cá bất kỳ nướng than củi thơm lừng — cắn câu nhanh hơn 12% trong 10 phút!',
     req: { count: 2 },
-    buff: { id: 'bite', value: 0.22, min: 12 },
+    buff: { id: 'bite', value: 0.12, min: 10 },
     cookXp: 35,
   },
   {
@@ -582,9 +616,9 @@ export const SEAFOOD_RECIPES: SeafoodRecipeDef[] = [
     name: 'Canh Chua Cá Đồng Thanh Mát',
     emoji: '🍲',
     tier: 'N',
-    desc: '2 con cá bất kỳ nấu cùng me chua thì là — tăng kinh nghiệm Ngư Thủ!',
+    desc: '2 con cá bất kỳ nấu cùng me chua thì là — tăng +15% kinh nghiệm Ngư Thủ!',
     req: { count: 2 },
-    buff: { id: 'xp', value: 0.3, min: 15 },
+    buff: { id: 'xp', value: 0.15, min: 12 },
     cookXp: 40,
   },
   {
@@ -592,9 +626,9 @@ export const SEAFOOD_RECIPES: SeafoodRecipeDef[] = [
     name: 'Cá Chiên Giòn Xốt Mắm Me',
     emoji: '🍤',
     tier: 'R',
-    desc: '3 con cá bất kỳ chiên vàng rụm — tăng mạnh Vàng thưởng khi câu cá!',
+    desc: '3 con cá bất kỳ chiên vàng rụm — tăng +14% Vàng thưởng khi câu cá!',
     req: { count: 3 },
-    buff: { id: 'gold', value: 0.28, min: 15 },
+    buff: { id: 'gold', value: 0.14, min: 12 },
     cookXp: 55,
   },
   {
@@ -602,9 +636,9 @@ export const SEAFOOD_RECIPES: SeafoodRecipeDef[] = [
     name: 'Cháo Cá Thảo Mộc Hồ Sương',
     emoji: '🥣',
     tier: 'R',
-    desc: '1 cá Hiếm+ hầm thảo mộc — tăng Vận May cá hiếm rõ rệt!',
-    req: { count: 1, minRarity: 'rare' },
-    buff: { id: 'luck', value: 0.32, min: 15 },
+    desc: '2 cá Hiếm+ hầm thảo mộc — tăng +15% Vận May cá hiếm trong 12 phút!',
+    req: { count: 2, minRarity: 'rare' },
+    buff: { id: 'luck', value: 0.15, min: 12 },
     cookXp: 65,
   },
   {
@@ -612,9 +646,9 @@ export const SEAFOOD_RECIPES: SeafoodRecipeDef[] = [
     name: 'Sashimi San Hô Ngũ Sắc',
     emoji: '🍣',
     tier: 'SR',
-    desc: '2 cá vùng Đảo San Hô (hoặc Hiếm+) thái lát mỏng tươi ngọt — tăng kích thước cá!',
+    desc: '2 cá Hiếm+ thái lát mỏng tươi ngọt — tăng +15% kích thước cá!',
     req: { count: 2, minRarity: 'rare' },
-    buff: { id: 'size', value: 0.35, min: 18 },
+    buff: { id: 'size', value: 0.15, min: 15 },
     cookXp: 90,
   },
   {
@@ -622,9 +656,9 @@ export const SEAFOOD_RECIPES: SeafoodRecipeDef[] = [
     name: 'Lẩu Cá Đèn Lồng Tứ Vị',
     emoji: '🫕',
     tier: 'SR',
-    desc: '2 cá dài từ 40cm+ — tăng tốc cắn câu cực nhanh suốt 20 phút!',
-    req: { count: 2, minCm: 40 },
-    buff: { id: 'bite', value: 0.35, min: 20 },
+    desc: '2 cá dài từ 45cm+ — giảm 18% thời gian chờ cá cắn suốt 15 phút!',
+    req: { count: 2, minCm: 45 },
+    buff: { id: 'bite', value: 0.18, min: 15 },
     cookXp: 110,
   },
   {
@@ -632,9 +666,9 @@ export const SEAFOOD_RECIPES: SeafoodRecipeDef[] = [
     name: 'Nigiri Hoàng Gia Thượng Hạng',
     emoji: '🍱',
     tier: 'SSR',
-    desc: '1 cá Sử Thi+ cuộn cơm dẻo Nhật — đánh thức tỉ lệ cá Đột Biến cực cao!',
-    req: { count: 1, minRarity: 'epic' },
-    buff: { id: 'mutation', value: 0.55, min: 18 },
+    desc: '2 cá Sử Thi+ cuộn cơm dẻo Nhật — tăng +25% tỉ lệ cá Đột Biến trong 15 phút!',
+    req: { count: 2, minRarity: 'epic' },
+    buff: { id: 'mutation', value: 0.25, min: 15 },
     cookXp: 160,
   },
   {
@@ -642,9 +676,9 @@ export const SEAFOOD_RECIPES: SeafoodRecipeDef[] = [
     name: 'Yến Tiệc Hải Sản Cực Quang',
     emoji: '🦞',
     tier: 'SSR',
-    desc: '2 cá Sử Thi+ chế biến kiểu Hoàng Gia — bùng nổ May Mắn +60% suốt 22 phút!',
-    req: { count: 2, minRarity: 'epic' },
-    buff: { id: 'luck', value: 0.6, min: 22 },
+    desc: '3 cá Sử Thi+ chế biến kiểu Hoàng Gia — tăng +26% May Mắn suốt 18 phút!',
+    req: { count: 3, minRarity: 'epic' },
+    buff: { id: 'luck', value: 0.26, min: 18 },
     cookXp: 240,
   },
 ];
@@ -678,33 +712,33 @@ export const BOAT_UPGRADES: BoatUpgradeDef[] = [
     desc: 'Gia cố vỏ gỗ tuyết tùng & buồm gió, tăng tốc độ lái thuyền trên mặt nước.',
     maxLevel: 3,
     levels: [
-      { label: 'Cấp 1 · Vỏ Gỗ Sồi', effectText: '+18% Tốc Độ Thuyền', costGold: 2200, costShells: 4, value: 1.18 },
-      { label: 'Cấp 2 · Buồm Gió Biển', effectText: '+34% Tốc Độ Thuyền', costGold: 6500, costShells: 12, value: 1.34 },
-      { label: 'Cấp 3 · Du Thuyền Rồng Vàng', effectText: '+52% Tốc Độ Thuyền', costGold: 18000, costShells: 28, value: 1.52 },
+      { label: 'Cấp 1 · Vỏ Gỗ Sồi', effectText: '+18% Tốc Độ Thuyền', costGold: 12000, costShells: 4, value: 1.18 },
+      { label: 'Cấp 2 · Buồm Gió Biển', effectText: '+34% Tốc Độ Thuyền', costGold: 38000, costShells: 12, value: 1.34 },
+      { label: 'Cấp 3 · Du Thuyền Rồng Vàng', effectText: '+52% Tốc Độ Thuyền', costGold: 115000, costShells: 28, value: 1.52 },
     ],
   },
   {
     id: 'lantern',
     name: 'Đèn Lồng Mũi Thuyền',
     emoji: '🏮',
-    desc: 'Chiếu sáng rực rỡ khi câu ban đêm và thu hút mạnh các loài cá đêm quý hiếm.',
+    desc: 'Chiếu sáng rực rỡ khi câu ban đêm và thu hút các loài cá đêm quý hiếm.',
     maxLevel: 3,
     levels: [
-      { label: 'Cấp 1 · Đèn Dầu Đồng', effectText: '+18% Cá Hiếm Ban Đêm', costGold: 2500, costShells: 5, value: 0.18 },
-      { label: 'Cấp 2 · Đèn Pha Lê Xanh', effectText: '+35% Cá Hiếm Ban Đêm', costGold: 7500, costShells: 14, value: 0.35 },
-      { label: 'Cấp 3 · Ngọn Hải Đăng Mini', effectText: '+55% Cá Hiếm & +20% Đột Biến Đêm', costGold: 20000, costShells: 32, value: 0.55 },
+      { label: 'Cấp 1 · Đèn Dầu Đồng', effectText: '+8% Cá Hiếm Ban Đêm', costGold: 16000, costShells: 6, value: 0.08 },
+      { label: 'Cấp 2 · Đèn Pha Lê Xanh', effectText: '+16% Cá Hiếm Ban Đêm', costGold: 52000, costShells: 16, value: 0.16 },
+      { label: 'Cấp 3 · Ngọn Hải Đăng Mini', effectText: '+26% Cá Hiếm & +10% Đột Biến Đêm', costGold: 155000, costShells: 36, value: 0.26 },
     ],
   },
   {
     id: 'sonar',
-    name: 'Radar Sóng Âm Đáy Biển',
-    emoji: '📡',
-    desc: 'Giảm thời gian hồi Radar [R], mở rộng tầm quét rương chìm & tăng tỉ lệ vớt Chai Thư!',
+    name: 'Mũi Thuyền Dụ Cá Hiếm',
+    emoji: '✨',
+    desc: 'Lắp hương thính & vây dẫn lưu ở mũi thuyền — tự động tăng mạnh tỉ lệ cá hiếm và kích thước cá mỗi khi câu trên thuyền!',
     maxLevel: 3,
     levels: [
-      { label: 'Cấp 1 · Sóng Âm Nhạy', effectText: 'Hồi 14s · +20% Quà Rương Chìm', costGold: 3000, costShells: 6, value: 1 },
-      { label: 'Cấp 2 · Radar San Hô', effectText: 'Hồi 11s · +45% Quà & Dễ Gặp Chai Thư', costGold: 8500, costShells: 16, value: 2 },
-      { label: 'Cấp 3 · Radar Vực Thẳm', effectText: 'Hồi 9s · +75% Quà & Rơi Cổ Vật Cao', costGold: 24000, costShells: 36, value: 3 },
+      { label: 'Cấp 1 · Hương Thính Gỗ', effectText: '+6% Cá Hiếm & +5% Cỡ Cá (Trên Thuyền)', costGold: 18000, costShells: 7, value: 0.06 },
+      { label: 'Cấp 2 · Vây Dẫn Lưu San Hô', effectText: '+12% Cá Hiếm & +10% Cỡ Cá (Trên Thuyền)', costGold: 58000, costShells: 18, value: 0.12 },
+      { label: 'Cấp 3 · Hào Quang Long Mạch', effectText: '+20% Cá Hiếm & +16% Cỡ Cá (Trên Thuyền)', costGold: 175000, costShells: 40, value: 0.2 },
     ],
   },
   {
@@ -714,9 +748,9 @@ export const BOAT_UPGRADES: BoatUpgradeDef[] = [
     desc: 'Mở rộng sức chứa tối đa của Giỏ Cá vượt ngưỡng 200 con — thỏa sức câu dài không sợ đầy!',
     maxLevel: 3,
     levels: [
-      { label: 'Cấp 1 · Khoang Ướp Đá', effectText: 'Sức chứa Giỏ Cá: 250 con', costGold: 2000, costShells: 4, value: 250 },
-      { label: 'Cấp 2 · Hầm Cá Tuần Hoàn', effectText: 'Sức chứa Giỏ Cá: 300 con', costGold: 6000, costShells: 12, value: 300 },
-      { label: 'Cấp 3 · Khoang Pha Lê Vô Cực', effectText: 'Sức chứa Giỏ Cá: 360 con', costGold: 16000, costShells: 26, value: 360 },
+      { label: 'Cấp 1 · Khoang Ướp Đá', effectText: 'Sức chứa Giỏ Cá: 250 con', costGold: 10000, costShells: 4, value: 250 },
+      { label: 'Cấp 2 · Hầm Cá Tuần Hoàn', effectText: 'Sức chứa Giỏ Cá: 300 con', costGold: 34000, costShells: 12, value: 300 },
+      { label: 'Cấp 3 · Khoang Pha Lê Vô Cực', effectText: 'Sức chứa Giỏ Cá: 360 con', costGold: 100000, costShells: 26, value: 360 },
     ],
   },
   {
@@ -726,9 +760,9 @@ export const BOAT_UPGRADES: BoatUpgradeDef[] = [
     desc: 'Lưới kéo tự động sau đuôi thuyền (kiểu Dredge): vừa lái thuyền dạo chơi vừa vớt Tôm, Sò Biển, Mảnh Trục Vớt & Chai Thư!',
     maxLevel: 3,
     levels: [
-      { label: 'Cấp 1 · Lưới Cước Mỏng', effectText: 'Vớt tự động mỗi 14 giây lái thuyền', costGold: 2800, costShells: 6, value: 14_000 },
-      { label: 'Cấp 2 · Lưới Đan San Hô', effectText: 'Vớt mỗi 10 giây · +40% thưởng & Mảnh Trục Vớt', costGold: 8000, costShells: 15, value: 10_000 },
-      { label: 'Cấp 3 · Lưới Hoàng Kim Biển Sâu', effectText: 'Vớt mỗi 7 giây · ×2 thưởng & Dễ vớt Cổ Vật!', costGold: 22000, costShells: 34, value: 7_000 },
+      { label: 'Cấp 1 · Lưới Cước Mỏng', effectText: 'Vớt tự động mỗi 14 giây lái thuyền', costGold: 15000, costShells: 6, value: 14_000 },
+      { label: 'Cấp 2 · Lưới Đan San Hô', effectText: 'Vớt mỗi 10 giây · +40% thưởng & Mảnh Trục Vớt', costGold: 48000, costShells: 15, value: 10_000 },
+      { label: 'Cấp 3 · Lưới Hoàng Kim Biển Sâu', effectText: 'Vớt mỗi 7 giây · ×2 thưởng & Dễ vớt Cổ Vật!', costGold: 145000, costShells: 34, value: 7_000 },
     ],
   },
 ];
@@ -759,8 +793,8 @@ export const WORLD_MASTERY_TIERS: WorldMasteryTier[] = [
     pct: 40,
     label: 'Thông Thạo Sơ Cấp (40%)',
     emoji: '🥉',
-    perkText: '+12% Cá Hiếm tại thế giới này',
-    rareBonus: 0.12,
+    perkText: '+6% Cá Hiếm tại thế giới này',
+    rareBonus: 0.06,
     mutationBonus: 0,
     goldBonus: 0,
     rewardGold: 2000,
@@ -772,10 +806,10 @@ export const WORLD_MASTERY_TIERS: WorldMasteryTier[] = [
     pct: 75,
     label: 'Bậc Thầy Vùng Nước (75%)',
     emoji: '🥈',
-    perkText: '+22% Cá Hiếm & +18% Đột Biến',
-    rareBonus: 0.22,
-    mutationBonus: 0.18,
-    goldBonus: 0.1,
+    perkText: '+12% Cá Hiếm · +8% Đột Biến · +5% Vàng',
+    rareBonus: 0.12,
+    mutationBonus: 0.08,
+    goldBonus: 0.05,
     rewardGold: 5500,
     rewardShells: 12,
     rewardGems: 25,
@@ -785,14 +819,14 @@ export const WORLD_MASTERY_TIERS: WorldMasteryTier[] = [
     pct: 100,
     label: 'Chúa Tể Thế Giới (100%)',
     emoji: '👑',
-    perkText: '+35% Cá Hiếm · +35% Đột Biến · +20% Vàng',
-    rareBonus: 0.35,
-    mutationBonus: 0.35,
-    goldBonus: 0.2,
+    perkText: '+18% Cá Hiếm · +16% Đột Biến · +10% Vàng',
+    rareBonus: 0.18,
+    mutationBonus: 0.16,
+    goldBonus: 0.1,
     rewardGold: 15000,
     rewardShells: 30,
     rewardGems: 60,
-    rewardRelics: 4,
+    rewardRelics: 3,
   },
 ];
 
@@ -827,10 +861,10 @@ export const WORLD_SPECIES_MAP: Record<FishingMapId, FishSpeciesDef[]> = (() => 
 export const CHUM_BUCKET_CONFIG = {
   name: 'Xô Thính Dụ Cá Hoàng Kim',
   emoji: '🫧',
-  costGold: 650,
-  costShells: 2,
+  costGold: 4500,
+  costShells: 3,
   durationMs: 3 * 60_000,
-  desc: 'Rải thính thơm ngay trước mặt nước để tạo ngay 1 Điểm Sủi Bọt Cá Hiếm (+40% Hiếm · -28% Chờ · ×1.4 Đột Biến) trong 3 phút!',
+  desc: 'Rải thính thơm ngay trước mặt nước để tạo ngay 1 Điểm Sủi Bọt Cá Hiếm (+22% Hiếm · -18% Chờ · ×1.20 Đột Biến) trong 3 phút!',
 };
 
 export function mapLabel(mapId: FishingMapId): string {
@@ -856,13 +890,13 @@ export interface AnglerRankDef {
 
 export const ANGLER_RANKS: AnglerRankDef[] = [
   { tier: 1, name: 'Cần Thủ Tập Sự', emoji: '🌱', color: '#94a3b8', minScore: 0, luckBonus: 0, goldBonus: 0, desc: 'Mới bước chân ra bến gỗ Hồ Thanh Bình.' },
-  { tier: 2, name: 'Ngư Dân Thôn Quê', emoji: '🎣', color: '#6ee7b7', minScore: 80, luckBonus: 0.05, goldBonus: 0.04, desc: 'Quen nhịp phao nổi, câu chắc tay mọi vùng hồ.' },
-  { tier: 3, name: 'Thợ Săn Đầm Phá', emoji: '🧭', color: '#38bdf8', minScore: 260, luckBonus: 0.1, goldBonus: 0.08, desc: 'Đọc vị dòng nước, làm chủ kỹ thuật Giật Hoàn Hảo.' },
-  { tier: 4, name: 'Thuyền Trưởng San Hô', emoji: '⛵', color: '#22d3ee', minScore: 600, luckBonus: 0.16, goldBonus: 0.12, desc: 'Vượt sóng vươn khơi, săn cá rạn san hô quý hiếm.' },
-  { tier: 5, name: 'Hiệp Sĩ Hoa Đăng', emoji: '🏮', color: '#fb7185', minScore: 1200, luckBonus: 0.22, goldBonus: 0.16, desc: 'Lừng danh khắp Cổ Trấn Đèn Lồng & Chợ Nổi.' },
-  { tier: 6, name: 'Chinh Phục Cực Quang', emoji: '❄️', color: '#a78bfa', minScore: 2200, luckBonus: 0.3, goldBonus: 0.2, desc: 'Đối đầu thủy quái phương Bắc dưới bầu trời cực quang.' },
-  { tier: 7, name: 'Bá Chủ Hải Thị', emoji: '🌅', color: '#fbbf24', minScore: 3800, luckBonus: 0.4, goldBonus: 0.25, desc: 'Chủ nhân của những kho báu cổ và cá đột biến rực rỡ.' },
-  { tier: 8, name: 'Đại Ngư Vương Tinh Vân', emoji: '👑', color: '#f472b6', minScore: 6200, luckBonus: 0.55, goldBonus: 0.32, desc: 'Huyền thoại bất tử cai quản cả 6 thế giới đại dương!' },
+  { tier: 2, name: 'Ngư Dân Thôn Quê', emoji: '🎣', color: '#6ee7b7', minScore: 120, luckBonus: 0.03, goldBonus: 0.02, desc: 'Quen nhịp phao nổi, câu chắc tay mọi vùng hồ.' },
+  { tier: 3, name: 'Thợ Săn Đầm Phá', emoji: '🧭', color: '#38bdf8', minScore: 400, luckBonus: 0.06, goldBonus: 0.04, desc: 'Đọc vị dòng nước, làm chủ kỹ thuật Giật Hoàn Hảo.' },
+  { tier: 4, name: 'Thuyền Trưởng San Hô', emoji: '⛵', color: '#22d3ee', minScore: 950, luckBonus: 0.1, goldBonus: 0.06, desc: 'Vượt sóng vươn khơi, săn cá rạn san hô quý hiếm.' },
+  { tier: 5, name: 'Hiệp Sĩ Hoa Đăng', emoji: '🏮', color: '#fb7185', minScore: 1900, luckBonus: 0.14, goldBonus: 0.09, desc: 'Lừng danh khắp Cổ Trấn Đèn Lồng & Chợ Nổi.' },
+  { tier: 6, name: 'Chinh Phục Cực Quang', emoji: '❄️', color: '#a78bfa', minScore: 3400, luckBonus: 0.18, goldBonus: 0.12, desc: 'Đối đầu thủy quái phương Bắc dưới bầu trời cực quang.' },
+  { tier: 7, name: 'Bá Chủ Hải Thị', emoji: '🌅', color: '#fbbf24', minScore: 5800, luckBonus: 0.23, goldBonus: 0.15, desc: 'Chủ nhân của những kho báu cổ và cá đột biến rực rỡ.' },
+  { tier: 8, name: 'Đại Ngư Vương Tinh Vân', emoji: '👑', color: '#f472b6', minScore: 9000, luckBonus: 0.28, goldBonus: 0.18, desc: 'Huyền thoại bất tử cai quản cả 6 thế giới đại dương!' },
 ];
 
 /* ==================== 11. XOÁY THỦY QUÁI ĐẠI DƯƠNG (APEX LEVIATHAN HUNT — 15 PHÚT/LẦN) ==================== */
@@ -909,6 +943,8 @@ export interface FishingDepthDef {
   mutationBonus: number;
   treasureMult: number;
   bottleMult: number;
+  /** Độ khó kéo cộng thêm theo tầng nước (-0.04 nhẹ hơn ở Tầng Mặt, +0.07 áp suất cao ở Đáy Sâu) */
+  pullDiffBonus: number;
 }
 
 export const FISHING_DEPTHS: Record<FishingDepthId, FishingDepthDef> = {
@@ -918,13 +954,14 @@ export const FISHING_DEPTHS: Record<FishingDepthId, FishingDepthDef> = {
     shortName: 'Tầng Mặt',
     emoji: '🌤️',
     color: '#38bdf8',
-    desc: 'Cắn cực nhanh (-22% chờ) · Lý tưởng luyện chuỗi Combo & săn cá đàn/cá mùa!',
-    biteMult: 0.78,
-    rareMult: 0.96,
+    desc: 'Cắn nhanh (-15% chờ) · Kéo êm tay hơn — lý tưởng luyện chuỗi Combo & săn cá đàn!',
+    biteMult: 0.85,
+    rareMult: 0.95,
     sizeBonus: 0,
     mutationBonus: 0,
     treasureMult: 0.85,
     bottleMult: 1.0,
+    pullDiffBonus: -0.04,
   },
   mid: {
     id: 'mid',
@@ -932,13 +969,14 @@ export const FISHING_DEPTHS: Record<FishingDepthId, FishingDepthDef> = {
     shortName: 'Tầng Giữa',
     emoji: '🌊',
     color: '#34d399',
-    desc: 'Cân bằng hoàn hảo · +15% Hiếm & tăng tỉ lệ xuất hiện 🧰 Rương Báu khi kéo cá!',
+    desc: 'Cân bằng hoàn hảo · +10% Hiếm & tăng tỉ lệ xuất hiện 🧰 Rương Báu khi kéo cá!',
     biteMult: 1.0,
-    rareMult: 1.15,
-    sizeBonus: 0.08,
-    mutationBonus: 0.1,
-    treasureMult: 1.35,
-    bottleMult: 1.25,
+    rareMult: 1.1,
+    sizeBonus: 0.05,
+    mutationBonus: 0.06,
+    treasureMult: 1.25,
+    bottleMult: 1.2,
+    pullDiffBonus: 0,
   },
   deep: {
     id: 'deep',
@@ -946,13 +984,14 @@ export const FISHING_DEPTHS: Record<FishingDepthId, FishingDepthDef> = {
     shortName: 'Đáy Sâu',
     emoji: '🌑',
     color: '#c084fc',
-    desc: 'Chờ chậm hơn nhẹ (+16%) nhưng bùng nổ +45% Hiếm · +25% Cỡ · +35% Đột Biến · ×2 Chai Thư!',
-    biteMult: 1.16,
-    rareMult: 1.45,
-    sizeBonus: 0.25,
-    mutationBonus: 0.35,
-    treasureMult: 1.6,
-    bottleMult: 2.0,
+    desc: 'Áp suất cao (chờ +28%, cá giằng mạnh hơn) đổi lấy +24% Hiếm · +14% Cỡ · +16% Đột Biến · ×1.7 Chai Thư!',
+    biteMult: 1.28,
+    rareMult: 1.24,
+    sizeBonus: 0.14,
+    mutationBonus: 0.16,
+    treasureMult: 1.45,
+    bottleMult: 1.7,
+    pullDiffBonus: 0.07,
   },
 };
 
@@ -976,14 +1015,14 @@ export interface SpeciesStarInfo {
 
 export function getSpeciesStarInfo(count: number): SpeciesStarInfo {
   const n = Math.max(0, Math.floor(Number(count) || 0));
-  if (n >= 15) {
-    return { count: n, stars: 3, nextAt: null, goldBonus: 0.32, sizeBonus: 0.16, mutationBonus: 0.15, label: '★★★ Chuyên Gia' };
+  if (n >= 25) {
+    return { count: n, stars: 3, nextAt: null, goldBonus: 0.16, sizeBonus: 0.09, mutationBonus: 0.08, label: '★★★ Chuyên Gia' };
   }
-  if (n >= 5) {
-    return { count: n, stars: 2, nextAt: 15, goldBonus: 0.18, sizeBonus: 0.08, mutationBonus: 0.06, label: '★★ Thành Thạo' };
+  if (n >= 8) {
+    return { count: n, stars: 2, nextAt: 25, goldBonus: 0.09, sizeBonus: 0.05, mutationBonus: 0.04, label: '★★ Thành Thạo' };
   }
   if (n >= 1) {
-    return { count: n, stars: 1, nextAt: 5, goldBonus: 0.08, sizeBonus: 0.03, mutationBonus: 0, label: '★ Đã Khám Phá' };
+    return { count: n, stars: 1, nextAt: 8, goldBonus: 0.04, sizeBonus: 0.02, mutationBonus: 0, label: '★ Đã Khám Phá' };
   }
   return { count: 0, stars: 0, nextAt: 1, goldBonus: 0, sizeBonus: 0, mutationBonus: 0, label: 'Chưa gặp' };
 }
@@ -1011,7 +1050,7 @@ export const CRAFTABLE_ROD_RECIPES: CraftableRodRecipe[] = [
     costSalvage: 5,
     costShells: 20,
     costRelics: 1,
-    costGold: 3500,
+    costGold: 22000,
     lore: 'Rèn từ mảnh gỗ cổ dưới đáy Hồ Thanh Bình cùng sương ngọc lục bảo — êm ru, thu hút cá hiếm tuyệt vời.',
   },
   {
@@ -1021,7 +1060,7 @@ export const CRAFTABLE_ROD_RECIPES: CraftableRodRecipe[] = [
     costSalvage: 9,
     costShells: 42,
     costRelics: 2,
-    costGold: 8500,
+    costGold: 65000,
     lore: 'Kết tinh lam ngọc đại dương trục vớt từ xác tàu hải tặc Vịnh San Hô — điều khiển hải lưu săn cá khủng!',
   },
   {
@@ -1032,7 +1071,7 @@ export const CRAFTABLE_ROD_RECIPES: CraftableRodRecipe[] = [
     costShells: 55,
     costRelics: 2,
     costBossScales: 1,
-    costGold: 14000,
+    costGold: 110000,
     lore: 'Hấp thụ dương khí vàng rực của Hải Thị Hoàng Hôn — khóa chặt cá lớn với lực kéo thần tốc.',
   },
   {
@@ -1043,7 +1082,7 @@ export const CRAFTABLE_ROD_RECIPES: CraftableRodRecipe[] = [
     costShells: 75,
     costRelics: 2,
     costBossScales: 2,
-    costGold: 22000,
+    costGold: 220000,
     lore: 'Tuyệt phẩm UR rèn từ hoa sen vàng Cổ Trấn Đèn Lồng & vảy thủy quái — thuần hóa cá dữ êm dịu như tơ.',
   },
   {
@@ -1054,7 +1093,7 @@ export const CRAFTABLE_ROD_RECIPES: CraftableRodRecipe[] = [
     costShells: 95,
     costRelics: 3,
     costBossScales: 3,
-    costGold: 32000,
+    costGold: 340000,
     lore: 'Đúc từ nanh băng Cự Thú Leviathan Vịnh Cực Quang — đóng băng mặt hồ, làm chậm cá dữ cực mạnh!',
   },
   {
@@ -1066,7 +1105,7 @@ export const CRAFTABLE_ROD_RECIPES: CraftableRodRecipe[] = [
     costRelics: 4,
     costCosmicRelics: 2,
     costBossScales: 5,
-    costGold: 65000,
+    costGold: 780000,
     lore: 'TUYỆT PHẨM MYTHIC CHẾ TẠO TỐI THƯỢNG — mang dải ngân hà xoay tròn trên ngọn cần, không phụ thuộc hên xui hộp quà!',
   },
 ];
@@ -1101,11 +1140,11 @@ export const LEVIATHAN_BOSSES: LeviathanBossDef[] = [
     worldId: 'lake',
     color: '#fbbf24',
     glow: 'rgba(251, 191, 36, 0.55)',
-    maxHp: 100,
-    speed: 1.0,
+    maxHp: 240,
+    speed: 1.26,
     rewardGold: 4200,
-    rewardShells: 10,
-    rewardGems: 12,
+    rewardShells: 9,
+    rewardGems: 10,
     rewardScales: 1,
     rewardSalvage: 3,
     fishRewardId: 'fish_sp_spring_dragon_carp',
@@ -1119,11 +1158,11 @@ export const LEVIATHAN_BOSSES: LeviathanBossDef[] = [
     worldId: 'coral_island',
     color: '#f43f5e',
     glow: 'rgba(244, 63, 94, 0.55)',
-    maxHp: 125,
-    speed: 1.15,
-    rewardGold: 6500,
-    rewardShells: 14,
-    rewardGems: 18,
+    maxHp: 320,
+    speed: 1.44,
+    rewardGold: 6200,
+    rewardShells: 12,
+    rewardGems: 15,
     rewardScales: 2,
     rewardSalvage: 4,
     fishRewardId: 'fish_golden_manta',
@@ -1137,11 +1176,11 @@ export const LEVIATHAN_BOSSES: LeviathanBossDef[] = [
     worldId: 'aurora_fjord',
     color: '#38bdf8',
     glow: 'rgba(56, 189, 248, 0.55)',
-    maxHp: 145,
-    speed: 1.28,
-    rewardGold: 8800,
-    rewardShells: 18,
-    rewardGems: 24,
+    maxHp: 410,
+    speed: 1.62,
+    rewardGold: 8500,
+    rewardShells: 16,
+    rewardGems: 20,
     rewardScales: 2,
     rewardSalvage: 5,
     fishRewardId: 'fish_wi_frost_whale',
@@ -1155,21 +1194,21 @@ export const LEVIATHAN_BOSSES: LeviathanBossDef[] = [
     worldId: 'starfall_abyss',
     color: '#c084fc',
     glow: 'rgba(192, 132, 252, 0.6)',
-    maxHp: 170,
-    speed: 1.4,
-    rewardGold: 13500,
-    rewardShells: 26,
-    rewardGems: 35,
+    maxHp: 520,
+    speed: 1.82,
+    rewardGold: 13000,
+    rewardShells: 22,
+    rewardGems: 28,
     rewardScales: 3,
-    rewardSalvage: 7,
+    rewardSalvage: 6,
     fishRewardId: 'fish_su_blazing_overlord',
-    desc: 'Thực thể vũ trụ mang tinh vân tím lấp lánh — hạ gục nhận ngay 3 Vảy Thủy Quái & Cổ Vật Vũ Trụ!',
+    desc: 'Thực thể vũ trụ mang tinh vân tím lấp lánh — hạ gục nhận ngay 3 Vảy Thủy Quái & cơ hội Cổ Vật Vũ Trụ!',
   },
 ];
 
 export const BOSS_TOKEN_COST = {
-  gold: 2800,
-  shells: 7,
+  gold: 22000,
+  shells: 10,
 };
 
 /* ==================== 16. ĐÀN KALIMBA VEN HỒ (PLAYABLE INSTRUMENT — WEBFISHING) ==================== */

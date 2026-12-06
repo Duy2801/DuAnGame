@@ -19,6 +19,7 @@ import type { GameState } from '../game/types';
 import { fmt } from '../game/utils';
 import { useGame } from '../store';
 import { sfx } from '../world/sfx';
+import { EventWheelStage } from './EventMinigamesView';
 import { Bar } from './common';
 
 export function AchievementsView() {
@@ -319,6 +320,10 @@ function getWheelSliceInfo(g: GameState, i: number): WheelSliceInfo {
 }
 
 export function LuckyWheel() {
+  return <EventWheelStage />;
+}
+
+export function _LegacyLuckyWheel() {
   const uid = useId().replace(/:/g, '');
   const g = useGame((s) => s.game);
   const now = useGame((s) => s.now);
@@ -658,7 +663,7 @@ export function LuckyWheel() {
           <div className="lw-legend-box">
             <div className="lw-legend-head">
               <b>🏆 Bảng Phần Thưởng 8 Ô Vòng Quay</b>
-              <small>Vàng tăng theo Lv.{g.player.level}</small>
+              <small>Quà Vàng &amp; Mồi Hiếm mỗi ngày</small>
             </div>
             <div className="lw-legend-grid">
               {sliceInfos.map((info, i) => {

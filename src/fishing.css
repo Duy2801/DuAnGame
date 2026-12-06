@@ -189,7 +189,7 @@
 /* đặt lệch sang trái để không che phao (nhân vật luôn ở giữa màn hình) */
 .fish-hud {
   position: fixed; z-index: 70; left: 16px; bottom: calc(84px + env(safe-area-inset-bottom));
-  width: min(400px, calc(50% - 40px)); min-width: 300px; pointer-events: none;
+  width: min(400px, calc(100vw - 24px)); min-width: 0; pointer-events: none;
 }
 .fishing.compact { pointer-events: auto; padding: 12px 14px; margin: 0; background: linear-gradient(rgba(30, 70, 110, 0.96), rgba(16, 40, 64, 0.96)); }
 .fish-head { display: flex; align-items: center; gap: 10px; text-align: left; margin-bottom: 6px; }
@@ -242,8 +242,8 @@
   right: auto;
   bottom: auto;
   width: min(480px, calc(100% - 24px));
-  max-height: calc(100vh - 40px);
-  max-height: calc(100dvh - 40px);
+  min-width: 0;
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   overflow-y: auto;
   pointer-events: none;
 }
@@ -391,8 +391,10 @@
 .cc-box.wide.compact {
   position: relative;
   width: min(780px, calc(100vw - 24px));
-  max-height: calc(100vh - 20px);
-  overflow: hidden;
+  max-height: calc(100dvh - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 10px;

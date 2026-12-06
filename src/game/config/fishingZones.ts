@@ -1,7 +1,7 @@
-import type { FishingMapId, TimedMapId } from '../types';
+import type { FishingMapId, TimedMapId, WeatherId } from '../types';
 import type { SeasonId } from './seasons';
 
-export type { FishingMapId, TimedMapId };
+export type { FishingMapId, TimedMapId, WeatherId };
 export type FishRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' | 'mythic';
 
 export interface FishSpeciesDef {
@@ -15,7 +15,12 @@ export interface FishSpeciesDef {
   gemPrice?: number; // Giá kim cương (nếu là cá cực hiếm / mythic)
   difficulty: number; // 0..1 độ khó câu
   nightOnly?: boolean;
+  dayOnly?: boolean;
   rainOnly?: boolean;
+  /** Chỉ xuất hiện khi gặp các thời tiết này (Giông Bão tự động thỏa mãn cả Mưa & Gió) */
+  requiredWeathers?: WeatherId[];
+  /** Tăng mạnh tỉ lệ xuất hiện (×2.0) khi gặp thời tiết ưa thích */
+  preferredWeathers?: WeatherId[];
   season?: SeasonId; // Mùa xuất hiện độc quyền
   /** Độc quyền bản đồ khung giờ ('sunset_mirage' | 'starfall_abyss') */
   timeLimited?: TimedMapId;
@@ -645,6 +650,129 @@ export const ALL_FISH_SPECIES: FishSpeciesDef[] = [
   { id: 'fish_supernova_oarfish', name: 'Cá Mái Chèo Siêu Tân Tinh', emoji: '⚡', rarity: 'legendary', zoneId: 22, timeLimited: 'starfall_abyss', cm: [340, 780], basePrice: 5800, difficulty: 0.96, desc: 'Rồng biển khổng lồ mang dải vây bùng nổ bảy sắc siêu tân tinh, chỉ trồi lên khi mưa sao băng đạt đỉnh.' },
   { id: 'fish_void_star_leviathan', name: 'Tinh Vân Hư Không Cự Long', emoji: '🌌', rarity: 'mythic', zoneId: 22, timeLimited: 'starfall_abyss', cm: [600, 1150], basePrice: 120000, gemPrice: 900, difficulty: 0.99, isSuperRare: true, titleReward: 'title_void_star_leviathan', desc: 'Chúa tể cổ xưa ngủ say trong tâm Hố Đen Pha Lê Sao Băng, cơ thể cuộn tròn cả một dải tinh vân sống động. Tuyệt phẩm tối thượng độc quyền khung giờ!' },
 ];
+
+/**
+ * 🌦️ Tập tính thời tiết, gió & ngày/đêm riêng cho các loài cá đặc thù trên cả 22 vùng & 4 mùa.
+ * - `requiredWeathers`: chỉ xuất hiện khi đúng thời tiết (Giông Bão tự mở cả cá Mưa & Gió)
+ * - `preferredWeathers`: tăng ×2.0 tỉ lệ xuất hiện khi đúng thời tiết ưa thích
+ * - `nightOnly`: chỉ xuất hiện Ban Đêm (hoặc khi có Sương Mù dày / Vật Tổ Đêm Sao)
+ * - `dayOnly`: hoạt động mạnh Ban Ngày trời sáng
+ */
+const SPECIES_WEATHER_TRAITS: Record<
+  string,
+  Pick<FishSpeciesDef, 'requiredWeathers' | 'preferredWeathers' | 'nightOnly' | 'dayOnly'>
+> = {
+  // ---- ⛈️ ĐỘC QUYỀN GIÔNG BÃO (chỉ xuất hiện khi Giông Bão / Bão Tuyết / Vật Tổ Bão Đột Biến) ----
+  fish_moray_electric: { requiredWeathers: ['storm'] },
+  fish_giant_manta: { requiredWeathers: ['storm'] },
+  fish_hammerhead_pup: { requiredWeathers: ['storm'] },
+  fish_abyssal_oarfish: { requiredWeathers: ['storm'] },
+  fish_ice_shark: { requiredWeathers: ['storm'] },
+  fish_supernova_oarfish: { requiredWeathers: ['storm'] },
+
+  // ---- 🌧️ ĐỘC QUYỀN MƯA RÀO / TUYẾT RƠI (hoặc Giông Bão) ----
+  fish_sp_drizzle_trout: { requiredWeathers: ['rain', 'storm'] },
+  fish_su_storm_snakehead: { requiredWeathers: ['rain', 'storm'] },
+  fish_mekong_catfish: { requiredWeathers: ['rain', 'storm'] },
+  fish_redtail_catfish: { requiredWeathers: ['rain', 'storm'] },
+  fish_glacial_halibut: { requiredWeathers: ['rain', 'storm'] },
+  fish_wi_frost_whale: { requiredWeathers: ['rain', 'storm'] },
+
+  // ---- 🍃 ĐỘC QUYỀN GIÓ MẠNH / GIÓ BĂNG (hoặc Giông Bão) ----
+  fish_sailfish: { requiredWeathers: ['windy', 'storm'] },
+  fish_hammer_frost: { requiredWeathers: ['windy', 'storm'] },
+  fish_blue_marlin: { requiredWeathers: ['windy', 'storm'] },
+  fish_valkyrie_salmon: { requiredWeathers: ['windy', 'storm'] },
+  fish_horizon_sailfish: { requiredWeathers: ['windy', 'storm'] },
+  fish_su_ocean_blaze: { requiredWeathers: ['windy', 'storm'] },
+  fish_au_red_salmon: { requiredWeathers: ['windy', 'storm'] },
+
+  // ---- 🌫️ ĐỘC QUYỀN SƯƠNG MÙ (hoặc Vật Tổ Đêm Sao) ----
+  fish_mist_sword: { requiredWeathers: ['fog'] },
+  fish_mist_perch: { requiredWeathers: ['fog'] },
+  fish_crystal_cod: { requiredWeathers: ['fog', 'rain'] },
+  fish_jade_eel: { preferredWeathers: ['fog', 'rain'] },
+  fish_snow_lotus_carp: { requiredWeathers: ['fog', 'rain'] },
+  fish_crystal_icefish: { requiredWeathers: ['fog', 'windy'] },
+  fish_pulsar_jelly: { requiredWeathers: ['fog', 'storm'] },
+
+  // ---- 🌙 CHỈ BAN ĐÊM (hoặc ló dạng khi Sương Mù / Vật Tổ Đêm Sao) ----
+  fish_angler: { nightOnly: true },
+  fish_moonfish: { nightOnly: true, preferredWeathers: ['clear', 'fog'] },
+  fish_starry_puffer: { nightOnly: true, preferredWeathers: ['clear'] },
+  fish_moon_jelly: { nightOnly: true, preferredWeathers: ['fog'] },
+  fish_silver_moonfish: { nightOnly: true, preferredWeathers: ['clear', 'fog'] },
+  fish_celestial_koi: { nightOnly: true, preferredWeathers: ['clear'] },
+  fish_nebula_angler: { nightOnly: true, preferredWeathers: ['fog', 'storm'] },
+  fish_eclipse_viperfish: { nightOnly: true, preferredWeathers: ['fog', 'storm'] },
+
+  // ---- ☀️ HOẠT ĐỘNG MẠNH BAN NGÀY & ƯA TRỜI QUANG ----
+  fish_mola_sunfish: { dayOnly: true, preferredWeathers: ['clear'] },
+  fish_sunbeam_tetra: { dayOnly: true, preferredWeathers: ['clear'] },
+  fish_solstice_angelfish: { dayOnly: true, preferredWeathers: ['clear'] },
+  fish_su_sun_goby: { dayOnly: true, preferredWeathers: ['clear'] },
+  fish_su_solar_emperor: { dayOnly: true, preferredWeathers: ['clear'] },
+
+  // ---- ✨ CÁ ƯA THỜI TIẾT (tăng ×2.0 tỉ lệ khi đúng thời tiết, không khóa cứng) ----
+  fish_minnow: { preferredWeathers: ['clear'] },
+  fish_guppy: { preferredWeathers: ['clear'] },
+  fish_grass_carp: { preferredWeathers: ['windy'] },
+  fish_rohu: { preferredWeathers: ['rain', 'storm'] },
+  fish_betta: { preferredWeathers: ['rain', 'storm'] },
+  fish_snakehead: { preferredWeathers: ['rain', 'storm'] },
+  fish_lotus_catfish: { preferredWeathers: ['rain', 'storm'] },
+  fish_koi: { preferredWeathers: ['clear'] },
+  fish_dragon_butterfly: { preferredWeathers: ['clear', 'windy'] },
+  fish_catfish: { preferredWeathers: ['rain', 'storm'] },
+  fish_sturgeon: { preferredWeathers: ['windy', 'storm'] },
+  fish_arapaima: { preferredWeathers: ['rain', 'storm'] },
+  fish_firefly_fish: { preferredWeathers: ['fog'] },
+  fish_night_gourami: { preferredWeathers: ['fog'] },
+  fish_purple_arowana: { preferredWeathers: ['fog'] },
+  fish_clownfish: { preferredWeathers: ['clear'] },
+  fish_blue_tang: { preferredWeathers: ['clear'] },
+  fish_barracuda: { preferredWeathers: ['windy', 'storm'] },
+  fish_yellowfin_tuna: { preferredWeathers: ['windy', 'clear'] },
+  fish_shark: { preferredWeathers: ['windy', 'storm'] },
+  fish_polar_cod: { preferredWeathers: ['fog', 'rain'] },
+  fish_salmon: { preferredWeathers: ['windy', 'rain'] },
+  fish_frost_trout: { preferredWeathers: ['windy', 'rain'] },
+  fish_ice_whale_mini: { preferredWeathers: ['storm', 'fog'] },
+  fish_parrotfish_rainbow: { preferredWeathers: ['clear'] },
+  fish_barracuda_silver: { preferredWeathers: ['windy', 'storm'] },
+  fish_moray_emerald: { preferredWeathers: ['rain', 'storm'] },
+  fish_crystal_nautilus: { preferredWeathers: ['fog', 'storm'] },
+  fish_hoian_goby: { preferredWeathers: ['rain', 'fog'] },
+  fish_silk_koi: { preferredWeathers: ['rain', 'fog'] },
+  fish_jade_dace: { preferredWeathers: ['fog', 'rain'] },
+  fish_emerald_gar: { preferredWeathers: ['fog', 'rain'] },
+  fish_temple_koi_tancho: { preferredWeathers: ['clear'] },
+  fish_aurora_trout: { preferredWeathers: ['fog', 'windy'] },
+  fish_fjord_herring: { preferredWeathers: ['windy', 'storm'] },
+  fish_nordic_wolffish: { preferredWeathers: ['windy', 'storm'] },
+  fish_thermal_koi: { preferredWeathers: ['fog', 'rain'] },
+  fish_amber_sturgeon: { preferredWeathers: ['fog', 'rain'] },
+  fish_arctic_oarfish: { preferredWeathers: ['storm', 'windy'] },
+  fish_mirror_carp: { preferredWeathers: ['clear'] },
+  fish_coral_dancer: { preferredWeathers: ['clear', 'windy'] },
+  fish_comet_beta: { preferredWeathers: ['windy', 'fog'] },
+  fish_zodiac_sturgeon: { preferredWeathers: ['windy', 'fog'] },
+  fish_crystal_manta: { preferredWeathers: ['fog', 'storm'] },
+  fish_su_flying_fish: { preferredWeathers: ['windy', 'clear'] },
+  fish_sp_green_perch: { preferredWeathers: ['rain'] },
+  fish_au_sweetfish: { preferredWeathers: ['fog', 'windy'] },
+  fish_wi_snow_flounder: { preferredWeathers: ['rain', 'storm'] },
+};
+
+for (const sp of ALL_FISH_SPECIES) {
+  const tr = SPECIES_WEATHER_TRAITS[sp.id];
+  if (tr) {
+    if (tr.requiredWeathers) sp.requiredWeathers = tr.requiredWeathers;
+    if (tr.preferredWeathers) sp.preferredWeathers = tr.preferredWeathers;
+    if (tr.nightOnly) sp.nightOnly = true;
+    if (tr.dayOnly) sp.dayOnly = true;
+  }
+}
 
 export const FISH_BY_ID = Object.fromEntries(ALL_FISH_SPECIES.map((f) => [f.id, f]));
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   FRAME_H,
   FRAME_W,
@@ -20,15 +20,11 @@ import {
   isNpcLook,
   isNpcSprite,
   isPlayableChibiId,
-  preloadChibiSprites,
   resolveChibiId,
   type ChibiSpriteId,
   type PlayableChibiId,
 } from '../art/chibiSprites';
-import { getPaperDollLayers, paperDollSignature } from '../art/paperDoll';
-
-// Tải trước toàn bộ 12 mannequin gốc `base_*.png` + 15 sprite NPC/nhân vật ngay khi nạp module
-preloadChibiSprites();
+import { getPaperDollHeadCanvas, getPaperDollLayers, paperDollSignature } from '../art/paperDoll';
 
 /** Kích thước chuẩn đầu vuông tương thích toàn bộ khung tròn HUD / Thẻ nhân vật */
 const HEAD_SIZE = 17;
@@ -78,7 +74,7 @@ export interface AvatarViewProps {
  * - Chân dung HUD (`head={true}`): cắt chuẩn từ Paper-Doll đã ghép nên thấy đúng mũ, kính, khuyên tai & cổ áo!
  * - NPC (`npc_fisher`, `npc_stylist`, `npc_boatman`, `NPC_LOOKS`): giữ nguyên sprite minh họa gốc sắc nét.
  */
-export function AvatarView({
+export const AvatarView = memo(function AvatarView({
   look,
   chibiId,
   tone: _tone,
@@ -138,7 +134,7 @@ export function AvatarView({
     const canvasEl = ref.current;
     if (!canvasEl) return;
 
-    const dpr = Math.min(2.5, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+    const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
     const rw = Math.max(1, Math.round(cw * dpr));
     const rh = Math.max(1, Math.round(ch * dpr));
     if (canvasEl.width !== rw) canvasEl.width = rw;
@@ -191,9 +187,14 @@ export function AvatarView({
                 ? 'hold'
                 : 'idle';
 
-    // Dựng sẵn Paper-Doll layers (đã cache O(1) LRU) cho headshot / toàn thân
+    // Lối tắt siêu nhẹ cho `head={true}` (1 canvas 144×180 ≈ 0.1MB thay vì 11 canvas 384×480 ≈ 7.73MB!)
+    const useDollComposite = Boolean(playableId && effectiveLook && (usePaperDoll || (useBaseOnly && isBackView)));
+    const headCanvas =
+      head && useDollComposite && playableId && effectiveLook
+        ? getPaperDollHeadCanvas(img, playableId, effectiveLook, isBackView)
+        : null;
     const dollLayers =
-      playableId && effectiveLook && (usePaperDoll || (useBaseOnly && isBackView))
+      !head && useDollComposite && playableId && effectiveLook
         ? getPaperDollLayers(img, playableId, effectiveLook)
         : null;
 
@@ -213,15 +214,12 @@ export function AvatarView({
       const facingLeft = spin ? Math.floor(elapsed / 1.6) % 2 === 1 : dir === 'left';
 
       out.imageSmoothingEnabled = true;
-      out.imageSmoothingQuality = 'high';
+      out.imageSmoothingQuality = shouldAnimate ? 'medium' : 'high';
       out.clearRect(0, 0, rw, rh);
 
       if (head) {
-        const src: HTMLImageElement | HTMLCanvasElement = dollLayers
-          ? isBackView
-            ? dollLayers.backFull
-            : dollLayers.frontFull
-          : img!;
+        const src: HTMLImageElement | HTMLCanvasElement =
+          headCanvas ?? (dollLayers ? (isBackView ? dollLayers.backFull : dollLayers.frontFull) : img!);
         const srcW = src instanceof HTMLCanvasElement ? src.width : src.naturalWidth || 384;
         const srcH = src instanceof HTMLCanvasElement ? src.height : src.naturalHeight || 480;
 
@@ -335,9 +333,10 @@ export function AvatarView({
       };
     }
 
+    const frameInterval = action === 'idle' ? 34 : 22;
     const loop = (now: number) => {
       if (!alive) return;
-      if (now - lastDraw >= 22) {
+      if (!document.hidden && now - lastDraw >= frameInterval) {
         lastDraw = now;
         drawFrame(now);
       }
@@ -371,6 +370,17 @@ export function AvatarView({
     imgReady,
   ]);
 
+  // Giải phóng ngay bề mặt canvas khi unmount để Safari/iOS thu hồi RAM tức thì
+  useEffect(() => {
+    return () => {
+      const el = ref.current;
+      if (el) {
+        el.width = 0;
+        el.height = 0;
+      }
+    };
+  }, []);
+
   return (
     <canvas
       ref={ref}
@@ -378,4 +388,4 @@ export function AvatarView({
       className={`avatar-canvas ${className ?? ''}`}
     />
   );
-}
+});

@@ -18,7 +18,7 @@ import {
   fulfillFishOrder,
   skipFishOrder,
 } from '../game/logic/fishingFeatures';
-import { effectiveFishSellGold, sellFish } from '../game/logic/life';
+import { effectiveFishSellGold } from '../game/logic/life';
 import { fmt } from '../game/utils';
 import { pushAll } from '../services/online';
 import { useGame } from '../store';
@@ -132,14 +132,9 @@ export function KitchenOrdersView({ onClose }: { onClose?: () => void }) {
     }
   };
 
-  const handleSellHotFish = (uuid: string) => {
-    const res = apply((st, t) => sellFish(st, uuid, t));
-    if (res) {
-      sfx.coin();
-      useGame.getState().saveNow();
-      void pushAll();
-      toast(res.msg, 'ok');
-    }
+  const goToFishMarket = () => {
+    sfx.open();
+    bus.emit('panel', 'fishmarket');
   };
 
   const warpToZone = (zoneId: number) => {
@@ -196,7 +191,7 @@ export function KitchenOrdersView({ onClose }: { onClose?: () => void }) {
           {readyOrderCount > 0 && <span className="ko-badge ok">{readyOrderCount} sẵn sàng</span>}
         </button>
         <button type="button" className={tab === 'hotmarket' ? 'active' : ''} onClick={() => { sfx.click(); setTab('hotmarket'); }}>
-          🔥 Cá HOT Chợ Nổi (×2.2)
+          🔥 Cá HOT Chợ Nổi (×1.45)
           {hotFishInBag.length > 0 && <span className="ko-badge hot">{hotFishInBag.length} trong giỏ</span>}
         </button>
       </div>
@@ -281,7 +276,8 @@ export function KitchenOrdersView({ onClose }: { onClose?: () => void }) {
             const matches = findMatchingFishForOrder(g, ord);
             const canDeliver = matches.length >= ord.req.count;
             const baseSum = matches.slice(0, ord.req.count).reduce((s, f) => s + (f.priceGold || 0), 0);
-            const payoutGold = canDeliver ? Math.max(ord.rewardGold, Math.round(baseSum * 1.95)) : ord.rewardGold;
+            const payoutGold = canDeliver ? Math.max(ord.rewardGold, Math.round(baseSum * 1.45)) : ord.rewardGold;
+            const skipLeftSec = Math.max(0, Math.ceil(((g.orderSkipUntil ?? 0) - now) / 1000));
 
             return (
               <div key={ord.id} className={`ko-order-card ${canDeliver ? 'ready' : ''}`}>
@@ -319,7 +315,6 @@ export function KitchenOrdersView({ onClose }: { onClose?: () => void }) {
                   <span className="rw gold">🪙 +{fmt(payoutGold)}</span>
                   <span className="rw shell">🐚 +{ord.rewardShells}</span>
                   {ord.rewardGems > 0 && <span className="rw gem">💎 +{ord.rewardGems}</span>}
-                  <span className="rw xp">⭐ +{ord.rewardXp} XP</span>
                 </div>
 
                 <div className="ko-card-actions">
@@ -334,10 +329,11 @@ export function KitchenOrdersView({ onClose }: { onClose?: () => void }) {
                   <button
                     type="button"
                     className="ko-btn ghost"
+                    disabled={skipLeftSec > 0}
                     onClick={() => handleSkipOrder(ord.id)}
-                    title="Đổi sang đơn hàng khác ngay lập tức"
+                    title={skipLeftSec > 0 ? `Hồi chiêu đổi đơn còn ${skipLeftSec}s` : 'Đổi sang đơn hàng khác (hồi chiêu 90s)'}
                   >
-                    🔄 Đổi đơn
+                    {skipLeftSec > 0 ? `⏳ ${skipLeftSec}s` : '🔄 Đổi đơn'}
                   </button>
                 </div>
               </div>
@@ -353,8 +349,8 @@ export function KitchenOrdersView({ onClose }: { onClose?: () => void }) {
             <div>
               <b>🔥 BẢNG GIÁ CÁ HOT CHỢ NỔI</b>
               <span>
-                4 loài cá đang được thương lái săn lùng giá <b>×1.85 – ×2.20</b>! Đổi danh sách sau <b>⏱ {fmtMinSec(hotMarket.msLeft)}</b>
-                {goldenTide.active ? ' · 🪙 ĐANG CỘNG DỒN TRIỀU VÀNG +35%!' : ''}
+                4 loài cá đang được thương lái săn lùng giá <b>×1.28 – ×1.45</b>! Đổi danh sách sau <b>⏱ {fmtMinSec(hotMarket.msLeft)}</b>
+                {goldenTide.active ? ` · 🪙 ĐANG CỘNG DỒN TRIỀU VÀNG +${goldenTide.bonusPct}%!` : ''}
               </span>
             </div>
           </div>
@@ -383,9 +379,10 @@ export function KitchenOrdersView({ onClose }: { onClose?: () => void }) {
                       <button
                         type="button"
                         className="ko-btn primary"
-                        onClick={() => handleSellHotFish(owned[0].uuid)}
+                        onClick={goToFishMarket}
+                        title={`Có ${owned.length} con trong giỏ (ước tính +${fmt(effectiveFishSellGold(owned[0], now, g).finalGold)}/con) — Tới Chợ Cá Cô Tư để bán`}
                       >
-                        🪙 Bán 1 con (+{fmt(effectiveFishSellGold(owned[0], now, g).finalGold)})
+                        🐟 Chợ Cá bán (×{owned.length}) →
                       </button>
                     ) : (
                       <span className="ko-hot-empty">Chưa có trong giỏ</span>

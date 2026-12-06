@@ -8,7 +8,12 @@ import {
   SplashBurstSvg,
 } from '../art/fishingVisuals';
 import { FISH_MUTATIONS, formatEventCountdown } from '../game/config/events';
-import { DUEL_ROUNDS, type SeaBossDef } from '../game/config/phase7Events';
+import {
+  DUEL_ROUNDS,
+  getActiveDuelModifier,
+  getSeaBossPhase,
+  type SeaBossDef,
+} from '../game/config/phase7Events';
 import type {
   DuelMatchResolution,
   DuelOpponentCatchRoll,
@@ -22,6 +27,7 @@ import type {
 } from '../game/types';
 import { fmt } from '../game/utils';
 import { AvatarView } from './AvatarView';
+import { TitleBadge } from './TitleBadge';
 
 // ============================================================================
 // SHARED TYPES
@@ -97,6 +103,7 @@ export function SeaBossRaidBanner({
 }: SeaBossRaidBannerProps) {
   const hpPct = Math.max(0, Math.min(100, (bossState.hp / Math.max(1, bossState.maxHp)) * 100));
   const dmgPct = Math.max(0, Math.min(100, (bossState.myDamage / Math.max(1, bossState.maxHp)) * 100));
+  const phaseInfo = useMemo(() => getSeaBossPhase(bossState.hp, bossState.maxHp), [bossState.hp, bossState.maxHp]);
 
   const unclaimedCount = useMemo(() => {
     let n = 0;
@@ -133,6 +140,15 @@ export function SeaBossRaidBanner({
             {boss.emoji}
           </span>
           <b className="f7-boss-name">{boss.name}</b>
+          {!bossState.defeated && (
+            <span
+              className="f7-boss-phase"
+              style={{ color: phaseInfo.color, borderColor: `${phaseInfo.color}77` }}
+              title={phaseInfo.ruleText}
+            >
+              P{phaseInfo.phase} · {phaseInfo.shortLabel}
+            </span>
+          )}
           <span className="f7-boss-timer">⏱ {formatEventCountdown(remainingMs)}</span>
         </div>
 
@@ -185,7 +201,10 @@ export function SeaBossRaidBanner({
 
         <div className="f7-boss-meta-foot">
           <span>
-            ⚔️ Đã gây: <b style={{ color: boss.color }}>{fmt(bossState.myDamage)}</b> ({Math.round(dmgPct)}%)
+            ⚔️ Gây: <b style={{ color: boss.color }}>{fmt(bossState.myDamage)}</b> ({Math.round(dmgPct)}%) ·{' '}
+            <em className="f7-boss-weak" title={`Mồi khắc hệ +35% sát thương: ${boss.weakBaitLabel}`}>
+              🎯 {boss.weakBaitLabel}
+            </em>
           </span>
           {lastHit && (
             <span
@@ -236,6 +255,7 @@ export function DuelArenaHeader({
   waitingOppSec = null,
 }: DuelArenaHeaderProps) {
   const oppLook = useMemo(() => duelOpponentLook(opponent), [opponent]);
+  const arenaMod = useMemo(() => getActiveDuelModifier(), []);
   const activeRound = Math.min(DUEL_ROUNDS, rounds.length + 1);
   const myLead = myScore > oppScore;
   const oppLead = oppScore > myScore;
@@ -261,6 +281,13 @@ export function DuelArenaHeader({
             {isLivePvp && <span className="f7-live-badge">🟢 TRỰC TUYẾN</span>}
             <span className="f7-duel-stake">
               {opponent.stakeGold > 0 ? `🪙 ${fmt(opponent.stakeGold)}` : 'Giao hữu'}
+            </span>
+            <span
+              className="f7-duel-mod"
+              style={{ color: arenaMod.color, borderColor: `${arenaMod.color}66` }}
+              title={`Luật Đấu Trường giờ này: ${arenaMod.name} — ${arenaMod.ruleText}`}
+            >
+              {arenaMod.emoji} {arenaMod.name}
             </span>
           </div>
           <div className="f7-duel-dots" aria-label={`Lượt ${activeRound} trên ${DUEL_ROUNDS}`}>
@@ -485,7 +512,21 @@ export interface CatchShowcaseCardProps {
   caughtInFrenzy?: boolean;
   relicDropped?: boolean;
   goldenSpotActive?: boolean;
-  bossDamage?: { damage: number; crit: boolean; justDefeated: boolean } | null;
+  bossDamage?: {
+    damage: number;
+    crit: boolean;
+    justDefeated: boolean;
+    bonusDrops?: {
+      kind: string;
+      id: string;
+      name: string;
+      emoji: string;
+      rarity: string;
+      qty: number;
+      isNew?: boolean;
+      convertedText?: string;
+    }[];
+  } | null;
   duelRoundScore?: { round: number; myScore: number; oppScore: number; oppName: string } | null;
   titles?: { id: string; name: string; color: string }[];
   sellGold: number;
@@ -500,7 +541,7 @@ export interface CatchShowcaseCardProps {
   winTreasure?: MidReelTreasureLoot | null;
   winBottleFound?: { title: string } | null;
   winTreasureClaimed?: string | null;
-  topOvertake?: { newRank: number; title: { name: string; tier: string }; tierColor: string } | null;
+  topOvertake?: { newRank: number; title: { id?: string; name: string; tier: string }; tierColor: string } | null;
   continueLabel?: string;
   onContinue: () => void;
   onQuickSell: () => void;
@@ -544,7 +585,6 @@ export function CatchShowcaseCard({
   hotFishMult,
   goldenTideActive,
   quickSold,
-  canSell,
   momentPinned,
   hasMoment,
   savingPng,
@@ -554,7 +594,6 @@ export function CatchShowcaseCard({
   topOvertake,
   continueLabel = '🎣 Câu Tiếp',
   onContinue,
-  onQuickSell,
   onPinMoment,
   onDownloadPng,
   onOpenAlbum,
@@ -569,7 +608,12 @@ export function CatchShowcaseCard({
     <div className="f7-catch-wrap">
       {topOvertake && (
         <div className="f7-overtake-pill">
-          🏆 TOP {topOvertake.newRank} · <b style={{ color: topOvertake.tierColor }}>{topOvertake.title.name}</b>
+          🏆 TOP {topOvertake.newRank} ·{' '}
+          {topOvertake.title.id ? (
+            <TitleBadge title={topOvertake.title.id} size="sm" />
+          ) : (
+            <b style={{ color: topOvertake.tierColor }}>{topOvertake.title.name}</b>
+          )}
         </div>
       )}
 
@@ -642,7 +686,7 @@ export function CatchShowcaseCard({
                   {sellGold > 0 && sellGems > 0 ? ' + ' : ''}
                   {sellGems > 0 && `💎 ${sellGems}`}
                   {hotFishMult && hotFishMult > 1 ? <em>×{hotFishMult}</em> : null}
-                  {goldenTideActive && sellGold > 0 ? <em>+35%</em> : null}
+                  {goldenTideActive && sellGold > 0 ? <em>+18%</em> : null}
                 </span>
               </>
             )}
@@ -689,17 +733,35 @@ export function CatchShowcaseCard({
             {caughtInFrenzy && <span className="f7-chip frenzy">⚡ +50%</span>}
             {locked && <span className="f7-chip lock">🔒 Khóa</span>}
             {titles?.map((t) => (
-              <span key={t.id} className="f7-chip title" style={{ color: t.color, borderColor: `${t.color}66` }}>
-                🏷️ {t.name}
-              </span>
+              <TitleBadge key={t.id} title={t.id} size="xs" />
             ))}
           </div>
         </div>
       </div>
 
-      {/* Dải thưởng phụ ngắn gọn (nếu vừa móc rương / vớt chai thư) */}
-      {(winTreasure || winBottleFound || winTreasureClaimed) && (
+      {/* Dải thưởng phụ ngắn gọn (nếu vừa móc rương / vớt chai thư / boss rơi cần & vật phẩm hiếm) */}
+      {(winTreasure || winBottleFound || winTreasureClaimed || (bossDamage?.bonusDrops?.length ?? 0) > 0) && (
         <div className="f7-bonus-strip">
+          {bossDamage?.bonusDrops?.map((d, idx) => (
+            <span
+              key={`bdrop-${d.id}-${idx}`}
+              className="f7-bonus-item"
+              style={
+                d.kind === 'rod'
+                  ? {
+                      borderColor: 'rgba(250, 204, 21, 0.78)',
+                      background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(236, 72, 153, 0.22))',
+                      color: '#fef08a',
+                      fontWeight: 900,
+                    }
+                  : undefined
+              }
+            >
+              {d.kind === 'rod'
+                ? `🌟 BOSS RƠI CẦN [${d.rarity}] ${d.emoji} ${d.name}${d.isNew ? ' (VĨNH VIỄN!)' : ` · ${d.convertedText ?? ''}`}`
+                : `🎁 Boss rơi: ${d.emoji} +${d.qty} ${d.name}`}
+            </span>
+          ))}
           {winTreasure && <span className="f7-bonus-item">{winTreasure.summary}</span>}
           {winTreasureClaimed && <span className="f7-bonus-item">{winTreasureClaimed}</span>}
           {winBottleFound && (
@@ -710,21 +772,8 @@ export function CatchShowcaseCard({
         </div>
       )}
 
-      {/* Thanh thao tác 1 chạm: Bán Nhanh · Ghim Khoảnh Khắc · (PNG/Album) · Câu Tiếp */}
+      {/* Thanh thao tác 1 chạm: Ghim Khoảnh Khắc · (PNG/Album) · Câu Tiếp (Bán cá cố định tại Chợ Cá Cô Tư) */}
       <div className="f7-sc-actions">
-        {canSell && !quickSold ? (
-          <button
-            type="button"
-            className="f7-btn sell"
-            onClick={onQuickSell}
-            title="Bán nhanh con cá vừa bắt"
-          >
-            🪙 Bán Nhanh ({sellGold > 0 ? fmt(sellGold) : `💎${sellGems}`})
-          </button>
-        ) : quickSold ? (
-          <span className="f7-sold-tag">✔ Đã bán ({quickSold})</span>
-        ) : null}
-
         <button
           type="button"
           className={`f7-btn pin ${momentPinned ? 'pinned' : ''}`}
@@ -832,6 +881,30 @@ const FISHING_PHASE7_CSS = `
   border-radius: 99px;
   white-space: nowrap;
 }
+.f7-boss-phase {
+  font-size: 9px;
+  font-weight: 900;
+  background: rgba(2, 6, 23, 0.72);
+  border: 1px solid;
+  padding: 1px 6px;
+  border-radius: 99px;
+  white-space: nowrap;
+  letter-spacing: 0.03em;
+}
+.f7-boss-weak {
+  font-style: normal;
+  color: #fde68a;
+  font-weight: 800;
+}
+.f7-duel-mod {
+  font-size: 9px;
+  font-weight: 900;
+  background: rgba(2, 6, 23, 0.68);
+  border: 1px solid;
+  padding: 0.5px 6px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
 .f7-boss-right {
   display: flex;
   align-items: center;
@@ -916,6 +989,8 @@ const FISHING_PHASE7_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
   font-size: 10.5px;
   color: #cbd5e1;
   min-height: 16px;
@@ -1167,7 +1242,7 @@ const FISHING_PHASE7_CSS = `
 }
 .f7-res-round-row {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 6px;
   padding: 5px 8px;
@@ -1552,7 +1627,7 @@ const FISHING_PHASE7_CSS = `
   text-align: center;
 }
 
-@media (max-width: 560px) {
+@media (max-width: 640px) {
   .f7-duel-bar {
     padding: 6px 9px;
   }
@@ -1606,7 +1681,8 @@ const FISHING_PHASE7_CSS = `
     height: auto;
     padding: 6px 11px;
   }
-  .f7-btn.primary {
+  .f7-btn.primary,
+  .f7-btn.next {
     flex: 1 1 100%;
     min-height: 44px;
     font-size: 13.5px;
@@ -1618,24 +1694,71 @@ const FISHING_PHASE7_CSS = `
     gap: 10px;
   }
 }
-@media (max-height: 500px) {
-  .f7-boss-banner {
-    padding: 6px 10px;
+@media (max-width: 420px) {
+  .f7-duel-main {
     gap: 4px;
   }
+  .f7-duel-name {
+    max-width: 56px;
+    font-size: 10.2px;
+  }
+  .f7-duel-vs-row {
+    gap: 2px;
+  }
+}
+@media (max-height: 500px) {
+  .f7-boss-banner {
+    padding: 4px 10px;
+    gap: 3px;
+  }
+  .f7-boss-name {
+    font-size: 11.5px;
+  }
+  .f7-boss-track {
+    height: 8px;
+  }
+  .f7-boss-dot {
+    width: 13px;
+    height: 13px;
+    font-size: 8px;
+  }
+  .f7-boss-meta-foot {
+    min-height: 14px;
+    font-size: 10px;
+  }
   .f7-duel-bar {
-    padding: 5px 10px;
+    padding: 4px 10px;
+    gap: 3px;
+  }
+  .f7-duel-av {
+    width: 28px;
+    height: 28px;
+  }
+  .f7-duel-score {
+    font-size: 12.5px;
+  }
+  .f7-duel-dot {
+    width: 16px;
+    height: 16px;
+    font-size: 9px;
+  }
+  .f7-result-panel {
+    padding: 8px 10px;
+    gap: 6px;
   }
   .f7-showcase-card {
-    padding: 8px 10px;
-    gap: 10px;
+    padding: 7px 10px;
+    gap: 8px;
   }
   .f7-showcase-art {
-    width: 124px;
-    height: 74px;
+    width: 116px;
+    height: 68px;
   }
   .f7-btn {
-    min-height: 34px;
+    min-height: 32px;
+    height: 32px;
+    padding: 0 10px;
+    font-size: 11.5px;
   }
 }
 `;

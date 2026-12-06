@@ -48,16 +48,17 @@ export const NPC_DEFS: Record<string, NpcDef> = {
     lines: ['Vật nuôi phải cho ăn thì mới ra sản phẩm.', 'Sữa bò nấu Sữa ấm hồi máu rất tốt!'],
   }),
   fisher: npc({
-    id: 'fisher', name: 'Ông Năm Câu Cá', emoji: '🎣', tex: 'npc_fisher', panel: 'fishing', panelLabel: '🎣 Ghé Tiệm Câu',
+    id: 'fisher', name: 'Ông Năm Câu Cá', emoji: '🎣', tex: 'npc_fisher', panel: 'fishing', panelLabel: '🪱 Ghé Tiệm Mồi Ông Năm',
     lines: [
-      'Chào cháu! Hồ Thanh Bình có tới 6 vùng câu từ Đầm Sen tới Thác Băng đó.',
-      'Nhớ nâng cấp Máy Câu & Phao Câu — kéo cá lớn sướng tay lắm!',
-      'Canh vạch vàng khi quăng cần để cá cắn nhanh và to hơn nha.',
-      'Ban đêm xuống Đầm Sương Đom Đóm hay gặp cá phát sáng quý hiếm.',
+      'Chào cháu! Mỗi bản đồ đều có khí hậu riêng — Trời Quang, Gió Mạnh, Sương Mù, Mưa Rào và Giông Bão đổi mỗi 4 phút đó!',
+      'Trời nổi Gió Mạnh gọi cá Buồm & cá Kiếm; Sương Mù gọi cá ma quái & cá Đêm; còn Giông Bão mở khóa cả cá Bão, Mưa & Gió luôn!',
+      'Mở Cẩm Nang Cá [B] rồi bấm nút Hướng Dẫn Thời Tiết hoặc mở Bản Đồ [M] để xem thế giới nào đang mưa bão mà sang săn ngay nha!',
+      'Đừng giật cần khi phao mới nhấp thăm dò — chờ báo ❗ đỏ mới giật! Câu không mồi hay quăng quá yếu rất dễ lặng sóng hoặc vướng rác đáy, còn gặp Gió/Bão coi chừng Cá Lớn lao ra CƯỚP MỒI giữa chừng đó!',
+      'Nhớ nâng cấp Máy Câu & Phao Câu — kéo cá trong trời Giông Bão cá quẫy dữ nhưng kích thước to và dễ ra Đột Biến lắm!',
     ],
   }),
   stylist: npc({
-    id: 'stylist', name: 'Cô Linh Thời Trang', emoji: '👗', tex: 'npc_hatter', panel: 'wardrobe', panelLabel: '👗 Mở Tủ Đồ & Thời Trang',
+    id: 'stylist', name: 'Cô Linh Thời Trang', emoji: '👗', tex: 'npc_hatter', panel: 'wardrobe', panelLabel: '👗 Ghé Tiệm Thời Trang',
     lines: [
       'Đi câu cá cũng phải thật phong cách và nổi bật chứ!',
       'Chị đã chuẩn bị sẵn nhiều bộ đồ cần thủ miễn phí trong Tủ Đồ cho em phối thử rồi đó.',
@@ -66,11 +67,63 @@ export const NPC_DEFS: Record<string, NpcDef> = {
     ],
   }),
   boatman: npc({
-    id: 'boatman', name: 'Chú Sáu Lái Đò', emoji: '🚣', tex: 'npc_fisher', panel: 'fishbag', panelLabel: '🐟 Mở Kho Cá & Cẩm Nang',
+    id: 'boatman', name: 'Chú Sáu Lái Đò', emoji: '⛵', tex: 'npc_boatman', panel: 'shipyard', panelLabel: '⛵ Mở Xưởng Đóng & Chọn Thuyền',
     lines: [
-      'Muốn ra Đảo Ngọc hay Vịnh San Hô? Lại gần thuyền neo bên bến rồi bấm E lên thuyền chèo ra!',
-      'Đứng trên thuyền chèo ra giữa vực sâu câu được cả Thủy Quái Leviathan đó.',
-      'Cá câu lên cất gọn trong Kho Cá, con nào quý nhớ bấm khóa kẻo bán nhầm nha.',
+      'Đứng sát bất kỳ mép nước hay cầu gỗ nào rồi bấm [V] (hoặc nút ⛵ Hạ Thủy) là chiếc thuyền của cháu tự hạ thủy ngay!',
+      'Đứng trên thuyền chèo ra giữa vực sâu câu được cả Thủy Quái Leviathan & quét Radar [R] tìm rương chìm đó.',
+      'Muốn đóng Thuyền Rồng, Du Thuyền hay đổi chiếc thuyền đang chạy? Bấm mở Xưởng Thuyền ngay với chú nha!',
+    ],
+  }),
+  fishmonger: npc({
+    id: 'fishmonger', name: 'Cô Tư Chợ Cá', emoji: '🐟', tex: 'npc_fishmonger', panel: 'fishmarket', panelLabel: '🐟 Mở Chợ Cá & Định Giá',
+    lines: [
+      'Cá tươi mới kéo lên mang qua cô cân liền cho được giá cao nhất nha cưng!',
+      'Đem cá hiếm tới cô Định Giá — biết đâu phát hiện kích cỡ Vua hay đột biến quý giá gấp mấy lần đó!',
+      'Mỗi ngày cô đều có loài Cá Hot thu mua giá cao bất ngờ, nhớ ghé xem bảng giá nha.',
+      'Con nào muốn giữ làm kỷ niệm nhớ bấm khóa trước khi cân bán hàng loạt đó.',
+    ],
+  }),
+  gachamaster: npc({
+    id: 'gachamaster', name: 'Bác Bảy Kho Báu', emoji: '🎁', tex: 'npc_gachamaster', panel: 'gachashop', panelLabel: '🎁 Mở Quầy Hộp Báu & Đổi Sò',
+    lines: [
+      'Haha, cần thủ ghé đúng chỗ rồi! Quầy bác đủ Hộp Cần, Hộp Máy Câu, Hộp Phao & Hộp Mồi luôn!',
+      'Mở hộp tích lũy Vỏ Sò Đổi Quà — gom đủ Sò là rước thẳng cần SR, SSR, UR hoặc Mỹ Phẩm hiếm!',
+      'Hộp càng xịn càng mở khóa bậc hiếm cao — tất cả quay thuần ngẫu nhiên, cần càng VIP càng hiếm đó cháu!',
+      'Chúc cháu tay thơm mở phát ra ngay Cần Thần Thoại làm chấn động cả vùng biển!',
+    ],
+  }),
+  enchanter: npc({
+    id: 'enchanter', name: 'Pháp Sư Nguyệt Minh', emoji: '🔮', tex: 'npc_enchanter', panel: 'enchantshop', panelLabel: '🔮 Mở Đài Phù Phép Cần Câu',
+    lines: [
+      'Gió nước giao hòa... Hãy đặt cần câu lên Đài Cổ Ngữ để khắc các dòng chỉ số ngẫu nhiên gia tăng sức mạnh!',
+      'Cần càng hiếm càng mở được nhiều dòng chỉ số (tới 5 dòng ở bậc MYTHIC), đồng thời chỉ cần VIP SSR / UR / MYTHIC mới quay ra các chỉ số VIP độc quyền!',
+      'Quay ra dòng ngon rồi? Bấm 🔒 Khóa dòng để giữ lại khi đổi chỉ số mới — lưu ý khóa càng nhiều thì phí tài nguyên & yêu cầu cấp cần càng cao!',
+      'Mỗi lần quay mới đều cho bạn so sánh Giữ Chỉ Số Cũ hoặc Nhận Chỉ Số Mới, tha hồ nâng cấp cần theo phong cách riêng!',
+    ],
+  }),
+  rodsmith: npc({
+    id: 'rodsmith', name: 'Thợ Rèn Tám Búa', emoji: '⚒️', tex: 'npc_rodsmith', panel: 'rodshop', panelLabel: '⚒️ Vào Xưởng Luyện Cần & Sửa Đồ',
+    lines: [
+      'Leng keng! Cần, máy câu hay phao câu mòn độ bền thì mang ngay qua xưởng chú sửa kẻo gãy mất đồ xịn!',
+      'Ở đây chú bán đủ Tinh Thể, Đá Cường Hóa và nhận Cường Hóa Cần tới +10 tăng lực kéo vượt trội.',
+      'Cá lớn hay đứt dây làm hao độ bền Cần, Máy và Phao nhanh lắm — nhớ ghé tab Sửa Máy & Phao bảo dưỡng thường xuyên nha!',
+      'Chế tác cần bậc cao đòi hỏi nguyên liệu từ nhiều vùng câu, cố gắng sưu tầm đủ rồi mang tới chú rèn cho!',
+    ],
+  }),
+  questkeeper: npc({
+    id: 'questkeeper', name: 'Cô Mai Hội Ngư Thủ', emoji: '📜', tex: 'npc_questkeeper', panel: 'quests', panelLabel: '📜 Mở Sổ Nhiệm Vụ Ngư Thủ',
+    lines: [
+      'Chào cần thủ! Bảng Nhiệm Vụ hôm nay vừa cập nhật nhiều đơn hàng thưởng Vàng, Kim Cương & Mồi hiếm lắm đó!',
+      'Hoàn thành chuỗi nhiệm vụ hằng ngày giúp cháu lên cấp vù vù và nhận điểm Hội Ngư Thủ.',
+      'Mỗi vùng nước đều có thử thách riêng — nhớ nhận thưởng ngay khi xong để không bỏ lỡ nhé!',
+    ],
+  }),
+  rankmaster: npc({
+    id: 'rankmaster', name: 'Trọng Tài Hải Vương', emoji: '🏆', tex: 'npc_rankmaster', panel: 'fishrank', panelLabel: '🏆 Mở Bảng Vinh Danh & Đại Hội',
+    lines: [
+      'Nghiêm! Bảng Vinh Danh ghi lại những cần thủ đứng đầu về kích cỡ cá kỷ lục và điểm Đại Hội Tuần!',
+      'Mỗi tuần đều có giải đấu theo chủ đề — kéo được cá Vua hay Thần Thoại là nhảy vọt lên top ngay!',
+      'Nhớ ghé xem thứ hạng của mình thường xuyên để săn danh hiệu và phần thưởng mùa giải nha.',
     ],
   }),
   hatter: npc({

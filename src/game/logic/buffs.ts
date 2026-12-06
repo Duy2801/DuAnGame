@@ -10,7 +10,10 @@ export function buffValue(g: GameState, id: BuffId, now = Date.now()): number {
 }
 
 export const activeBuffs = (g: GameState, now: number) =>
-  (Object.entries(g.buffs ?? {}) as [BuffId, { value: number; until: number }][]).filter(([, b]) => b.until > now);
+  (Object.entries(g.buffs ?? {}) as [BuffId, { value: number; until: number } | undefined][]).filter(
+    (entry): entry is [BuffId, { value: number; until: number }] =>
+      Boolean(entry[1] && BUFF_INFO[entry[0]] && entry[1].until > now),
+  );
 
 export function itemBuffs(itemId: string): { id: BuffId; value: number; min: number }[] {
   const rec = RECIPE_BY_ID[itemId]?.buff;

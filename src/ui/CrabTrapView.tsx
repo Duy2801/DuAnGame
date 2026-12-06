@@ -6,6 +6,7 @@ import {
 } from '../game/config/enchants';
 import { MAP_DISPLAY_NAME, formatEventCountdown, getTimedMapStatus, isTimedMap } from '../game/config/events';
 import {
+  CRAB_TRAP_DEPLOY_COST,
   deployCrabTrap,
   harvestAllCrabTraps,
   harvestCrabTrap,
@@ -83,6 +84,7 @@ export function CrabTrapView({ onClose }: { onClose?: () => void }) {
   const tierNum = Math.min(3, Math.max(1, g.crabTrapTier ?? 1));
   const tierDef = CRAB_TRAP_TIER_BY_NUM[tierNum] ?? CRAB_TRAP_TIERS[0];
   const nextTierDef = tierNum < 3 ? CRAB_TRAP_TIER_BY_NUM[tierNum + 1] ?? null : null;
+  const deployCost = CRAB_TRAP_DEPLOY_COST[tierNum] ?? 150;
 
   const traps: CrabTrapSlot[] = g.crabTraps ?? [];
   const readyCount = useMemo(() => traps.filter((t) => now >= t.readyAt).length, [traps, now]);
@@ -230,6 +232,7 @@ export function CrabTrapView({ onClose }: { onClose?: () => void }) {
             </div>
             <div className="ct-tier-chips">
               <span>⏱ {Math.round(tierDef.durationMs / 60_000)}p</span>
+              <span>🪙 {fmt(deployCost)}/lồng</span>
               <span>🐚 ×{tierDef.shellMult}</span>
               <span>🔮 {Math.round(tierDef.relicChance * 100)}%</span>
             </div>
@@ -242,9 +245,9 @@ export function CrabTrapView({ onClose }: { onClose?: () => void }) {
               type="button"
               className="btn sm ct-deploy-all ready"
               onClick={handleDeployAll}
-              title={`Thả nhanh ${emptyCount} lồng trống quanh mặt nước ${activeMapName}`}
+              title={`Thả nhanh ${emptyCount} lồng trống quanh mặt nước ${activeMapName} (tốn 🪙${fmt(deployCost * emptyCount)} mồi lồng)`}
             >
-              🌊 Thả tất cả ({emptyCount})
+              🌊 Thả tất cả ({emptyCount} · 🪙{fmt(deployCost * emptyCount)})
             </button>
           )}
 
@@ -316,7 +319,7 @@ export function CrabTrapView({ onClose }: { onClose?: () => void }) {
                   <b>📍 {activeMapName}</b>
                 </div>
                 <button type="button" className="btn sm gold block ct-deploy-btn" onClick={handleDeploy}>
-                  🌊 Thả lồng
+                  🌊 Thả lồng (🪙{fmt(deployCost)})
                 </button>
               </article>
             );

@@ -1,3 +1,4 @@
+import { getActiveDailyEventBuff, getTodayDailyEvent } from '../config/dailyEvents';
 import { buffValue } from './buffs';
 import {
   AQUARIUM_HABITATS,
@@ -10,9 +11,17 @@ import {
   MAX_TANK_FISH,
   RELIC_PRICES,
   ROD_ENCHANT_BY_ID,
-  WEATHER_TOTEM_BY_ID,
-  WEATHER_TOTEM_DURATION_MS,
-  rollRandomEnchant,
+  aggregateRodEnchantLines,
+  canUseCosmicRelicOnRodRarity,
+  deriveLegacyEnchantIdFromLines,
+  getEnchantRollCost,
+  getEnchantSlotCount,
+  getMaxEnchantRarityForRodRarity,
+  getRequiredUpgradePlusForLocks,
+  migrateLegacyEnchantToLines,
+  rollRodEnchantLines,
+  summarizeRodEnchantLines,
+  type AggregatedEnchantBonus,
   type RodEnchantDef,
   type WeatherTotemDef,
 } from '../config/enchants';
@@ -30,13 +39,35 @@ import {
 } from '../config/events';
 import { ITEMS } from '../config/farm';
 import { FISHING_ZONES, ZONE_BY_ID, SUPER_RARE_CHANCE, FISH_BY_ID as FISH_SPECIES_BY_ID } from '../config/fishingZones';
-import { BOBBER_BY_ID, REEL_BY_ID } from '../config/tackle';
+import { EVENT_CHASE_FISH_WEIGHT_MULT } from '../config/fishCollectionEvents';
+import {
+  BOBBERS,
+  BOBBER_BOXES,
+  BOBBER_BY_ID,
+  REELS,
+  REEL_BOXES,
+  REEL_BY_ID,
+  type BobberDef,
+  type GearBoxKind,
+  type ReelDef,
+} from '../config/tackle';
 import { getCurrentSeason, type SeasonId } from '../config/seasons';
+import { WEATHERS, evaluateSpeciesWeather, getEffectiveWeather } from '../config/weather';
 import {
   ANIMALS, BITE_MAX_SEC, BITE_MIN_SEC, EMPTY_BITE, FISH, FISH_BY_ID, FURNITURE_BY_ID, HOUSE_BY_ID, LINE_SNAP, MAX_ANIMALS, SIZE_TIERS, STARTER_HOME, fishKg, houseLuxuryInfo, sizeTierOf, type FishDef, type HouseDef,
 } from '../config/life';
 import { BAIT_BOX, BAIT_BY_ID, BAIT_SHOP, KITE_BOXES, KITE_BY_ID, KITE_DUP_GOLD, KITES, ROD_BOXES, ROD_BY_ID, RODS, type KiteDef, type RodDef, type RodRarity } from '../config/shops';
-import { DUP_PERM_ROD_SHELLS, RESONANCE_MAX, SHELL_EXCHANGE_BY_ID, getRodShellBoxConfig, rollShellAmount } from '../config/shellShop';
+import {
+  DUP_PERM_ROD_SHELLS,
+  SHELL_EXCHANGE_BOBBER_BY_ID,
+  SHELL_EXCHANGE_BY_ID,
+  SHELL_EXCHANGE_REEL_BY_ID,
+  getGearShellBoxConfig,
+  getRodShellBoxConfig,
+  pickWeightedByVipTier,
+  rollDirectGearRarity,
+  rollShellAmount,
+} from '../config/shellShop';
 import { migratePhase4State, migrateShellRodState } from '../state';
 import type {
   AquariumHabitatId,
@@ -48,14 +79,17 @@ import type {
   FishingDepthId,
   FishingMapId,
   GameState,
+  PendingRodEnchant,
   Reward,
-  RodEnchantId,
+  RodEnchantLine,
   TrophyMoment,
+  WeatherId,
   WeatherTotemId,
 } from '../types';
 import { KITE_ALT_GOLD, KITE_BUFF_ALT, KITE_COIN_GOLD, KITE_CRASH_KEEP, KITE_GIFTS, KITE_MAX, kitePlay } from '../config/kitegame';
-import { fail, fmt, fmtTime, weekKey } from '../utils';
+import { dayKey, fail, fmt, fmtTime, weekKey } from '../utils';
 import { addItem, earnGold, earnShells, giveReward, itemCount, removeItem, rewardText, spendGems, spendGold, spendShells, track } from './core';
+import { trackDailyEventMission } from './dailyEvents';
 import { addToHotbar } from './hotbar';
 import { addMineEnergy } from './mine';
 import { recordTrophyMoment } from './moments';
@@ -80,13 +114,32 @@ import {
   recordFishCrown,
   rollBottleDiscovery,
 } from './fishingFeatures';
-import { applyItemDuration, cosmeticBonus, durationLabel, isPermanent, rarityRank, rollItemDuration, type DurationRoll, type DurationStatus } from './shop';
+import { applyItemDuration, cosmeticBonus, durationLabel, isPermanent, rollItemDuration, type DurationRoll, type DurationStatus } from './shop';
 import { storyTrack } from './story';
 import { checkFishTitles, grantTitle } from './titles';
 import { TOP_TITLE_COUNT, TITLE_BY_ID, topTitleId } from '../config/titles';
-import { playerRank, syncTopTitles } from './ranks';
+import { meetsTopTitleThreshold, playerRank, syncTopTitles } from './ranks';
 import { remote } from './remote';
 import { gainXp } from './player';
+import {
+  damageBobberDurability,
+  damageReelDurability,
+  damageRodDurability,
+  getBobberStatus,
+  getReelStatus,
+  getRodStatus,
+  initFreshBobberDurability,
+  initFreshReelDurability,
+  initFreshRodDurability,
+  maybeDropRodMaterial,
+  rollGachaRepairDrop,
+  wearBobberForFishRarity,
+  wearForFishRarity,
+  wearReelForFishRarity,
+  type GachaRepairDrop,
+  type RodWearOutcome,
+  type TackleWearOutcome,
+} from './rodUpgrade';
 
 export interface FishOvertakeInfo {
   oldRank: number;
@@ -353,7 +406,7 @@ export function sellAnimal(g: GameState, uid: number): string {
 
 // ---------------- Câu cá · Chuỗi Combo · Giải Đấu Giờ · Đột Biến · Khoảnh Khắc
 
-export const COMBO_MAX_LUCK_BONUS = 0.5;
+export const COMBO_MAX_LUCK_BONUS = 0.24;
 
 /** Hệ số thưởng theo chuỗi câu liên tiếp (chỉ reset khi hụt / đứt dây thực sự, không reset khi mở túi đồ) */
 export function getComboBonus(streak: number): {
@@ -364,9 +417,9 @@ export function getComboBonus(streak: number): {
   luckPct: number;
 } {
   const s = Math.max(0, Math.floor(Number(streak) || 0));
-  const luckBonus = Math.min(COMBO_MAX_LUCK_BONUS, s * 0.04);
-  const goldMult = 1 + Math.min(0.4, s * 0.03);
-  const xpMult = 1 + Math.min(0.5, s * 0.04);
+  const luckBonus = Math.min(COMBO_MAX_LUCK_BONUS, s * 0.02);
+  const goldMult = 1 + Math.min(0.2, s * 0.015);
+  const xpMult = 1 + Math.min(0.25, s * 0.02);
   return { streak: s, luckBonus, goldMult, xpMult, luckPct: Math.round(luckBonus * 100) };
 }
 
@@ -424,6 +477,22 @@ function advanceDerbyProgress(
   return { progress: st.progress, newlyReadyTiers };
 }
 
+/** Ghi nhận 1 con cá câu thành công trong ngày hôm nay (dùng làm điều kiện Điểm Danh, Mốc Cần Thủ Ngày & Giải Đấu) */
+function bumpDailyCatches(g: GameState, now: number) {
+  const dk = dayKey(now);
+  if (!g.dailyCatches || g.dailyCatches.dayKey !== dk) {
+    g.dailyCatches = { dayKey: dk, count: 1 };
+  } else {
+    g.dailyCatches.count = Math.max(0, Math.floor(Number(g.dailyCatches.count) || 0)) + 1;
+  }
+}
+
+/** Số cá đã câu được trong ngày hôm nay */
+export function getDailyCatchesCount(g: GameState, now: number = Date.now()): number {
+  const dk = dayKey(now);
+  return g.dailyCatches?.dayKey === dk ? Math.max(0, Math.floor(Number(g.dailyCatches.count) || 0)) : 0;
+}
+
 /** Nhận thưởng 1 trong 3 rương mốc (0 | 1 | 2) của Giải Đấu Câu Cá Theo Giờ */
 export function claimDerbyMilestone(
   g: GameState,
@@ -476,31 +545,41 @@ export function claimDerbyMilestone(
   };
 }
 
-/** Lấy dòng Phù Phép đang gắn trên cần câu (mặc định là cần đang cầm) */
+/** Lấy danh sách dòng Phù Phép đang gắn trên cần câu (tự động đọc tương thích cả save cũ 1 dòng!) */
+export function getRodEnchantLines(g: GameState, rodId?: string): RodEnchantLine[] {
+  const id = rodId ?? g.fishingGear?.rod;
+  if (!id) return [];
+  const stored = g.rodEnchantLines?.[id];
+  if (Array.isArray(stored) && stored.length > 0) return stored;
+  const legacyId = g.rodEnchants?.[id];
+  if (!legacyId) return [];
+  const rodRarity = ROD_BY_ID[id]?.rarity ?? 'N';
+  return migrateLegacyEnchantToLines(legacyId, rodRarity);
+}
+
+/** Tổng hợp toàn bộ chỉ số Phù Phép đa dòng của 1 cây cần */
+export function getRodEnchantBonuses(g: GameState, rodId?: string): AggregatedEnchantBonus {
+  return aggregateRodEnchantLines(getRodEnchantLines(g, rodId));
+}
+
+/** Lấy huy hiệu Phù Phép đại diện trên cần câu (tương thích hồ sơ online & hiển thị gọn) */
 export function getRodEnchant(g: GameState, rodId?: string): RodEnchantDef | null {
   const id = rodId ?? g.fishingGear?.rod;
   if (!id) return null;
-  const encId = g.rodEnchants?.[id];
+  const lines = getRodEnchantLines(g, id);
+  const encId = lines.length > 0 ? (deriveLegacyEnchantIdFromLines(lines) ?? g.rodEnchants?.[id]) : g.rodEnchants?.[id];
   return encId ? ROD_ENCHANT_BY_ID[encId] ?? null : null;
 }
 
-/** Lấy Vật Tổ Thời Tiết đang kích hoạt (null nếu đã hết hạn) */
+/** Hệ thống Vật Tổ Thời Tiết đã ngừng sử dụng — thời tiết tự động ngẫu nhiên đồng bộ toàn thế giới */
 export function getActiveTotem(
-  g: GameState,
-  now: number = Date.now(),
+  _g: GameState,
+  _now: number = Date.now(),
 ): (WeatherTotemDef & { expiresAt: number; remainingMs: number }) | null {
-  const cur = g.activeTotem;
-  if (!cur || !cur.id || !Number.isFinite(cur.expiresAt) || cur.expiresAt <= now) return null;
-  const def = WEATHER_TOTEM_BY_ID[cur.id];
-  if (!def) return null;
-  return {
-    ...def,
-    expiresAt: cur.expiresAt,
-    remainingMs: Math.max(0, cur.expiresAt - now),
-  };
+  return null;
 }
 
-/** Tính giá bán vàng thực tế của 1 con cá (cộng Triều Vàng +35%, Mùa Thu +25%, Cá Hot Chợ Nổi ×1.85–2.2, Thông Thạo Thế Giới) */
+/** Tính giá bán vàng thực tế của 1 con cá (cộng Triều Vàng +18%, Mùa Thu +12%, Cá Hot Chợ Nổi ×1.28–1.45, Thông Thạo Thế Giới) */
 export function effectiveFishSellGold(
   fish: Pick<CaughtFish, 'priceGold' | 'priceGems'> & Partial<Pick<CaughtFish, 'id' | 'zoneId'>>,
   now: number = Date.now(),
@@ -514,7 +593,7 @@ export function effectiveFishSellGold(
   bonusGold: number;
 } {
   // Chỉ cá Thần Thoại thuần giá Kim Cương gốc (gemPrice >= 50) mới bán thuần lấy Kim Cương;
-  // còn cá Khổng lồ hiếm/đột biến được thưởng THÊM +2 Kim Cương KHÔNG BAO GIỜ bị mất giá Vàng!
+  // còn cá Khổng lồ hiếm/đột biến được thưởng THÊM Kim Cương KHÔNG BAO GIỜ bị mất giá Vàng!
   const pureGemFish = Boolean(fish.priceGems && fish.priceGems >= 50);
   if (pureGemFish) {
     return { baseGold: 0, finalGold: 0, goldenTideActive: false, autumnBonus: false, hotFishMult: 1, bonusGold: 0 };
@@ -522,6 +601,8 @@ export function effectiveFishSellGold(
   const tide = getGoldenTideStatus(now);
   const season = getCurrentSeason(now);
   const autumnBonus = season.id === 'autumn';
+  const dailyEvBuff = getActiveDailyEventBuff(now);
+  const dailySellMult = 1 + (dailyEvBuff.sellBonus ?? 0);
   const hotOffer = fish.id ? getDailyHotFish(now).byId[fish.id] : undefined;
   const hotFishMult = hotOffer ? hotOffer.mult : 1;
   const zone = fish.zoneId ? ZONE_BY_ID[fish.zoneId] : undefined;
@@ -529,11 +610,14 @@ export function effectiveFishSellGold(
   const cosGold = g ? cosmeticBonus(g).gold ?? 0 : 0;
 
   const baseGold = Math.max(0, Math.floor(fish.priceGold || 0));
-  const mult =
+  const rawMult =
     (tide.active ? tide.sellMult : 1) *
-    (autumnBonus ? 1.25 : 1) *
+    (autumnBonus ? 1.12 : 1) *
+    dailySellMult *
     hotFishMult *
-    (1 + masteryGold + Math.min(0.45, cosGold));
+    (1 + masteryGold + Math.min(0.35, cosGold));
+  // Nén mềm phần bội số cực cao khi cộng dồn nhiều nguồn bán cùng lúc để giữ ổn định nền kinh tế
+  const mult = rawMult <= 1.85 ? rawMult : 1.85 + Math.log1p(rawMult - 1.85) * 0.85;
   const finalGold = mult > 1 ? Math.round(baseGold * mult) : baseGold;
   return {
     baseGold,
@@ -545,7 +629,7 @@ export function effectiveFishSellGold(
   };
 }
 
-/** Quay đột biến cá kết hợp đầy đủ Phù Phép (Ban Phước/Thần Thánh) & Vật Tổ (Bão Đột Biến/Đêm Sao) */
+/** Quay đột biến cá kết hợp hệ số Đột Biến từ Phù Phép đa dòng (VIP SSR+ ✨ Thức Tỉnh Đột Biến) */
 function rollMutationWithPhase4Boosts(
   opts: {
     zoneId: number;
@@ -557,33 +641,17 @@ function rollMutationWithPhase4Boosts(
     comboStreak: number;
     luckBonus: number;
   },
-  enchant: RodEnchantDef | null,
-  totem: WeatherTotemDef | null,
+  enchantMutationMult: number,
 ): FishMutationId | undefined {
-  const encMult = enchant?.mutationMult ?? 1;
-  const totMult = totem?.mutationMult ?? 1;
-  const totalExtraMult = encMult * totMult;
-  const extraLuck = Math.min(1, opts.luckBonus + (totalExtraMult > 1 ? Math.min(0.6, (totalExtraMult - 1) * 0.35) : 0));
+  const totalExtraMult = Math.max(1, enchantMutationMult || 1);
+  const extraLuck = Math.min(0.55, opts.luckBonus * 0.5 + (totalExtraMult > 1 ? Math.min(0.32, (totalExtraMult - 1) * 0.35) : 0));
 
   const first = rollFishMutation({ ...opts, luckBonus: extraLuck });
   if (first) return first;
 
-  // Vật Tổ Đêm Sao: tăng cường tỉ lệ Đột Biến Tinh Vân (×1.6)
-  if (totem?.nebulaMult && totem.nebulaMult > 1 && Math.random() < 0.055 * (opts.perfectHook ? 1.5 : 1) * (opts.hotspot ? 1.3 : 1)) {
-    return 'nebula';
-  }
-
-  // Nếu có Phù Phép Ban Phước/Thần Thánh hoặc Vật Tổ Bão Đột Biến: quay thêm lượt bảo chứng tỷ lệ nhân thực!
-  if (totalExtraMult > 1.15) {
-    const extraPasses = Math.min(2, Math.floor(totalExtraMult - 0.15));
-    for (let i = 0; i < extraPasses; i++) {
-      const retry = rollFishMutation({ ...opts, luckBonus: extraLuck });
-      if (retry) return retry;
-    }
-    const frac = (totalExtraMult - 1) - Math.floor(totalExtraMult - 1);
-    if (frac > 0.05 && Math.random() < frac) {
-      return rollFishMutation({ ...opts, luckBonus: extraLuck });
-    }
+  // Phù phép Đột Biến mạnh cho tối đa 1 lượt quay phụ xác suất có kiểm soát
+  if (totalExtraMult > 1.2 && Math.random() < Math.min(0.24, (totalExtraMult - 1) * 0.25)) {
+    return rollFishMutation({ ...opts, luckBonus: extraLuck * 0.55 });
   }
   return undefined;
 }
@@ -591,6 +659,7 @@ function rollMutationWithPhase4Boosts(
 function grantPrestigeCatchTitles(
   g: GameState,
   mapId: string,
+  rarity: CaughtFish['rarity'],
   mutation: FishMutationId | undefined,
   titlesOut: string[],
 ) {
@@ -600,15 +669,35 @@ function grantPrestigeCatchTitles(
       titlesOut.push(id);
     }
   };
-  if (mapId === 'sunset_mirage') giveIfNew('title_sunset_traveler');
-  if (mapId === 'starfall_abyss') giveIfNew('title_starfall_voyager');
+
+  if (!g.fishingStats) g.fishingStats = {};
+  const isEpicPlus = rarity === 'epic' || rarity === 'legendary' || rarity === 'mythic';
+  const isLegendPlus = rarity === 'legendary' || rarity === 'mythic';
+
+  if (mapId === 'sunset_mirage') {
+    g.fishingStats.sunsetCatches = (g.fishingStats.sunsetCatches ?? 0) + 1;
+    if (isEpicPlus) g.fishingStats.sunsetEpicCaught = true;
+    if (g.fishingStats.sunsetCatches >= 30 && g.fishingStats.sunsetEpicCaught) {
+      giveIfNew('title_sunset_traveler');
+    }
+  }
+  if (mapId === 'starfall_abyss') {
+    g.fishingStats.starfallCatches = (g.fishingStats.starfallCatches ?? 0) + 1;
+    if (isLegendPlus) g.fishingStats.starfallLegendCaught = true;
+    if (g.fishingStats.starfallCatches >= 50 && g.fishingStats.starfallLegendCaught) {
+      giveIfNew('title_starfall_voyager');
+    }
+  }
   if (mutation) {
-    if (mutation === 'solar' || mutation === 'nebula') {
+    g.fishingStats.mutationCatches = (g.fishingStats.mutationCatches ?? 0) + 1;
+    if ((mutation === 'solar' || mutation === 'nebula') && isLegendPlus) {
       giveIfNew('title_mutation_hunter');
     } else {
       const bagMut = (g.fishing.fishBag ?? []).filter((x) => !!x.mutation).length;
       const memMut = (g.memories ?? []).filter((x) => !!x.mutation).length;
-      if (Math.max(bagMut, memMut) >= 5) giveIfNew('title_mutation_hunter');
+      if (Math.max(g.fishingStats.mutationCatches, bagMut, memMut) >= 20) {
+        giveIfNew('title_mutation_hunter');
+      }
     }
   }
 }
@@ -688,12 +777,16 @@ export interface FishingContext {
   now?: number;
   /** true nếu thả phao vào Điểm Sủi Bọt Cá Hiếm */
   hotspot?: boolean;
+  /** ✨🐟 true nếu dùng thuyền câu trúng Vùng Nước Cá Hiếm Ngoài Khơi (+38% hiếm!) */
+  deepHotspot?: boolean;
   /** chuỗi câu liên tiếp hiện tại */
   comboStreak?: number;
   /** true nếu đang ở gần Lửa Trại (+15% hiếm) */
   nearCampfire?: boolean;
   /** ID Vật Tổ Thời Tiết đang kích hoạt (ghi đè mưa/đêm & tăng tỉ lệ hiếm) */
   totemId?: WeatherTotemId | null;
+  /** Thời tiết hiện hành của bản đồ (clear / windy / fog / rain / storm) */
+  weatherId?: WeatherId;
   /** Hệ số thưởng thêm từ Đèn Thuyền / Thông Thạo Thế Giới / Bóng Cá Mục Tiêu */
   extraRareMult?: number;
   /** Tầng nước thả phao (surface / mid / deep) */
@@ -717,6 +810,7 @@ export interface FishRoll {
   tier: number;
   zoneId: number;
   season: SeasonId;
+  weatherId?: WeatherId;
   isSuperRare?: boolean;
 }
 
@@ -727,44 +821,52 @@ export function rollFish(ctx: FishingContext): FishRoll {
   const zone = ZONE_BY_ID[zoneId] ?? FISHING_ZONES[0];
 
   // 1. Kiểm tra tỉ lệ cá Thần Thoại / Cực Hiếm:
-  // Áp dụng các hệ số môi trường ĐÚNG 1 LẦN duy nhất tại đây (không bị nhân đôi từ spendBait!)
-  const totem = ctx.totemId ? WEATHER_TOTEM_BY_ID[ctx.totemId] : null;
+  // Áp dụng các hệ số môi trường ĐÚNG 1 LẦN duy nhất tại đây (thời tiết hoàn toàn tự nhiên ngẫu nhiên toàn thế giới!)
   const micro = getActiveMicroEvent(now);
-  const effectiveNight = ctx.night || Boolean(totem?.forceNight);
-  const effectiveRain = ctx.rain || Boolean(totem?.forceRain);
+  const effWeather = getEffectiveWeather(zone.mapId, now, ctx.night);
+  const activeWeatherId: WeatherId = ctx.weatherId ?? (ctx.rain && effWeather.id === 'clear' ? 'rain' : effWeather.id);
+  const weatherDef = WEATHERS[activeWeatherId] ?? WEATHERS.clear;
+  const effectiveNight = effWeather.isNightNow;
   const timedBoost = isTimedMap(zone.mapId) ? TIMED_MAPS_CONFIG[zone.mapId].rareMult : 1;
-  const hotspotBoost = ctx.hotspot ? 1.4 : 1;
-  const campfireBoost = ctx.nearCampfire ? 1.15 : 1;
-  const totemRareBoost = 1 + (totem?.rareBonus ?? 0);
-  const comboBoost = 1 + getComboBonus(ctx.comboStreak ?? 0).luckBonus;
-  const winterBoost = seasonInfo.id === 'winter' ? 1.2 : 1;
-  const microRareBoost = micro.active ? micro.event.rareMult : 1;
+  const hotspotBoost = ctx.deepHotspot ? 1.38 : ctx.hotspot ? 1.22 : 1;
+  const campfireBoost = ctx.nearCampfire ? 1.08 : 1;
+  const weatherRareBoost = weatherDef.rareMult;
+  const comboBoost = 1 + getComboBonus(ctx.comboStreak ?? 0).luckBonus * 0.7;
+  const winterBoost = seasonInfo.id === 'winter' ? 1.08 : 1;
+  const microRareBoost = micro.active ? 1 + (micro.event.rareMult - 1) * 0.7 : 1;
   const depthDef = FISHING_DEPTHS[ctx.depth ?? 'mid'] ?? FISHING_DEPTHS.mid;
-  const extraRare = ctx.extraRareMult ?? 1;
+  const depthRare = 1 + (depthDef.rareMult - 1) * 0.72;
+  const extraRare = ctx.extraRareMult ? 1 + (ctx.extraRareMult - 1) * 0.65 : 1;
   const goldenActive = Boolean(ctx.goldenSpot || ctx.salvageBoost);
   const goldenRareBoost = goldenActive ? GOLDEN_SPOT_RARE_MULT : 1;
   const phase8RareBoost =
     1 +
-    Math.max(0, ctx.boatRareBonus ?? 0) +
-    Math.max(0, ctx.petRareBonus ?? 0) +
-    Math.max(0, ctx.blessingRareBonus ?? 0) +
-    Math.max(0, ctx.partyRareBonus ?? 0);
-  const envMult =
+    (Math.max(0, ctx.boatRareBonus ?? 0) +
+      Math.max(0, ctx.petRareBonus ?? 0) +
+      Math.max(0, ctx.blessingRareBonus ?? 0) +
+      Math.max(0, ctx.partyRareBonus ?? 0)) *
+      0.65;
+  const rawEnvMult =
     timedBoost *
     hotspotBoost *
     campfireBoost *
-    totemRareBoost *
+    weatherRareBoost *
     comboBoost *
     winterBoost *
     microRareBoost *
-    depthDef.rareMult *
+    depthRare *
     extraRare *
     goldenRareBoost *
     phase8RareBoost;
-  const effectiveRareMult = ctx.rareMult * envMult;
+  // Giảm lợi suất biên theo đường cong logarit: tránh cộng dồn 10 buff biến cá Huyền Thoại thành đại trà!
+  const envMult = rawEnvMult <= 1 ? rawEnvMult : 1 + Math.log1p(rawEnvMult - 1) * 0.8;
+  const baseRareScaled = ctx.rareMult <= 1 ? ctx.rareMult : 1 + Math.pow(ctx.rareMult - 1, 0.68);
+  const effectiveRareMult = Math.min(24, baseRareScaled * envMult);
 
-  const superMult = (ctx.superRareMult ?? 1 + ctx.rareMult * 5) * envMult * (goldenActive ? GOLDEN_SPOT_SUPER_MULT / GOLDEN_SPOT_RARE_MULT : 1);
-  const superRareRate = Math.min(0.01, SUPER_RARE_CHANCE * superMult * 10);
+  // Cá Thần Thoại thực sự đẳng cấp: ~0.002% tân thủ → ~0.09% Long Châu → trần tối đa 0.22% khi bật full Điểm Hoàng Kim + sự kiện!
+  const rawSuperMult = Math.max(1, ctx.superRareMult ?? 1 + ctx.rareMult * 3);
+  const cappedSuperEnv = 1 + Math.log1p(Math.max(0, (goldenActive ? GOLDEN_SPOT_SUPER_MULT : 1) * envMult - 1)) * 0.6;
+  const superRareRate = Math.min(0.0022, SUPER_RARE_CHANCE * 200 * Math.pow(rawSuperMult, 0.58) * cappedSuperEnv);
   if (Math.random() < superRareRate) {
     // 30% cơ hội gọi Thần Ngư Mùa hiện tại, 70% gọi Thần Ngư bản địa của vùng câu
     const seasonMythic = FISH.find((f) => f.isSuperRare && f.season === seasonInfo.id);
@@ -783,35 +885,72 @@ export function rollFish(ctx: FishingContext): FishRoll {
         tier: sizeTierOf(pct),
         zoneId,
         season: seasonInfo.id,
+        weatherId: activeWeatherId,
         isSuperRare: true,
       };
     }
   }
 
-  // 2. Lọc danh sách cá khả dụng:
-  const candidateFish = FISH.filter((f) => {
+  // 2. Lọc danh sách cá khả dụng theo Vùng + Mùa + Thời Tiết / Gió / Ngày-Đêm:
+  const zoneCandidates = FISH.filter((f) => {
     if (f.isSuperRare) return false;
     if (f.season && f.season !== seasonInfo.id) return false;
     if (f.zoneId && f.zoneId !== zoneId && f.zoneId !== 0) return false;
     return true;
   });
 
-  const pool = candidateFish.length > 0 ? candidateFish : FISH.filter((f) => !f.isSuperRare);
+  const weatherMatched = zoneCandidates.filter((f) =>
+    evaluateSpeciesWeather(
+      {
+        rainOnly: f.rain,
+        nightOnly: f.night,
+        dayOnly: f.dayOnly,
+        requiredWeathers: f.requiredWeathers,
+        preferredWeathers: f.preferredWeathers,
+        zoneId: f.zoneId,
+      },
+      activeWeatherId,
+      effectiveNight,
+      ctx.totemId,
+    ).canSpawn,
+  );
 
-  // Phân đường cong tỉ lệ theo từng phẩm cấp (Rare / Epic / Legendary) để cần xịn & mồi VIP thật sự khác biệt!
-  const privateMult = ctx.privatePond ? 2.4 : 1;
-  const clampedRare = Math.max(0.5, effectiveRareMult * privateMult);
+  const pool =
+    weatherMatched.length > 0
+      ? weatherMatched
+      : zoneCandidates.length > 0
+        ? zoneCandidates
+        : FISH.filter((f) => !f.isSuperRare);
+
+  // Đường cong tỉ lệ chặt chẽ: cần & mồi xịn vẫn tạo khác biệt rõ rệt, kết hợp tập tính thời tiết & ngày/đêm từng loài!
+  const privateMult = ctx.privatePond ? 1.28 : 1;
+  const clampedRare = Math.max(0.6, Math.min(26, effectiveRareMult * privateMult));
   const weights = pool.map((f) => {
     let w = f.weight;
-    if (f.night) w *= effectiveNight ? 4 : 0.4;
-    if (f.rain) w *= effectiveRain ? 5 : 0.4;
+    const wEval = evaluateSpeciesWeather(
+      {
+        rainOnly: f.rain,
+        nightOnly: f.night,
+        dayOnly: f.dayOnly,
+        requiredWeathers: f.requiredWeathers,
+        preferredWeathers: f.preferredWeathers,
+        zoneId: f.zoneId,
+      },
+      activeWeatherId,
+      effectiveNight,
+      ctx.totemId,
+    );
+    w *= wEval.canSpawn ? wEval.weightMult : 0.1;
     const spRarity = FISH_SPECIES_BY_ID[f.id]?.rarity;
-    if (spRarity === 'legendary') w *= clampedRare ** 1.2;
-    else if (spRarity === 'epic') w *= clampedRare ** 0.98;
-    else if (spRarity === 'rare' || f.rare) w *= clampedRare ** 0.72;
-    if (f.season === seasonInfo.id) w *= 2.3;
-    // Ưu tiên cá độc quyền của bản đồ khung giờ để cảm giác săn cực đã
-    if (isTimedMap(zone.mapId) && f.zoneId === zoneId) w *= 2.6;
+    if (spRarity === 'legendary') w *= clampedRare ** 0.68 * 0.52;
+    else if (spRarity === 'epic') w *= clampedRare ** 0.54 * 0.65;
+    else if (spRarity === 'rare' || f.rare) w *= clampedRare ** 0.44 * 0.82;
+    else w *= 1.22; // Giữ cá Thường làm nền tự nhiên
+    if (f.season === seasonInfo.id) w *= 1.38;
+    if (isTimedMap(zone.mapId) && f.zoneId === zoneId) w *= 1.32;
+    // 🔥 Ghìm tỉ lệ thực tế các loài Cá Chốt sự kiện bộ cá (rất khó ra, khuyến khích săn & trao đổi cá dư ≥ 2 con!)
+    const chaseMult = EVENT_CHASE_FISH_WEIGHT_MULT[f.id];
+    if (chaseMult) w *= chaseMult;
     return w;
   });
 
@@ -825,10 +964,10 @@ export function rollFish(ctx: FishingContext): FishRoll {
     }
   }
 
-  // cần + mồi + tầng nước + mùa Hạ + tiểu sự kiện càng xịn, kích thước càng lệch về phía to
-  const summerSizeBonus = seasonInfo.id === 'summer' ? 0.16 : 0;
+  // cần + mồi + tầng nước + mùa Hạ + thời tiết (gió/mưa/bão) + tiểu sự kiện càng xịn, kích thước càng lệch về phía to
+  const summerSizeBonus = seasonInfo.id === 'summer' ? 0.1 : 0;
   const microSizeBonus = micro.active ? micro.event.sizeBonus : 0;
-  const totalSizeBonus = Math.max(0, ctx.sizeBonus + depthDef.sizeBonus + summerSizeBonus + microSizeBonus);
+  const totalSizeBonus = Math.max(0, ctx.sizeBonus + depthDef.sizeBonus + summerSizeBonus + weatherDef.sizeBonus + microSizeBonus);
   const pct = Math.random() ** (1 / (1 + totalSizeBonus));
   const cm = Math.round((fish.cm[0] + (fish.cm[1] - fish.cm[0]) * pct) * 10) / 10;
   return {
@@ -838,6 +977,7 @@ export function rollFish(ctx: FishingContext): FishRoll {
     tier: sizeTierOf(pct),
     zoneId,
     season: seasonInfo.id,
+    weatherId: activeWeatherId,
     isSuperRare: false,
   };
 }
@@ -855,46 +995,59 @@ export interface CastInfo {
   baitAffinityLabel?: string;
   /** ✨ true nếu vùng câu đang có Điểm Câu Hoàng Kim 3 phút */
   goldenSpot?: boolean;
+  /** Phẩm cấp mồi đã dùng (ảnh hưởng tỉ lệ không cắn / mắc rác) */
+  baitRarity?: string;
 }
 
-/** Tổng hợp chỉ số bộ đồ câu đang trang bị (Cần + Máy quay + Phao câu + Phù phép cần câu!) */
+/** Tổng hợp chỉ số bộ đồ câu đang trang bị (Cần + Bậc Cải Tiến + Máy quay + Phao câu + Phù phép đa dòng!) */
 export function activeTackle(g: GameState) {
   const rod = ROD_BY_ID[g.fishingGear.rod] ?? ROD_BY_ID.rod_bamboo;
   const reel = REEL_BY_ID[g.fishingGear.reel ?? 'reel_wood'] ?? REEL_BY_ID.reel_wood;
   const bobber = BOBBER_BY_ID[g.fishingGear.bobber ?? 'bobber_classic'] ?? BOBBER_BY_ID.bobber_classic;
   const enchant = getRodEnchant(g, rod.id);
+  const enchantLines = getRodEnchantLines(g, rod.id);
+  const enc = aggregateRodEnchantLines(enchantLines);
+  const rodStatus = getRodStatus(g, rod.id);
+  const up = rodStatus.bonuses;
   return {
     rod,
     reel,
     bobber,
     enchant,
-    zone: rod.zone + reel.zoneBonus + (enchant?.zoneBonus ?? 0),
+    enchantLines,
+    enchantBonuses: enc,
+    upgradePlus: rodStatus.plus,
+    durability: rodStatus,
+    zone: rod.zone + reel.zoneBonus + enc.zoneBonus + up.zoneBonus,
     slow: rod.slow * reel.slowMult,
-    bite: rod.bite * reel.biteMult * bobber.biteMult * (enchant?.biteMult ?? 1),
-    rare: rod.rare * reel.rareMult * bobber.rareMult * (1 + (enchant?.rareBonus ?? 0)),
-    size: rod.size + bobber.sizeBonus + (enchant?.sizeBonus ?? 0),
-    miss: rod.miss * reel.snapMult * (enchant?.missMult ?? 1),
-    perfectMsBonus: enchant?.perfectMsBonus ?? 0,
-    enchantGoldBonus: enchant?.goldBonus ?? 0,
-    enchantXpBonus: enchant?.xpBonus ?? 0,
-    enchantMutationMult: enchant?.mutationMult ?? 1,
+    bite: rod.bite * reel.biteMult * bobber.biteMult * enc.biteMult * up.biteMult,
+    rare: rod.rare * reel.rareMult * bobber.rareMult * (1 + enc.rareBonus) * up.rareMult,
+    size: rod.size + bobber.sizeBonus + enc.sizeBonus + up.sizeBonus,
+    miss: rod.miss * reel.snapMult * enc.missMult * up.snapMult,
+    perfectMsBonus: enc.perfectMsBonus,
+    enchantGoldBonus: enc.goldBonus,
+    enchantXpBonus: enc.xpBonus,
+    enchantMutationMult: enc.mutationMult,
+    enchantDoubleCatchChance: enc.doubleCatchChance,
+    enchantCrownLuckBonus: enc.crownLuckBonus,
+    enchantBossDmgBonus: enc.bossDmgBonus,
+    enchantMythicBonus: enc.mythicBonus,
+    enchantDurabilityGuardChance: enc.durabilityGuardChance,
+    upgradeMutationBonus: up.mutationBonus,
   };
 }
 
-/** Mua và lắp Máy Câu / Lẫy Quay mới */
+/** Lắp Máy Câu đã sở hữu (không cho mua trực tiếp — chỉ mở Hộp Máy Câu hoặc Đổi Sò!) */
 export function buyReel(g: GameState, id: string): string {
   const r = REEL_BY_ID[id];
   if (!r) fail('Không có máy câu này');
   if (!g.fishingGear.reels) g.fishingGear.reels = ['reel_wood'];
-  if (g.fishingGear.reels.includes(id)) {
+  if (g.fishingGear.reels.includes(id) || r.starter) {
+    if (!g.fishingGear.reels.includes(id)) g.fishingGear.reels.push(id);
     g.fishingGear.reel = id;
     return `⚙️ Đã lắp ${r.name}`;
   }
-  if (r.priceGems && r.priceGems > 0) spendGems(g, r.priceGems);
-  else if (r.priceGold && r.priceGold > 0) spendGold(g, r.priceGold);
-  g.fishingGear.reels.push(id);
-  g.fishingGear.reel = id;
-  return `⚙️ Đã mua & lắp ${r.name}!`;
+  fail('Máy câu không bán trực tiếp — hãy mở 🎁 Hộp Máy Câu hoặc đổi bằng 🐚 Sò Biển!');
 }
 
 export function equipReel(g: GameState, id: string): string {
@@ -904,20 +1057,20 @@ export function equipReel(g: GameState, id: string): string {
   return `⚙️ Đã lắp ${r.name}`;
 }
 
-/** Mua và lắp Phao Câu mới */
+/** Lắp Phao Câu đã sở hữu (không cho mua trực tiếp — chỉ mở Hộp Phao Câu, Đổi Sò hoặc Lò Rèn!) */
 export function buyBobber(g: GameState, id: string): string {
   const b = BOBBER_BY_ID[id];
   if (!b) fail('Không có phao câu này');
   if (!g.fishingGear.bobbers) g.fishingGear.bobbers = ['bobber_classic', 'bobber_gourd'];
-  if (g.fishingGear.bobbers.includes(id)) {
+  if (g.fishingGear.bobbers.includes(id) || b.starter) {
+    if (!g.fishingGear.bobbers.includes(id)) g.fishingGear.bobbers.push(id);
     g.fishingGear.bobber = id;
     return `🎈 Đã lắp ${b.name}`;
   }
-  if (b.priceGems && b.priceGems > 0) spendGems(g, b.priceGems);
-  else if (b.priceGold && b.priceGold > 0) spendGold(g, b.priceGold);
-  g.fishingGear.bobbers.push(id);
-  g.fishingGear.bobber = id;
-  return `🎈 Đã mua & lắp ${b.name}!`;
+  if (b.craftOnly) {
+    fail('Phao này là độc quyền ⚒️ Lò Rèn Huyền Thoại — không bán trực tiếp!');
+  }
+  fail('Phao câu không bán trực tiếp — hãy mở 🎁 Hộp Phao Câu hoặc đổi bằng 🐚 Sò Biển!');
 }
 
 export function equipBobber(g: GameState, id: string): string {
@@ -934,14 +1087,18 @@ export function spendBait(
   powerBonus = 0,
   opts?: {
     hotspot?: boolean;
+    deepHotspot?: boolean;
     nearCampfire?: boolean;
     now?: number;
     zoneId?: number;
     night?: boolean;
     rain?: boolean;
+    weatherId?: WeatherId;
     depth?: FishingDepthId;
     onBoat?: boolean;
     partyMemberCount?: number;
+    /** Lực quăng cần (0..1) — quăng yếu sát bờ sẽ chờ cá cắn lâu hơn */
+    castPower?: number;
   },
 ): CastInfo {
   const bait = BAIT_BY_ID[baitId];
@@ -950,42 +1107,61 @@ export function spendBait(
   removeItem(g, baitId, 1);
   const now = opts?.now ?? Date.now();
   const t = activeTackle(g);
-  const totem = getActiveTotem(g, now);
   const season = getCurrentSeason(now);
   const micro = getActiveMicroEvent(now);
   const depthDef = FISHING_DEPTHS[opts?.depth ?? g.selectedDepth ?? 'mid'] ?? FISHING_DEPTHS.mid;
-  const affinity = checkBaitAffinity(baitId, opts?.zoneId ?? 1, Boolean(opts?.night), Boolean(opts?.rain));
   const zoneForGolden = ZONE_BY_ID[opts?.zoneId ?? 1] ?? FISHING_ZONES[0];
+  const effWeather = getEffectiveWeather(zoneForGolden.mapId, now, Boolean(opts?.night));
+  const activeWeatherId: WeatherId = opts?.weatherId ?? effWeather.id;
+  const weatherDef = WEATHERS[activeWeatherId] ?? WEATHERS.clear;
+  const affinity = checkBaitAffinity(
+    baitId,
+    opts?.zoneId ?? 1,
+    effWeather.isNightNow,
+    effWeather.isRainNow || Boolean(opts?.rain),
+    activeWeatherId,
+  );
   const goldenSpotActive = Boolean(getActiveGoldenSpotBuff(g, zoneForGolden.mapId, opts?.zoneId, now));
   const boatDef = getEquippedBoat(g);
+  const boatStats = getBoatStats(g);
+  const boatTotalRareBonus = opts?.onBoat ? boatDef.deepRareBonus + boatStats.boatRareUpgradeBonus : 0;
+  const boatTotalSizeBonus = opts?.onBoat ? boatDef.boatSizeBonus + boatStats.boatSizeUpgradeBonus : 0;
   const petBonus = getActivePetFishingBonuses(g);
   const roomBlessing = getActiveRoomBlessing(g, now);
   const blessingDef = roomBlessing ? ROOM_BLESSING_BY_ID[roomBlessing.kind] : null;
   const partyBonus = getPartyBonusSummary(opts?.partyMemberCount ?? 0);
+  const dailyBuff = getActiveDailyEventBuff(now);
+  const dailyRareBonus =
+    (dailyBuff.rareBonus ?? 0) +
+    (dailyBuff.featuredMapId && dailyBuff.featuredMapId === zoneForGolden.mapId
+      ? (dailyBuff.featuredMapRareBonus ?? 0)
+      : 0);
   const phase8RareBonus =
-    (opts?.onBoat ? boatDef.deepRareBonus : 0) +
+    boatTotalRareBonus +
     petBonus.rareBonus +
     (blessingDef?.rareBonus ?? 0) +
-    partyBonus.rareBonus;
-  const blessingBiteMult = blessingDef?.biteMult ?? 1.0;
+    partyBonus.rareBonus +
+    dailyRareBonus;
+  const blessingBiteMult = (blessingDef?.biteMult ?? 1.0) * (dailyBuff.biteMult ?? 1.0);
 
-  const castFast = 1 - Math.min(0.28, powerBonus * 0.28);
-  const hotspotFast = opts?.hotspot ? 0.72 : 1.0;
-  const goldenFast = goldenSpotActive ? 0.78 : 1.0;
-  const campfireFast = opts?.nearCampfire ? 0.85 : 1.0;
-  const totemFast = totem?.biteMult ?? 1.0;
-  // Nội tại Mùa Xuân: tăng 20% tốc độ cắn câu ban ngày!
-  const springDayFast = season.id === 'spring' && !opts?.night ? 0.8 : 1.0;
+  // Lực quăng ảnh hưởng thực tế: quăng quá yếu sát bờ (<0.35) chờ lâu hơn +35%, chuẩn Vạch Vàng (-18%)!
+  const weakCastSlow = (opts?.castPower ?? 0.65) < 0.35 ? 1.35 : 1.0;
+  const castFast = (1 - Math.min(0.18, powerBonus * 0.18)) * weakCastSlow;
+  const hotspotFast = opts?.deepHotspot ? 0.8 : opts?.hotspot ? 0.84 : 1.0;
+  const goldenFast = goldenSpotActive ? 0.86 : 1.0;
+  const campfireFast = opts?.nearCampfire ? 0.92 : 1.0;
+  // Nội tại Mùa Xuân: tăng 12% tốc độ cắn câu ban ngày!
+  const springDayFast = season.id === 'spring' && !opts?.night ? 0.88 : 1.0;
   // Buff món ăn Hải Sản 'bite' & Tiểu Sự Kiện
-  const foodBiteFast = 1 - Math.min(0.45, buffValue(g, 'bite', now));
+  const foodBiteFast = 1 - Math.min(0.28, buffValue(g, 'bite', now));
   const microFast = micro.active ? micro.event.biteMult : 1.0;
 
-  const raw = BITE_MIN_SEC + Math.random() * (14 - BITE_MIN_SEC);
+  const raw = BITE_MIN_SEC + Math.random() * (19.5 - BITE_MIN_SEC);
   const waitMs =
     Math.min(
       BITE_MAX_SEC,
       Math.max(
-        1.5,
+        3.4,
         raw *
           t.bite *
           bait.bite *
@@ -993,7 +1169,7 @@ export function spendBait(
           hotspotFast *
           goldenFast *
           campfireFast *
-          totemFast *
+          weatherDef.biteMult *
           blessingBiteMult *
           springDayFast *
           foodBiteFast *
@@ -1003,22 +1179,53 @@ export function spendBait(
       ),
     ) * 1000;
 
-  // Chỉ tính luck từ buff + hạng ngư thủ + powerBonus + baitAffinity + Phase 8 ở đây; hotspot/campfire/totem/combo/goldenSpot được cộng 1 lần trong rollFish!
+  // Chỉ tính luck từ buff + hạng ngư thủ + powerBonus + baitAffinity + Phase 8 ở đây; hotspot/campfire/combo/goldenSpot được cộng 1 lần trong rollFish!
   const careerRank = getAnglerCareerRank(g);
   const luck = buffValue(g, 'luck', now) + careerRank.current.luckBonus;
   const foodSize = buffValue(g, 'size', now);
   const phase8RareMult = 1 + phase8RareBonus;
-  const superMult = (bait.superRareMult ?? 1) * t.rare * (1 + luck) * affinity.rareMult * phase8RareMult;
+  const superMult = (bait.superRareMult ?? 1) * t.rare * (1 + luck) * affinity.rareMult * phase8RareMult * (1 + t.enchantMythicBonus);
+  // Sàn t.miss = 0.28 giúp cần/máy xịn giảm rõ rệt tỉ lệ rỉa hụt nhưng vẫn còn bất ngờ thực tế (~6%)
+  const effMissForEmpty = Math.max(0.28, t.miss);
   return {
-    rareMult: bait.rare * t.rare * (1 + luck + powerBonus * 0.25) * affinity.rareMult * phase8RareMult,
+    rareMult: bait.rare * t.rare * (1 + luck + powerBonus * 0.15) * affinity.rareMult * phase8RareMult,
     superRareMult: superMult,
-    sizeBonus: t.size + bait.size + luck + foodSize + powerBonus * 0.2 + (opts?.hotspot ? 0.12 : 0) + (goldenSpotActive ? 0.16 : 0),
+    sizeBonus:
+      t.size +
+      bait.size +
+      luck * 0.45 +
+      foodSize +
+      powerBonus * 0.1 +
+      boatTotalSizeBonus +
+      t.enchantCrownLuckBonus * 0.25 +
+      (opts?.deepHotspot ? 0.12 : opts?.hotspot ? 0.06 : 0) +
+      (goldenSpotActive ? 0.08 : 0),
     waitMs,
-    emptyBite: Math.random() < EMPTY_BITE * t.miss * (opts?.hotspot || goldenSpotActive ? 0.3 : 0.55),
+    emptyBite: Math.random() < EMPTY_BITE * effMissForEmpty * (opts?.hotspot || goldenSpotActive ? 0.58 : 0.92),
     miss: t.miss,
     baitAffinityLabel: affinity.matched ? affinity.label : undefined,
     goldenSpot: goldenSpotActive,
+    baitRarity: bait.rarity,
   };
+}
+
+/** 🌿 Nhận thưởng tái chế nhỏ khi vớt trúng Rong Rêu / Rác Dưới Đáy (và hao nhẹ 1 độ bền nếu vướng gỗ mục/dây neo nặng) */
+export function resolveSnagJunkCatch(
+  g: GameState,
+  junk: { name: string; emoji: string; gold: number; xp: number; shellChance: number; heavySnag?: boolean },
+): { gold: number; xp: number; bonusShell: number; rodWear?: RodWearOutcome | null } {
+  earnGold(g, junk.gold);
+  gainXp(g, junk.xp);
+  let bonusShell = 0;
+  if (Math.random() < junk.shellChance) {
+    bonusShell = 1;
+    earnShells(g, 1);
+  }
+  let rodWear: RodWearOutcome | null = null;
+  if (junk.heavySnag) {
+    rodWear = damageRodDurability(g, g.fishingGear.rod || 'rod_bamboo', 1);
+  }
+  return { gold: junk.gold, xp: junk.xp, bonusShell, rodWear };
 }
 
 /** cá to + cần yếu dễ đứt dây hơn */
@@ -1055,6 +1262,12 @@ export interface CatchResult {
   /** 🎫 Điểm & Xu Vé Sự Kiện vừa cộng thêm từ Derby / Frenzy / Timed Map / Điểm Hoàng Kim */
   eventPointsEarned?: number;
   eventTokensEarned?: number;
+  /** 🛡️ Trạng thái hao mòn / gãy vỡ cần câu & vật liệu rơi ra sau lượt kéo */
+  rodWear?: RodWearOutcome;
+  /** ⚙️ Trạng thái hao mòn / hỏng vỡ máy câu sau lượt kéo */
+  reelWear?: TackleWearOutcome;
+  /** 🎈 Trạng thái hao mòn / vỡ mất phao câu sau lượt kéo */
+  bobberWear?: TackleWearOutcome;
 }
 
 export interface ServerCatchResult {
@@ -1076,6 +1289,12 @@ export interface ServerCatchResult {
   speciesCount?: number;
   eventPointsEarned?: number;
   eventTokensEarned?: number;
+  /** 🛡️ Trạng thái hao mòn / gãy vỡ cần câu & vật liệu rơi ra sau lượt kéo */
+  rodWear?: RodWearOutcome;
+  /** ⚙️ Trạng thái hao mòn / hỏng vỡ máy câu sau lượt kéo */
+  reelWear?: TackleWearOutcome;
+  /** 🎈 Trạng thái hao mòn / vỡ mất phao câu sau lượt kéo */
+  bobberWear?: TackleWearOutcome;
 }
 
 function maybeDropEnchantRelic(
@@ -1085,9 +1304,9 @@ function maybeDropEnchantRelic(
   extraChance = 0,
 ): boolean {
   let chance = 0;
-  if (rarity === 'mythic' || rarity === 'legendary') chance = 0.35;
-  else if (rarity === 'epic' || hotspot) chance = 0.12;
-  chance = Math.min(0.85, chance + Math.max(0, extraChance));
+  if (rarity === 'mythic' || rarity === 'legendary') chance = 0.24;
+  else if (rarity === 'epic' || hotspot) chance = 0.07;
+  chance = Math.min(0.6, chance + Math.max(0, extraChance));
   if (chance > 0 && Math.random() < chance) {
     g.enchantRelics = Math.max(0, Math.floor(Number(g.enchantRelics) || 0)) + 1;
     return true;
@@ -1111,6 +1330,7 @@ export function catchFish(
     depth?: FishingDepthId;
     onBoat?: boolean;
     partyMemberCount?: number;
+    underTierGap?: number;
   },
   now: number = Date.now(),
 ): CatchResult {
@@ -1123,8 +1343,7 @@ export function catchFish(
   const isSuper = !!roll.isSuperRare || !!f.isSuperRare;
   const perfectHook = Boolean(roll.perfectHook);
   const hotspot = Boolean(roll.hotspot);
-  const enchant = getRodEnchant(g);
-  const totem = getActiveTotem(g, now);
+  const encBonus = getRodEnchantBonuses(g);
   const depthDef = FISHING_DEPTHS[roll.depth ?? g.selectedDepth ?? 'mid'] ?? FISHING_DEPTHS.mid;
 
   // Cập nhật Tinh Thông Từng Loài (★ / ★★ / ★★★)
@@ -1140,16 +1359,19 @@ export function catchFish(
   const comboState = incrementFishingCombo(g, now);
   const combo = getComboBonus(comboState.streak);
 
-  // Quay đột biến cá theo thứ tự ưu tiên (nebula > solar > golden > frost > crystal) + Phù phép + Vật Tổ + Món ăn + Mùa Đông + Thông Thạo + Tầng Nước + Sao Loài + Tiểu Sự Kiện
+  // Quay đột biến cá theo thứ tự ưu tiên (nebula > solar > golden > frost > crystal) + Phù phép đa dòng + Món ăn + Mùa Đông + Thông Thạo + Tầng Nước + Sao Loài + Tiểu Sự Kiện
   const masteryBuffs = getWorldMasteryBuffs(g, zone.mapId);
   const boatStats = getBoatStats(g);
   const micro = getActiveMicroEvent(now);
-  const winterMutBonus = season === 'winter' ? 0.28 : 0;
+  const catchWeather = getEffectiveWeather(zone.mapId, now, false);
+  const weatherMutBonus = Math.max(0, catchWeather.def.mutationMult - 1);
+  const winterMutBonus = season === 'winter' ? 0.16 : 0;
   const foodMutBonus = buffValue(g, 'mutation', now);
   const extraMutLuck =
     buffValue(g, 'luck', now) +
-    (roll.nearCampfire ? 0.1 : 0) +
+    (roll.nearCampfire ? 0.06 : 0) +
     winterMutBonus +
+    weatherMutBonus +
     foodMutBonus +
     masteryBuffs.mutationBonus +
     boatStats.nightMutationBonus +
@@ -1162,9 +1384,14 @@ export function catchFish(
   const roomBlessing = getActiveRoomBlessing(g, now);
   const blessingDef = roomBlessing ? ROOM_BLESSING_BY_ID[roomBlessing.kind] : null;
   const partyBonus = getPartyBonusSummary(roll.partyMemberCount ?? 0);
+  const dailyCatchBuff = getActiveDailyEventBuff(now);
   const phase8GoldMult = 1 + petBonus.sellBonus + (blessingDef?.goldBonus ?? 0) + partyBonus.goldBonus;
-  const phase8XpMult = 1 + (blessingDef?.xpBonus ?? 0);
-  const phase8MutLuck = petBonus.rareBonus * 0.5 + (blessingDef?.mutationBonus ?? 0);
+  const phase8XpMult = 1 + (blessingDef?.xpBonus ?? 0) + (dailyCatchBuff.xpBonus ?? 0);
+  const phase8MutLuck =
+    petBonus.rareBonus * 0.45 +
+    (blessingDef?.mutationBonus ?? 0) +
+    Math.max(0, (dailyCatchBuff.mutationMult ?? 1) - 1);
+  const rodUpgradeMut = getRodStatus(g).bonuses.mutationBonus;
 
   const mutation: FishMutationId | undefined =
     roll.mutation ??
@@ -1177,39 +1404,40 @@ export function catchFish(
         hotspot,
         goldenSpot: goldenSpotActive,
         comboStreak: comboState.streak,
-        luckBonus: extraMutLuck + (goldenSpotActive ? 0.35 : 0) + phase8MutLuck,
+        luckBonus: extraMutLuck + (goldenSpotActive ? 0.2 : 0) + phase8MutLuck + rodUpgradeMut,
       },
-      enchant,
-      totem,
+      encBonus.mutationMult,
     );
   const mutDef = mutation ? FISH_MUTATIONS[mutation] : null;
   const timedGoldMult = isTimedMap(zone.mapId) ? TIMED_MAPS_CONFIG[zone.mapId].goldMult : 1;
-  const enchantGoldMult = 1 + (enchant?.goldBonus ?? 0);
-  const totemGoldMult = 1 + (totem?.goldBonus ?? 0);
-  const enchantXpMult = 1 + (enchant?.xpBonus ?? 0);
+  const enchantGoldMult = 1 + encBonus.goldBonus;
+  const enchantXpMult = 1 + encBonus.xpBonus;
   const foodGoldMult = 1 + buffValue(g, 'gold', now);
   const foodXpMult = 1 + buffValue(g, 'xp', now);
   const cos = cosmeticBonus(g);
   const careerRankGold = getAnglerCareerRank(g).current.goldBonus;
-  const cosGoldMult = 1 + Math.min(0.45, cos.gold ?? 0) + careerRankGold;
-  const cosXpMult = 1 + Math.min(0.5, cos.xp ?? 0) + houseXpBonus(g);
-  const perfectMult = perfectHook ? 1.2 : 1;
+  const cosGoldMult = 1 + Math.min(0.35, cos.gold ?? 0) + careerRankGold;
+  const cosXpMult = 1 + Math.min(0.38, cos.xp ?? 0) + houseXpBonus(g);
+  const perfectMult = perfectHook ? 1.16 : 1;
+  const underTierXpMult = (roll.underTierGap ?? 0) >= 1 ? 1.2 : 1;
 
   g.stats.fish++;
+  bumpDailyCatches(g, now);
   if (perfectHook) {
     g.fishingStats = { ...(g.fishingStats ?? {}), perfectHooks: (g.fishingStats?.perfectHooks ?? 0) + 1 };
+    track(g, 'perfect');
   }
   track(g, 'fish');
   storyTrack(g, 'fish');
 
-  // cá càng to càng nhiều vàng thưởng & điểm đua top (kết hợp đầy đủ Perfect Hook + Combo + Món ăn + Trang phục + Phù phép + Vật Tổ)
-  const rawBonus = tier.mult > 1 ? f.price * (tier.mult - 1) : 0;
+  // cá càng to càng nhiều vàng thưởng & điểm đua top (kết hợp đầy đủ Perfect Hook + Combo + Món ăn + Trang phục + Phù phép đa dòng)
+  const rawBonus = tier.mult > 1 ? f.price * (tier.mult - 1) * 0.6 : 0;
   const bonus = Math.round(
-    rawBonus * perfectMult * combo.goldMult * timedGoldMult * enchantGoldMult * totemGoldMult * foodGoldMult * cosGoldMult * phase8GoldMult +
-      (perfectHook ? Math.max(18, f.price * 0.18) : 0),
+    rawBonus * perfectMult * combo.goldMult * timedGoldMult * enchantGoldMult * foodGoldMult * cosGoldMult * phase8GoldMult +
+      (perfectHook ? Math.max(12, f.price * 0.12) : 0),
   );
   if (bonus > 0) earnGold(g, bonus);
-  const regMult = g.weeklyTournament?.weekKey === g.fishing.week.key && g.weeklyTournament.registered ? 1.15 : 1;
+  const regMult = g.weeklyTournament?.weekKey === g.fishing.week.key && g.weeklyTournament.registered ? 1.1 : 1;
   const points = Math.round(
     f.price *
       tier.mult *
@@ -1233,29 +1461,34 @@ export function catchFish(
     }
   }
 
-  // Giá bán khi bán đổi ra Vàng (tính sẵn enchantGoldMult & Sao Tinh Thông Loài lúc câu để chống đổi cần khi bán!)
-  const priceGold = Math.round(
-    f.price *
-      tier.mult *
-      (0.8 + (roll.cm / f.cm[0]) * 0.2) *
-      (mutDef ? mutDef.priceMult : 1) *
-      timedGoldMult *
-      totemGoldMult *
-      enchantGoldMult *
-      foodGoldMult *
-      phase8GoldMult *
-      (1 + starInfo.goldBonus),
-  );
-  let priceGems = f.gemPrice ? Math.round(f.gemPrice * tier.mult) : undefined;
-  if (!priceGems && tier.name === 'Khổng lồ' && f.rare) {
-    priceGems = 2; // Thưởng THÊM +2 Kim Cương KÈM theo toàn bộ Vàng khi bán!
-  }
-
   // Thưởng XP Ngư Thủ mỗi lần câu thành công
   const rawRarity = FISH_SPECIES_BY_ID[f.id]?.rarity;
   const spRarity: CaughtFish['rarity'] | undefined = rawRarity === 'uncommon' ? 'common' : rawRarity;
   const resolvedRarity: CaughtFish['rarity'] =
     spRarity ?? (isSuper ? 'mythic' : f.rare ? (f.price > 400 ? 'epic' : 'rare') : 'common');
+
+  // Giá bán khi bán đổi ra Vàng (nén mềm phần nhân chồng chéo > 2.2× để kinh tế ổn định)
+  const rawPriceStack =
+    timedGoldMult *
+    enchantGoldMult *
+    foodGoldMult *
+    phase8GoldMult *
+    (1 + starInfo.goldBonus);
+  const priceStackMult = rawPriceStack <= 2.2 ? rawPriceStack : 2.2 + Math.log1p(rawPriceStack - 2.2) * 0.85;
+  const priceGold = Math.round(
+    f.price *
+      tier.mult *
+      (0.8 + (roll.cm / f.cm[0]) * 0.2) *
+      (mutDef ? mutDef.priceMult : 1) *
+      priceStackMult,
+  );
+  let priceGems = f.gemPrice ? Math.round(f.gemPrice * tier.mult) : undefined;
+  if (!priceGems && tier.name === 'Khổng lồ' && (resolvedRarity === 'epic' || resolvedRarity === 'legendary' || resolvedRarity === 'mythic')) {
+    priceGems = 1; // Thưởng THÊM +1 Kim Cương cho cá Sử Thi+ cỡ Khổng Lồ!
+  }
+
+  if (resolvedRarity !== 'common') track(g, 'rare_fish');
+  if (mutation) trackDailyEventMission(g, 'mutation', 1, now);
   const fishXp = Math.max(
     8,
     Math.round(
@@ -1265,7 +1498,8 @@ export function catchFish(
         foodXpMult *
         cosXpMult *
         phase8XpMult *
-        perfectMult,
+        perfectMult *
+        underTierXpMult,
     ),
   );
   gainXp(g, fishXp);
@@ -1273,8 +1507,64 @@ export function catchFish(
   // Rơi thưởng Cổ Vật Phù Phép trên cá quý / điểm sủi bọt (+ kỹ năng bị động Thú Cưng Tiến Hóa)
   const relicDropped = maybeDropEnchantRelic(g, resolvedRarity, hotspot, petBonus.chestBonus);
 
-  // Vương miện kích thước (King / Mini Crown)
-  const crown = computeFishCrown(f.id, roll.cm);
+  // 🛡️ Tiêu hao độ bền Cần Câu, Máy Câu & Phao Câu + rơi thưởng Vật liệu / Nhiên liệu cải tiến!
+  const usedRodId = g.fishingGear.rod || 'rod_bamboo';
+  const usedReelId = g.fishingGear.reel || 'reel_wood';
+  const usedBobberId = g.fishingGear.bobber || 'bobber_classic';
+  const matDrop = maybeDropRodMaterial(g, usedRodId, resolvedRarity);
+  const wearMult = dailyCatchBuff.durabilityWearMult ?? 1;
+  const scaleWear = (rawW: number) => {
+    if (wearMult >= 1) return rawW;
+    const scaled = rawW * wearMult;
+    const floorVal = Math.floor(scaled);
+    return floorVal + (Math.random() < scaled - floorVal ? 1 : 0);
+  };
+  const durabilityGuarded = encBonus.durabilityGuardChance > 0 && Math.random() < encBonus.durabilityGuardChance;
+  const rodWearAmt = durabilityGuarded ? 0 : scaleWear(wearForFishRarity(resolvedRarity));
+  const reelWearAmt = scaleWear(wearReelForFishRarity(resolvedRarity));
+  const bobberWearAmt = scaleWear(wearBobberForFishRarity(resolvedRarity));
+  const rodWear =
+    rodWearAmt > 0
+      ? damageRodDurability(g, usedRodId, rodWearAmt)
+      : {
+          rodId: usedRodId,
+          rodName: ROD_BY_ID[usedRodId]?.name ?? usedRodId,
+          lost: 0,
+          curDur: getRodStatus(g, usedRodId).curDur,
+          maxDur: getRodStatus(g, usedRodId).maxDur,
+          pct: getRodStatus(g, usedRodId).pct,
+          broken: false,
+        };
+  const reelWear =
+    reelWearAmt > 0
+      ? damageReelDurability(g, usedReelId, reelWearAmt)
+      : {
+          kind: 'reel' as const,
+          itemId: usedReelId,
+          itemName: REEL_BY_ID[usedReelId]?.name ?? usedReelId,
+          lost: 0,
+          curDur: getReelStatus(g, usedReelId).curDur,
+          maxDur: getReelStatus(g, usedReelId).maxDur,
+          pct: getReelStatus(g, usedReelId).pct,
+          broken: false,
+        };
+  const bobberWear =
+    bobberWearAmt > 0
+      ? damageBobberDurability(g, usedBobberId, bobberWearAmt)
+      : {
+          kind: 'bobber' as const,
+          itemId: usedBobberId,
+          itemName: BOBBER_BY_ID[usedBobberId]?.name ?? usedBobberId,
+          lost: 0,
+          curDur: getBobberStatus(g, usedBobberId).curDur,
+          maxDur: getBobberStatus(g, usedBobberId).maxDur,
+          pct: getBobberStatus(g, usedBobberId).pct,
+          broken: false,
+        };
+  if (matDrop) rodWear.materialDrop = matDrop;
+
+  // Vương miện kích thước (King / Mini Crown — hưởng chỉ số VIP Khí Vận Vương Miện!)
+  const crown = computeFishCrown(f.id, roll.cm, encBonus.crownLuckBonus);
   const crownIsNew = recordFishCrown(g, f.id, crown);
 
   // Thêm vào Kho Cá cá nhân (tự động khóa cá Thần Thoại, Đột Biến & Vương Miện Vàng)
@@ -1319,7 +1609,7 @@ export function catchFish(
 
   // Vớt Chai Thư Đại Dương (nhân theo Tầng Nước depthDef.bottleMult!) & Giải mã Bản Đồ Kho Báu nếu đúng vùng!
   const treasureClaimed = maybeClaimActiveTreasureMap(g, zoneId);
-  const bottleRes = rollBottleDiscovery(g, zoneId, Math.min(0.45, (hotspot ? 0.14 : 0.075) * depthDef.bottleMult), now);
+  const bottleRes = rollBottleDiscovery(g, zoneId, Math.min(0.28, (hotspot ? 0.09 : 0.045) * depthDef.bottleMult), now);
 
   // Cập nhật Giải Đấu Câu Cá Theo Giờ
   const derbyUpdated = advanceDerbyProgress(g, caughtItem, now);
@@ -1332,28 +1622,28 @@ export function catchFish(
   const inDerby = getHourlyDerby(now).active;
   const inTimed = isTimedMap(zone.mapId);
   if (inDerby) {
+    eventPointsEarned += 6;
+    eventTokensEarned += 1;
+  }
+  if (inFrenzy) {
+    eventPointsEarned += 8;
+    eventTokensEarned += 2;
+  }
+  if (inTimed) {
     eventPointsEarned += 10;
     eventTokensEarned += 2;
   }
-  if (inFrenzy) {
-    eventPointsEarned += 15;
-    eventTokensEarned += 3;
-  }
-  if (inTimed) {
-    eventPointsEarned += 18;
-    eventTokensEarned += 4;
-  }
   if (goldenSpotActive) {
-    eventPointsEarned += 20;
-    eventTokensEarned += 4;
+    eventPointsEarned += 12;
+    eventTokensEarned += 2;
   }
   if (eventPointsEarned > 0) {
     if (resolvedRarity === 'mythic' || resolvedRarity === 'legendary') {
-      eventPointsEarned += 20;
-      eventTokensEarned += 4;
+      eventPointsEarned += 14;
+      eventTokensEarned += 3;
     } else if (resolvedRarity === 'epic') {
-      eventPointsEarned += 8;
-      eventTokensEarned += 2;
+      eventPointsEarned += 5;
+      eventTokensEarned += 1;
     }
     grantEventProgress(g, eventPointsEarned, eventTokensEarned, now);
   }
@@ -1361,7 +1651,12 @@ export function catchFish(
   // Kiểm tra bứt phá thứ hạng Top 1-5 Bảng Câu Cá để nhận và chuyển giao danh hiệu
   const newRank = playerRank(g, now, 'fish');
   let rankOvertake: FishOvertakeInfo | undefined;
-  if (newRank >= 1 && newRank <= TOP_TITLE_COUNT && (prevRank === 0 || newRank < prevRank)) {
+  if (
+    newRank >= 1 &&
+    newRank <= TOP_TITLE_COUNT &&
+    meetsTopTitleThreshold(g, 'fish', newRank) &&
+    (prevRank === 0 || newRank < prevRank)
+  ) {
     const tId = topTitleId('fish', newRank);
     rankOvertake = { oldRank: prevRank, newRank, title: TITLE_BY_ID[tId] };
     g.titles.active = tId;
@@ -1369,21 +1664,23 @@ export function catchFish(
   syncTopTitles(g, now);
 
   const titles = checkFishTitles(g, { id: f.id, cm: roll.cm, tier: sizeTierOf(roll.pct), titleReward: f.titleReward });
-  grantPrestigeCatchTitles(g, zone.mapId, mutation, titles);
+  grantPrestigeCatchTitles(g, zone.mapId, resolvedRarity, mutation, titles);
 
   // Tự động lưu Khoảnh Khắc Vinh Danh vào Album
   const newMoment = maybeRecordCatchMoment(g, caughtItem, prevBestCm, record, now);
 
   const mutTag = mutDef ? ` · ${mutDef.emoji} ${mutDef.shortName} (×${mutDef.priceMult})` : '';
   const perfectTag = perfectHook ? ' · ⚡ HOÀN HẢO!' : '';
+  const underTierTag = (roll.underTierGap ?? 0) >= 1 ? ' · 🔥 VƯỢT CẤP (+20% XP)' : '';
   const relicTag = relicDropped ? ' · 🔮 +1 Cổ Vật!' : '';
   const crownTag = crown === 'king' ? ' · 👑 VƯƠNG MIỆN VÀNG!' : crown === 'mini' ? ' · 🎀 TÍ HON!' : '';
+  const durGuardTag = durabilityGuarded ? ' · 💎 Bất Hoại!' : '';
   const bottleTag = bottleRes ? ` · 🍾 Chai Thư "${bottleRes.bottle.title}"!` : '';
   const treasureTag = treasureClaimed ? ` · ${treasureClaimed.msg}` : '';
-  let msg = `🎣 ${tier.emoji} ${f.name} ${tier.name} ${roll.cm}cm (${caughtItem.kg}kg)${crownTag}${mutTag}${perfectTag}${relicTag}${bottleTag}${treasureTag} · +${points} điểm${bonus ? ` · +🪙${fmt(bonus)}` : ''}${record ? ' · 🏅 KỶ LỤC MỚI!' : ''}`;
+  let msg = `🎣 ${tier.emoji} ${f.name} ${tier.name} ${roll.cm}cm (${caughtItem.kg}kg)${crownTag}${mutTag}${perfectTag}${underTierTag}${durGuardTag}${relicTag}${bottleTag}${treasureTag} · +${points} điểm${bonus ? ` · +🪙${fmt(bonus)}` : ''}${record ? ' · 🏅 KỶ LỤC MỚI!' : ''}`;
   if (isSuper) {
-    msg = `🌟 HUYỀN THOẠI CỰC PHẨM! Bạn vừa câu được ${f.emoji} ${f.name} ${roll.cm}cm${mutTag}${relicTag} tại ${zone.name}! (+💎50 Kim Cương)`;
-    g.gems += 50;
+    msg = `🌟 HUYỀN THOẠI CỰC PHẨM! Bạn vừa câu được ${f.emoji} ${f.name} ${roll.cm}cm${mutTag}${relicTag} tại ${zone.name}! (+💎30 Kim Cương)`;
+    g.gems += 30;
   }
 
   return {
@@ -1409,6 +1706,9 @@ export function catchFish(
     speciesCount: nextSpeciesCount,
     eventPointsEarned: eventPointsEarned || undefined,
     eventTokensEarned: eventTokensEarned || undefined,
+    rodWear,
+    reelWear,
+    bobberWear,
   };
 }
 
@@ -1428,11 +1728,17 @@ export function sellFish(
   let gems = 0;
   const bonusTags: string[] = [];
   const calc = effectiveFishSellGold(fish, now, g);
+  const tidePct = Math.round((getGoldenTideStatus(now).sellMult - 1) * 100);
   if (calc.finalGold > 0) {
     gold = calc.finalGold;
     earnGold(g, gold);
-    if (calc.goldenTideActive) bonusTags.push('Triều Vàng +35%');
-    if (calc.autumnBonus) bonusTags.push('Mùa Thu +25%');
+    track(g, 'sell', gold);
+    if (calc.goldenTideActive) bonusTags.push(`Triều Vàng +${tidePct}%`);
+    if (calc.autumnBonus) bonusTags.push('Mùa Thu +12%');
+    const dailyEv = getTodayDailyEvent(now);
+    if ((dailyEv.buff.sellBonus ?? 0) > 0) {
+      bonusTags.push(`${dailyEv.emoji} ${dailyEv.weekdayLabel} +${Math.round((dailyEv.buff.sellBonus ?? 0) * 100)}%`);
+    }
     if (calc.hotFishMult > 1) bonusTags.push(`🔥 HOT ×${calc.hotFishMult}`);
   }
   if (fish.priceGems && fish.priceGems > 0) {
@@ -1505,7 +1811,10 @@ export function sellAllUnlockedFish(
   }
 
   g.fishing.fishBag = remaining;
-  if (totalGold > 0) earnGold(g, totalGold);
+  if (totalGold > 0) {
+    earnGold(g, totalGold);
+    track(g, 'sell', totalGold);
+  }
   if (totalGems > 0) g.gems += totalGems;
 
   // Dọn sạch dư thừa trong inventory và chest cho các con cá vừa bán
@@ -1520,8 +1829,9 @@ export function sellAllUnlockedFish(
     }
   }
 
+  const tidePct = Math.round((tide.sellMult - 1) * 100);
   let rewardStr = '';
-  if (totalGold > 0) rewardStr += `+🪙${fmt(totalGold)} Vàng${tide.active ? ' (Triều Vàng +35%)' : ''}`;
+  if (totalGold > 0) rewardStr += `+🪙${fmt(totalGold)} Vàng${tide.active ? ` (Triều Vàng +${tidePct}%)` : ''}`;
   if (totalGems > 0) rewardStr += `${rewardStr ? ' và ' : ''}+💎${fmt(totalGems)} Kim Cương`;
 
   return { soldCount, gold: totalGold, gems: totalGems, msg: `Đã bán thành công ${soldCount} con cá, thu về ${rewardStr}!` };
@@ -1546,28 +1856,32 @@ export function equipRod(g: GameState, id: string): string {
 }
 
 export interface BoxResult {
-  kind: 'shells' | 'rod';
-  /** Số 🐚 Sò Biển nhận được (1..5 khi kind === 'shells', hoặc Sò hoàn khi trùng cần vĩnh viễn) */
+  kind: 'shells' | 'rod' | 'reel' | 'bobber';
+  /** Nhóm hộp đã mở: cần / máy / phao */
+  gearKind?: GearBoxKind;
+  /** Số 🐚 Sò Biển nhận được (1..5 khi kind === 'shells', hoặc Sò hoàn khi trùng vật phẩm vĩnh viễn) */
   shells: number;
   /** Cần câu rơi ra (có mặt khi kind === 'rod') */
   rod?: RodDef;
-  /** True khi rơi trực tiếp Cần Vĩnh Viễn */
+  /** Máy câu rơi ra (có mặt khi kind === 'reel') */
+  reel?: ReelDef;
+  /** Phao câu rơi ra (có mặt khi kind === 'bobber') */
+  bobber?: BobberDef;
+  /** True khi rơi trực tiếp Trang bị Vĩnh Viễn */
   isPermanent: boolean;
-  /** True nếu Cần Vĩnh Viễn được kích hoạt từ 🌟 Bùng Nổ Khí Vận (100/100) */
-  fromResonance?: boolean;
   dup: boolean;
   gold: number;
   duration: DurationRoll;
   status: DurationStatus;
-  /** Điểm Khí Vận Thần Ngư sau lượt mở này (0..100) */
-  resonanceAfter?: number;
+  /** Vật phẩm hồi độ bền hiếm rớt kèm cùng 🐚 Sò Biển (nếu may mắn nổ drop) */
+  repairDrop?: GachaRepairDrop;
 }
 
 /**
- * Mở Hộp Cần Câu:
+ * Mở Hộp Cần Câu (Thuần Ngẫu Nhiên — Không Khí Vận / Không Bảo Hiểm):
  * - Không bao giờ tạo cần có hạn ngày (1d/3d/7d).
- * - Rơi 🐚 ×1–×5 Sò Biển (+ tích lũy 🌟 Khí Vận Thần Ngư 0→100) HOẶC rơi thẳng ♾️ Cần Vĩnh Viễn cực hiếm!
- * - Khi Khí Vận đạt 100/100 → 🌟 Bùng Nổ Khí Vận: chắc chắn nổ 1 Cần Vĩnh Viễn theo tỉ lệ phẩm của hộp & đặt lại 0.
+ * - Quay 1 lượt duy nhất theo bảng tỉ lệ nổ thẳng từng bậc (`permChanceByRarity`) — cần càng VIP tỉ lệ càng thấp!
+ * - Không trúng cần → rơi 🐚 ×1–×5 Sò Biển + cơ hội rớt kèm Đá Sửa Bền.
  * - Trùng Cần Vĩnh Viễn đã sở hữu → hoàn thưởng 🐚 Sò Biển tương ứng phẩm cấp.
  */
 export function openRodBox(g: GameState, boxId: string): BoxResult {
@@ -1579,84 +1893,68 @@ export function openRodBox(g: GameState, boxId: string): BoxResult {
 
   const cfg = getRodShellBoxConfig(box.id);
 
-  // 1. Quay bậc phẩm cấp từ tỉ lệ của hộp
-  const oddsEntries = Object.entries(box.odds) as [RodRarity, number][];
-  const oddsTotal = oddsEntries.reduce((s, [, p]) => s + p, 0) || 1;
-  let r = Math.random() * oddsTotal;
-  let rarity: RodRarity = oddsEntries[0]?.[0] ?? 'N';
-  for (const [k, p] of oddsEntries) {
-    r -= p;
-    if (r <= 0) {
-      rarity = k;
-      break;
-    }
-  }
+  // Quay 1 lượt duy nhất (Pure Single-Roll RNG) theo tỉ lệ nổ thẳng từng bậc hiếm
+  const hitRarity = rollDirectGearRarity(cfg.permChanceByRarity);
 
-  // 2. Kiểm tra Bùng Nổ Khí Vận (100/100) hoặc tỉ lệ cực hiếm rơi thẳng Cần Vĩnh Viễn
-  const fromResonance = (g.rodBoxResonance ?? 0) >= RESONANCE_MAX;
-  const permChance = cfg.permChanceByRarity[rarity] ?? 0;
-  const wonPerm = fromResonance || Math.random() < permChance;
-
-  if (wonPerm) {
-    const pool = RODS.filter((x) => x.rarity === rarity && x.id !== 'rod_bamboo');
+  if (hitRarity) {
+    const pool = RODS.filter((x) => x.rarity === hitRarity && x.id !== 'rod_bamboo');
     const fallbackPool = RODS.filter((x) => x.id !== 'rod_bamboo');
     const chosenPool = pool.length > 0 ? pool : fallbackPool;
-    const rod = chosenPool[Math.floor(Math.random() * chosenPool.length)];
+    const rod = pickWeightedByVipTier(chosenPool);
 
-    g.rodBoxResonance = 0;
     if (g.itemExpiry) delete g.itemExpiry[rod.id];
 
     const wasOwned = g.fishingGear.rods.includes(rod.id);
     if (wasOwned) {
       const bonusShells = cfg.dupPermShells[rod.rarity] ?? DUP_PERM_ROD_SHELLS[rod.rarity] ?? 5;
       earnShells(g, bonusShells);
+      const repairDrop = rollGachaRepairDrop(g, box.id);
       return {
         kind: 'rod',
+        gearKind: 'rod',
         shells: bonusShells,
         rod,
         isPermanent: true,
-        fromResonance,
         dup: true,
         gold: 0,
         duration: 'perm',
         status: 'dup_perm',
-        resonanceAfter: 0,
+        repairDrop,
       };
     }
 
     g.fishingGear.rods.push(rod.id);
+    initFreshRodDurability(g, rod.id);
     addToHotbar(g, rod.id, false);
     return {
       kind: 'rod',
+      gearKind: 'rod',
       shells: 0,
       rod,
       isPermanent: true,
-      fromResonance,
       dup: false,
       gold: 0,
       duration: 'perm',
       status: 'new',
-      resonanceAfter: 0,
     };
   }
 
-  // 3. Không nổ cần vĩnh viễn → rơi 🐚 Sò Biển (cứng tối đa ×5 mỗi lượt) + tích lũy Khí Vận
+  // Không nổ cần → rơi 🐚 Sò Biển (cứng tối đa ×5 mỗi lượt) + có cơ hội rớt kèm vật phẩm hồi độ bền
   const shells = rollShellAmount(box.id);
   earnShells(g, shells);
-  const nextRes = Math.min(RESONANCE_MAX, (g.rodBoxResonance ?? 0) + cfg.resonanceGain);
-  g.rodBoxResonance = nextRes;
+  const repairDrop = rollGachaRepairDrop(g, box.id);
 
   return {
     kind: 'shells',
+    gearKind: 'rod',
     shells,
     rod: undefined,
     isPermanent: false,
-    fromResonance: false,
     dup: false,
     gold: 0,
     duration: 'perm',
     status: 'new',
-    resonanceAfter: nextRes,
+    repairDrop,
   };
 }
 
@@ -1670,11 +1968,223 @@ export function exchangeRodWithShells(g: GameState, rodId: string): string {
 
   spendShells(g, entry.costShells);
   g.fishingGear.rods.push(rodId);
+  initFreshRodDurability(g, rodId);
   if (g.itemExpiry) delete g.itemExpiry[rodId];
   g.fishingGear.rod = rodId;
   addToHotbar(g, rodId, true);
 
   return `🐚 Đã đổi Vĩnh Viễn ${rod.emoji} ${rod.name} (-${fmt(entry.costShells)} Sò) & trang bị ngay!`;
+}
+
+/**
+ * Mở Hộp Máy Câu (Thuần Ngẫu Nhiên — Không Khí Vận / Không Bảo Hiểm):
+ * - Quay 1 lượt duy nhất theo tỉ lệ nổ thẳng từng bậc (`permChanceByRarity`) — máy càng VIP tỉ lệ càng thấp.
+ * - Không trúng máy → rơi 🐚 ×1–×5 Sò Biển + cơ hội Đá Sửa Bền.
+ * - Trùng Máy Câu đã sở hữu → hoàn thưởng 🐚 Sò Biển theo bậc hiếm.
+ */
+export function openReelBox(g: GameState, boxId: string): BoxResult {
+  migrateShellRodState(g);
+  const box = REEL_BOXES.find((b) => b.id === boxId);
+  if (!box) fail('Không có hộp máy câu này');
+  if (box.gems) spendGems(g, box.gems);
+  else spendGold(g, box.price);
+
+  const cfg = getGearShellBoxConfig(box.id);
+  const hitRarity = rollDirectGearRarity(cfg.permChanceByRarity);
+
+  if (hitRarity) {
+    const pool = REELS.filter((x) => x.rarity === hitRarity && !x.starter);
+    const fallbackPool = REELS.filter((x) => !x.starter);
+    const chosenPool = pool.length > 0 ? pool : fallbackPool;
+    const reel = pickWeightedByVipTier(chosenPool);
+
+    if (!g.fishingGear.reels) g.fishingGear.reels = ['reel_wood'];
+
+    const wasOwned = g.fishingGear.reels.includes(reel.id);
+    if (wasOwned) {
+      const bonusShells = cfg.dupPermShells[reel.rarity] ?? DUP_PERM_ROD_SHELLS[reel.rarity] ?? 5;
+      earnShells(g, bonusShells);
+      const repairDrop = rollGachaRepairDrop(g, box.id);
+      return {
+        kind: 'reel',
+        gearKind: 'reel',
+        shells: bonusShells,
+        reel,
+        isPermanent: true,
+        dup: true,
+        gold: 0,
+        duration: 'perm',
+        status: 'dup_perm',
+        repairDrop,
+      };
+    }
+
+    g.fishingGear.reels.push(reel.id);
+    initFreshReelDurability(g, reel.id);
+    return {
+      kind: 'reel',
+      gearKind: 'reel',
+      shells: 0,
+      reel,
+      isPermanent: true,
+      dup: false,
+      gold: 0,
+      duration: 'perm',
+      status: 'new',
+    };
+  }
+
+  const shells = rollShellAmount(box.id);
+  earnShells(g, shells);
+  const repairDrop = rollGachaRepairDrop(g, box.id);
+
+  return {
+    kind: 'shells',
+    gearKind: 'reel',
+    shells,
+    isPermanent: false,
+    dup: false,
+    gold: 0,
+    duration: 'perm',
+    status: 'new',
+    repairDrop,
+  };
+}
+
+/** Mở nhiều Hộp Máy Câu cùng lúc (kiểm tra đủ tài nguyên trước khi mở) */
+export function openReelBoxMany(g: GameState, boxId: string, n: number): BoxResult[] {
+  const count = Math.max(1, Math.min(50, Math.floor(n)));
+  const box = REEL_BOXES.find((b) => b.id === boxId);
+  if (!box) fail('Không có hộp máy câu này');
+  if (box.gems ? g.gems < box.gems * count : g.gold < box.price * count) {
+    fail(`Không đủ ${box.gems ? 'kim cương' : 'vàng'} để mở ${count} hộp máy câu`);
+  }
+  return Array.from({ length: count }, () => openReelBox(g, boxId));
+}
+
+/** Đổi Máy Câu tuyển chọn Vĩnh Viễn bằng 🐚 Sò Biển */
+export function exchangeReelWithShells(g: GameState, reelId: string): string {
+  migrateShellRodState(g);
+  const entry = SHELL_EXCHANGE_REEL_BY_ID[reelId];
+  const reel = REEL_BY_ID[reelId];
+  if (!entry || !reel) fail('Máy câu này là Độc Quyền Hộp Quà — không thể đổi bằng 🐚 Sò Biển!');
+  if (!g.fishingGear.reels) g.fishingGear.reels = ['reel_wood'];
+  if (g.fishingGear.reels.includes(reelId)) fail('Bạn đã sở hữu Vĩnh Viễn máy câu này rồi!');
+
+  spendShells(g, entry.costShells);
+  g.fishingGear.reels.push(reelId);
+  initFreshReelDurability(g, reelId);
+  g.fishingGear.reel = reelId;
+  return `🐚 Đã đổi Vĩnh Viễn ⚙️ ${reel.name} (-${fmt(entry.costShells)} Sò) & trang bị ngay!`;
+}
+
+/**
+ * Mở Hộp Phao Câu (Thuần Ngẫu Nhiên — Không Khí Vận / Không Bảo Hiểm):
+ * - Quay 1 lượt duy nhất theo tỉ lệ nổ thẳng từng bậc (`permChanceByRarity`) — phao càng VIP tỉ lệ càng thấp.
+ * - Không trúng phao → rơi 🐚 ×1–×5 Sò Biển + cơ hội Đá Sửa Bền.
+ * - Trùng Phao Câu đã sở hữu → hoàn thưởng 🐚 Sò Biển theo bậc hiếm.
+ */
+export function openBobberBox(g: GameState, boxId: string): BoxResult {
+  migrateShellRodState(g);
+  const box = BOBBER_BOXES.find((b) => b.id === boxId);
+  if (!box) fail('Không có hộp phao câu này');
+  if (box.gems) spendGems(g, box.gems);
+  else spendGold(g, box.price);
+
+  const cfg = getGearShellBoxConfig(box.id);
+  const hitRarity = rollDirectGearRarity(cfg.permChanceByRarity);
+
+  if (hitRarity) {
+    const pool = BOBBERS.filter((x) => x.rarity === hitRarity && !x.starter && !x.craftOnly);
+    const fallbackPool = BOBBERS.filter((x) => !x.starter && !x.craftOnly);
+    const chosenPool = pool.length > 0 ? pool : fallbackPool;
+    const bobber = pickWeightedByVipTier(chosenPool);
+
+    if (!g.fishingGear.bobbers) g.fishingGear.bobbers = ['bobber_classic', 'bobber_gourd'];
+
+    const wasOwned = g.fishingGear.bobbers.includes(bobber.id);
+    if (wasOwned) {
+      const bonusShells = cfg.dupPermShells[bobber.rarity] ?? DUP_PERM_ROD_SHELLS[bobber.rarity] ?? 5;
+      earnShells(g, bonusShells);
+      const repairDrop = rollGachaRepairDrop(g, box.id);
+      return {
+        kind: 'bobber',
+        gearKind: 'bobber',
+        shells: bonusShells,
+        bobber,
+        isPermanent: true,
+        dup: true,
+        gold: 0,
+        duration: 'perm',
+        status: 'dup_perm',
+        repairDrop,
+      };
+    }
+
+    g.fishingGear.bobbers.push(bobber.id);
+    initFreshBobberDurability(g, bobber.id);
+    return {
+      kind: 'bobber',
+      gearKind: 'bobber',
+      shells: 0,
+      bobber,
+      isPermanent: true,
+      dup: false,
+      gold: 0,
+      duration: 'perm',
+      status: 'new',
+    };
+  }
+
+  const shells = rollShellAmount(box.id);
+  earnShells(g, shells);
+  const repairDrop = rollGachaRepairDrop(g, box.id);
+
+  return {
+    kind: 'shells',
+    gearKind: 'bobber',
+    shells,
+    isPermanent: false,
+    dup: false,
+    gold: 0,
+    duration: 'perm',
+    status: 'new',
+    repairDrop,
+  };
+}
+
+/** Mở nhiều Hộp Phao Câu cùng lúc */
+export function openBobberBoxMany(g: GameState, boxId: string, n: number): BoxResult[] {
+  const count = Math.max(1, Math.min(50, Math.floor(n)));
+  const box = BOBBER_BOXES.find((b) => b.id === boxId);
+  if (!box) fail('Không có hộp phao câu này');
+  if (box.gems ? g.gems < box.gems * count : g.gold < box.price * count) {
+    fail(`Không đủ ${box.gems ? 'kim cương' : 'vàng'} để mở ${count} hộp phao câu`);
+  }
+  return Array.from({ length: count }, () => openBobberBox(g, boxId));
+}
+
+/** Đổi Phao Câu tuyển chọn Vĩnh Viễn bằng 🐚 Sò Biển */
+export function exchangeBobberWithShells(g: GameState, bobberId: string): string {
+  migrateShellRodState(g);
+  const entry = SHELL_EXCHANGE_BOBBER_BY_ID[bobberId];
+  const bobber = BOBBER_BY_ID[bobberId];
+  if (!entry || !bobber) fail('Phao câu này là Độc Quyền Hộp Quà hoặc Lò Rèn — không thể đổi bằng 🐚 Sò Biển!');
+  if (!g.fishingGear.bobbers) g.fishingGear.bobbers = ['bobber_classic', 'bobber_gourd'];
+  if (g.fishingGear.bobbers.includes(bobberId)) fail('Bạn đã sở hữu Vĩnh Viễn phao câu này rồi!');
+
+  spendShells(g, entry.costShells);
+  g.fishingGear.bobbers.push(bobberId);
+  initFreshBobberDurability(g, bobberId);
+  g.fishingGear.bobber = bobberId;
+  return `🐚 Đã đổi Vĩnh Viễn 🎈 ${bobber.name} (-${fmt(entry.costShells)} Sò) & trang bị ngay!`;
+}
+
+/** Bộ điều phối mở hộp chung theo từng loại trang bị (Cần / Máy / Phao) */
+export function openGearBoxMany(g: GameState, kind: GearBoxKind, boxId: string, n: number): BoxResult[] {
+  if (kind === 'reel') return openReelBoxMany(g, boxId, n);
+  if (kind === 'bobber') return openBobberBoxMany(g, boxId, n);
+  return openRodBoxMany(g, boxId, n);
 }
 
 export function buyBait(g: GameState, id: string): string {
@@ -1686,23 +2196,31 @@ export function buyBait(g: GameState, id: string): string {
   return `Đã mua ${ITEMS[id]?.emoji ?? '🪱'} ${ITEMS[id]?.name ?? b.name} ×${b.qty}`;
 }
 
-/** Hộp mồi may mắn — rẻ, ra ngẫu nhiên nhiều loại */
-export function buyBaitBox(g: GameState): string {
-  spendGold(g, BAIT_BOX.price);
-  const n = BAIT_BOX.min + Math.floor(Math.random() * (BAIT_BOX.max - BAIT_BOX.min + 1));
+/** Hộp mồi may mắn — mở 1 hoặc nhiều hộp cùng lúc */
+export function buyBaitBoxMany(g: GameState, count = 1): string {
+  const nBoxes = Math.max(1, Math.min(20, Math.floor(count)));
+  spendGold(g, BAIT_BOX.price * nBoxes);
   const got: Record<string, number> = {};
-  for (let i = 0; i < n; i++) {
-    let r = Math.random();
-    for (const [id, p] of Object.entries(BAIT_BOX.odds)) {
-      r -= p;
-      if (r <= 0) {
-        got[id] = (got[id] ?? 0) + 1;
-        break;
+  for (let boxIdx = 0; boxIdx < nBoxes; boxIdx++) {
+    const n = BAIT_BOX.min + Math.floor(Math.random() * (BAIT_BOX.max - BAIT_BOX.min + 1));
+    for (let i = 0; i < n; i++) {
+      let r = Math.random();
+      for (const [id, p] of Object.entries(BAIT_BOX.odds)) {
+        r -= p;
+        if (r <= 0) {
+          got[id] = (got[id] ?? 0) + 1;
+          break;
+        }
       }
     }
   }
   for (const [id, q] of Object.entries(got)) addItem(g, id, q);
-  return `🎁 Hộp mồi: ${Object.entries(got).map(([id, q]) => `${ITEMS[id].emoji}×${q}`).join(' ')}`;
+  const prefix = nBoxes > 1 ? `🎁 Mở ×${nBoxes} Tráp Mồi:` : '🎁 Tráp Mồi:';
+  return `${prefix} ${Object.entries(got).map(([id, q]) => `${ITEMS[id].emoji}×${q}`).join(' ')}`;
+}
+
+export function buyBaitBox(g: GameState): string {
+  return buyBaitBoxMany(g, 1);
 }
 
 // ---------------- Thả diều
@@ -1736,9 +2254,9 @@ export interface KiteBoxResult {
   status: DurationStatus;
 }
 
-/** bốc 1 diều theo tỉ lệ hộp (chỉ tính các bậc từ minRank trở lên) */
-function rollKite(odds: Partial<Record<RodRarity, number>>, minRank = 0): KiteDef {
-  const list = (Object.entries(odds) as [RodRarity, number][]).filter(([r]) => rarityRank(r) >= minRank);
+/** bốc 1 diều thuần ngẫu nhiên theo tỉ lệ hộp (diều càng VIP tỉ lệ càng thấp) */
+function rollKite(odds: Partial<Record<RodRarity, number>>): KiteDef {
+  const list = Object.entries(odds) as [RodRarity, number][];
   let roll = Math.random() * list.reduce((s, [, p]) => s + p, 0);
   let rarity = list[list.length - 1][0];
   for (const [r, p] of list) {
@@ -1749,18 +2267,16 @@ function rollKite(odds: Partial<Record<RodRarity, number>>, minRank = 0): KiteDe
     }
   }
   const pool = KITES.filter((k) => k.rarity === rarity);
-  return pool[Math.floor(Math.random() * pool.length)];
+  return pickWeightedByVipTier(pool.length ? pool : KITES);
 }
 
-/** Mở n hộp diều (1 hoặc 10). Mở ×10 chắc chắn có ít nhất 1 diều SR trở lên + quay hạn sử dụng 1 / 3 / 7 Ngày / 0.0001% Vĩnh Viễn. */
+/** Mở n hộp diều (1 hoặc 10) thuần ngẫu nhiên — không bảo hiểm SR+, tỉ lệ giảm theo độ VIP. */
 export function openKiteBox(g: GameState, boxId: string, n: number): KiteBoxResult[] {
   const box = KITE_BOXES.find((b) => b.id === boxId);
   if (!box) fail('Không có hộp này');
   if (box.gems) spendGems(g, box.gems * n);
   else spendGold(g, box.price * n);
   const kites = Array.from({ length: n }, () => rollKite(box.odds));
-  const sr = rarityRank('SR');
-  if (n >= 10 && !kites.some((k) => rarityRank(k.rarity) >= sr)) kites[n - 1] = rollKite(box.odds, sr);
   return kites.map((kite) => {
     const wasOwned = g.kites.owned.includes(kite.id);
     const duration = rollItemDuration();
@@ -1947,6 +2463,7 @@ export function recordServerCatch(
 ): ServerCatchResult {
   const prevRank = playerRank(g, now, 'fish');
   g.stats.fish++;
+  bumpDailyCatches(g, now);
   track(g, 'fish');
   storyTrack(g, 'fish');
   const f = FISH_BY_ID[fishId];
@@ -1973,8 +2490,7 @@ export function recordServerCatch(
   const zone = ZONE_BY_ID[zoneId] ?? FISHING_ZONES[0];
   const perfectHook = Boolean(opts?.perfectHook);
   const hotspot = Boolean(opts?.hotspot);
-  const enchant = getRodEnchant(g);
-  const totem = getActiveTotem(g, now);
+  const encBonus = getRodEnchantBonuses(g);
   const comboState = incrementFishingCombo(g, now);
   const combo = getComboBonus(comboState.streak);
   const mutation: FishMutationId | undefined =
@@ -1989,13 +2505,12 @@ export function recordServerCatch(
         comboStreak: comboState.streak,
         luckBonus: buffValue(g, 'luck') + (opts?.nearCampfire ? 0.1 : 0),
       },
-      enchant,
-      totem,
+      encBonus.mutationMult,
     );
   const mutDef = mutation ? FISH_MUTATIONS[mutation] : null;
   const timedGoldMult = isTimedMap(zone.mapId) ? TIMED_MAPS_CONFIG[zone.mapId].goldMult : 1;
-  const totemGoldMult = 1 + (totem?.goldBonus ?? 0);
-  const enchantXpMult = 1 + (enchant?.xpBonus ?? 0);
+  const enchantGoldMult = 1 + encBonus.goldBonus;
+  const enchantXpMult = 1 + encBonus.xpBonus;
 
   const isSuper = !!f.isSuperRare;
   const pts = points ?? Math.round(f.price * tierDef.mult * (0.5 + pctIn) * (isSuper ? 10 : 1));
@@ -2019,18 +2534,20 @@ export function recordServerCatch(
       (0.8 + (cm / f.cm[0]) * 0.2) *
       (mutDef ? mutDef.priceMult : 1) *
       timedGoldMult *
-      totemGoldMult *
+      enchantGoldMult *
       (1 + starInfo.goldBonus),
   );
-  let priceGems = f.gemPrice ? Math.round(f.gemPrice * tierDef.mult) : undefined;
-  if (!priceGems && tierDef.name === 'Khổng lồ' && f.rare) {
-    priceGems = 2;
-  }
-
   const rawSrvRarity = FISH_SPECIES_BY_ID[f.id]?.rarity;
   const srvRarity: CaughtFish['rarity'] | undefined = rawSrvRarity === 'uncommon' ? 'common' : rawSrvRarity;
   const resolvedRarity: CaughtFish['rarity'] =
     srvRarity ?? (isSuper ? 'mythic' : f.rare ? (f.price > 400 ? 'epic' : 'rare') : 'common');
+  let priceGems = f.gemPrice ? Math.round(f.gemPrice * tierDef.mult) : undefined;
+  if (!priceGems && tierDef.name === 'Khổng lồ' && (resolvedRarity === 'epic' || resolvedRarity === 'legendary' || resolvedRarity === 'mythic')) {
+    priceGems = 1;
+  }
+  if (perfectHook) track(g, 'perfect');
+  if (resolvedRarity !== 'common') track(g, 'rare_fish');
+  if (mutation) trackDailyEventMission(g, 'mutation', 1, now);
   gainXp(
     g,
     Math.max(
@@ -2045,7 +2562,26 @@ export function recordServerCatch(
   );
 
   const relicDropped = maybeDropEnchantRelic(g, resolvedRarity, hotspot);
-  const crown = computeFishCrown(f.id, cm);
+  const srvRodId = g.fishingGear.rod || 'rod_bamboo';
+  const srvReelId = g.fishingGear.reel || 'reel_wood';
+  const srvBobberId = g.fishingGear.bobber || 'bobber_classic';
+  const srvMatDrop = maybeDropRodMaterial(g, srvRodId, resolvedRarity);
+  const srvDurGuarded = encBonus.durabilityGuardChance > 0 && Math.random() < encBonus.durabilityGuardChance;
+  const rodWear = srvDurGuarded
+    ? {
+        rodId: srvRodId,
+        rodName: ROD_BY_ID[srvRodId]?.name ?? srvRodId,
+        lost: 0,
+        curDur: getRodStatus(g, srvRodId).curDur,
+        maxDur: getRodStatus(g, srvRodId).maxDur,
+        pct: getRodStatus(g, srvRodId).pct,
+        broken: false,
+      }
+    : damageRodDurability(g, srvRodId, wearForFishRarity(resolvedRarity));
+  const reelWear = damageReelDurability(g, srvReelId, wearReelForFishRarity(resolvedRarity));
+  const bobberWear = damageBobberDurability(g, srvBobberId, wearBobberForFishRarity(resolvedRarity));
+  if (srvMatDrop) rodWear.materialDrop = srvMatDrop;
+  const crown = computeFishCrown(f.id, cm, encBonus.crownLuckBonus);
   const crownIsNew = recordFishCrown(g, f.id, crown);
 
   const caughtItem: CaughtFish = {
@@ -2086,7 +2622,7 @@ export function recordServerCatch(
   }
 
   const treasureClaimed = maybeClaimActiveTreasureMap(g, zoneId);
-  const bottleRes = rollBottleDiscovery(g, zoneId, Math.min(0.45, (hotspot ? 0.14 : 0.075) * depthDef.bottleMult), now);
+  const bottleRes = rollBottleDiscovery(g, zoneId, Math.min(0.28, (hotspot ? 0.09 : 0.045) * depthDef.bottleMult), now);
 
   const derbyUpdated = advanceDerbyProgress(g, caughtItem, now);
 
@@ -2096,28 +2632,28 @@ export function recordServerCatch(
   const activeLakeEv = getActiveLakeEvent(now);
   const goldenSpotActive = Boolean(getActiveGoldenSpotBuff(g, zone.mapId, zoneId, now));
   if (getHourlyDerby(now).active) {
+    eventPointsEarned += 6;
+    eventTokensEarned += 1;
+  }
+  if (activeLakeEv.active && activeLakeEv.zoneId === zoneId) {
+    eventPointsEarned += 8;
+    eventTokensEarned += 2;
+  }
+  if (isTimedMap(zone.mapId)) {
     eventPointsEarned += 10;
     eventTokensEarned += 2;
   }
-  if (activeLakeEv.active && activeLakeEv.zoneId === zoneId) {
-    eventPointsEarned += 15;
-    eventTokensEarned += 3;
-  }
-  if (isTimedMap(zone.mapId)) {
-    eventPointsEarned += 18;
-    eventTokensEarned += 4;
-  }
   if (goldenSpotActive) {
-    eventPointsEarned += 20;
-    eventTokensEarned += 4;
+    eventPointsEarned += 12;
+    eventTokensEarned += 2;
   }
   if (eventPointsEarned > 0) {
     if (caughtItem.rarity === 'mythic' || caughtItem.rarity === 'legendary') {
-      eventPointsEarned += 20;
-      eventTokensEarned += 4;
+      eventPointsEarned += 14;
+      eventTokensEarned += 3;
     } else if (caughtItem.rarity === 'epic') {
-      eventPointsEarned += 8;
-      eventTokensEarned += 2;
+      eventPointsEarned += 5;
+      eventTokensEarned += 1;
     }
     grantEventProgress(g, eventPointsEarned, eventTokensEarned, now);
   }
@@ -2125,7 +2661,12 @@ export function recordServerCatch(
   // Kiểm tra bứt phá thứ hạng Top 1-5 Bảng Câu Cá để nhận và chuyển giao danh hiệu
   const newRank = playerRank(g, now, 'fish');
   let rankOvertake: FishOvertakeInfo | undefined;
-  if (newRank >= 1 && newRank <= TOP_TITLE_COUNT && (prevRank === 0 || newRank < prevRank)) {
+  if (
+    newRank >= 1 &&
+    newRank <= TOP_TITLE_COUNT &&
+    meetsTopTitleThreshold(g, 'fish', newRank) &&
+    (prevRank === 0 || newRank < prevRank)
+  ) {
     const tId = topTitleId('fish', newRank);
     rankOvertake = { oldRank: prevRank, newRank, title: TITLE_BY_ID[tId] };
     g.titles.active = tId;
@@ -2133,7 +2674,7 @@ export function recordServerCatch(
   syncTopTitles(g, now);
 
   const titles = checkFishTitles(g, { id: fishId, cm, tier, titleReward: f.titleReward });
-  grantPrestigeCatchTitles(g, zone.mapId, mutation, titles);
+  grantPrestigeCatchTitles(g, zone.mapId, resolvedRarity, mutation, titles);
   const newMoment = maybeRecordCatchMoment(g, caughtItem, prevBestCm, isRecord, now);
   return {
     titles,
@@ -2154,6 +2695,9 @@ export function recordServerCatch(
     speciesCount: nextSpeciesCount,
     eventPointsEarned: eventPointsEarned || undefined,
     eventTokensEarned: eventTokensEarned || undefined,
+    rodWear,
+    reelWear,
+    bobberWear,
   };
 }
 
@@ -2193,50 +2737,262 @@ export function buyEnchantRelic(
   };
 }
 
-/** Phù phép cần câu bằng Cổ Vật Phù Phép thường hoặc Cổ Vật Vũ Trụ (SR+) */
-export function enchantRod(
+export interface RodEnchantAttemptStatus {
+  rodId: string;
+  /** Tổng số lần đã phù phép cây cần này */
+  used: number;
+  /** Số dòng chỉ số của cần theo phẩm cấp (N:1, R/SR:2, SSR:3, UR:4, MYTHIC:5) */
+  slotCount: number;
+  /** Số dòng hiện đang khắc trên cần */
+  lineCount: number;
+  /** Số dòng hiện đang khóa */
+  lockCount: number;
+  /** Số dòng tối đa được phép khóa (luôn chừa tối thiểu 1 dòng mở) */
+  maxLocks: number;
+  maxEnchantRarity: RodRarity;
+  canUseCosmic: boolean;
+  upgradePlus: number;
+  hasPending: boolean;
+}
+
+/** Đọc trạng thái phù phép đa dòng của 1 cây cần (read-only an toàn cho UI) */
+export function getRodEnchantStatus(g: GameState, rodId: string): RodEnchantAttemptStatus {
+  const rod = ROD_BY_ID[rodId] ?? ROD_BY_ID.rod_bamboo;
+  const lines = getRodEnchantLines(g, rod.id);
+  const slotCount = getEnchantSlotCount(rod.rarity);
+  const lockCount = lines.filter((l) => l.locked).length;
+  const rawCnt = Math.max(0, Math.floor(Number(g.rodEnchantCount?.[rod.id]) || 0));
+  const used = Math.max(rawCnt, lines.length > 0 ? 1 : 0);
+  const upgradePlus = Math.max(0, Math.floor(Number(g.rodUpgrades?.[rod.id]) || 0));
+  return {
+    rodId: rod.id,
+    used,
+    slotCount,
+    lineCount: lines.length,
+    lockCount,
+    maxLocks: Math.max(0, slotCount - 1),
+    maxEnchantRarity: getMaxEnchantRarityForRodRarity(rod.rarity),
+    canUseCosmic: canUseCosmicRelicOnRodRarity(rod.rarity),
+    upgradePlus,
+    hasPending: g.pendingRodEnchant?.rodId === rod.id,
+  };
+}
+
+/** Bật / tắt khóa 1 dòng chỉ số phù phép trước khi quay chỉ số mới */
+export function toggleRodEnchantLock(
+  g: GameState,
+  rodId: string,
+  lineIndex: number,
+): { ok: boolean; locked?: boolean; msg: string } {
+  migratePhase4State(g);
+  const rod = ROD_BY_ID[rodId];
+  if (!rod || !g.fishingGear.rods.includes(rodId)) {
+    return { ok: false, msg: 'Bạn chưa sở hữu cây cần này' };
+  }
+  if (g.pendingRodEnchant?.rodId === rodId) {
+    return { ok: false, msg: 'Hãy chọn Giữ Chỉ Số Cũ hoặc Nhận Chỉ Số Mới trước khi đổi khóa dòng!' };
+  }
+  const lines = getRodEnchantLines(g, rodId);
+  if (lineIndex < 0 || lineIndex >= lines.length) {
+    return { ok: false, msg: 'Không tìm thấy dòng chỉ số này' };
+  }
+  const slotCount = getEnchantSlotCount(rod.rarity);
+  const maxLocks = Math.max(0, slotCount - 1);
+  if (maxLocks <= 0) {
+    return { ok: false, msg: `Cần phẩm ${rod.rarity} chỉ có 1 dòng chỉ số — cần nâng lên cần R+ (2 dòng trở lên) mới khóa được dòng!` };
+  }
+
+  // Bảo đảm rodEnchantLines đã lưu mảng thực tế để chỉnh sửa
+  if (!g.rodEnchantLines) g.rodEnchantLines = {};
+  const working = lines.map((l) => ({ ...l }));
+  const target = working[lineIndex];
+  if (target.locked) {
+    target.locked = false;
+    g.rodEnchantLines[rodId] = working;
+    return { ok: true, locked: false, msg: '🔓 Đã mở khóa dòng chỉ số' };
+  }
+
+  const curLocks = working.filter((l) => l.locked).length;
+  if (curLocks >= maxLocks) {
+    return {
+      ok: false,
+      msg: `⚠️ Tối đa khóa ${maxLocks}/${slotCount} dòng — phải chừa ít nhất 1 dòng mở để quay chỉ số mới!`,
+    };
+  }
+  const nextLocks = curLocks + 1;
+  const reqPlus = getRequiredUpgradePlusForLocks(nextLocks);
+  const curPlus = Math.max(0, Math.floor(Number(g.rodUpgrades?.[rodId]) || 0));
+  if (reqPlus > 0 && curPlus < reqPlus) {
+    return {
+      ok: false,
+      msg: `⚒️ Khóa ${nextLocks} dòng yêu cầu ${rod.name} đã Cải Tiến tối thiểu +${reqPlus} (hiện +${curPlus})!`,
+    };
+  }
+
+  target.locked = true;
+  g.rodEnchantLines[rodId] = working;
+  return {
+    ok: true,
+    locked: true,
+    msg: `🔒 Đã khóa dòng (${nextLocks}/${maxLocks}) — quay chỉ số mới sẽ giữ nguyên dòng này (tốn thêm tài nguyên)!`,
+  };
+}
+
+/** Phù phép đa dòng: lần đầu khắc ngay lên cần; các lần sau tạo bản xem trước để so sánh & chọn Giữ Cũ / Lấy Mới! */
+export function rollRodEnchant(
   g: GameState,
   rodId: string,
   useCosmic = false,
-): { ok: boolean; rodId: string; enchantId?: RodEnchantId; prevId?: RodEnchantId; msg: string } {
+): {
+  ok: boolean;
+  rodId: string;
+  appliedImmediately?: boolean;
+  lines?: RodEnchantLine[];
+  pending?: PendingRodEnchant;
+  msg: string;
+} {
   migratePhase4State(g);
   const rod = ROD_BY_ID[rodId];
   if (!rod || !g.fishingGear.rods.includes(rodId)) {
     return { ok: false, rodId, msg: 'Bạn chưa sở hữu cây cần này' };
   }
-  if (useCosmic) {
-    if ((g.cosmicRelics ?? 0) < 1) {
-      return { ok: false, rodId, msg: 'Cần ít nhất 1 🌌 Cổ Vật Vũ Trụ!' };
-    }
-    g.cosmicRelics = (g.cosmicRelics ?? 1) - 1;
-  } else {
-    if ((g.enchantRelics ?? 0) < 1) {
-      return { ok: false, rodId, msg: 'Cần ít nhất 1 🔮 Cổ Vật Phù Phép!' };
-    }
-    g.enchantRelics = (g.enchantRelics ?? 1) - 1;
+  if (g.pendingRodEnchant) {
+    const pendRod = ROD_BY_ID[g.pendingRodEnchant.rodId];
+    return {
+      ok: false,
+      rodId,
+      msg: `⚖️ ${pendRod?.name ?? 'Cây cần'} đang có kết quả phù phép chờ chọn — hãy chọn Giữ Cũ hoặc Lấy Mới trước!`,
+    };
   }
+
+  const existingLines = getRodEnchantLines(g, rodId);
+  const lockCount = existingLines.filter((l) => l.locked).length;
+  const upgradePlus = Math.max(0, Math.floor(Number(g.rodUpgrades?.[rodId]) || 0));
+  const cost = getEnchantRollCost(rod.rarity, lockCount, useCosmic, upgradePlus);
+
+  if (useCosmic && !cost.canUseCosmic) {
+    return {
+      ok: false,
+      rodId,
+      msg: `⚠️ Cần phẩm ${rod.rarity} không dùng được 🌌 Cổ Vật Vũ Trụ (SR+) — hãy dùng 🔮 Cổ Vật Phù Phép thường hoặc chọn cần R+!`,
+    };
+  }
+  if (!cost.meetsUpgradeReq) {
+    return {
+      ok: false,
+      rodId,
+      msg: `⚒️ Khóa ${lockCount} dòng yêu cầu cần đạt tối thiểu +${cost.requiredUpgradePlus} (hiện +${upgradePlus})!`,
+    };
+  }
+  if (useCosmic) {
+    if ((g.cosmicRelics ?? 0) < cost.relics) {
+      return { ok: false, rodId, msg: `Cần ${cost.relics} 🌌 Cổ Vật Vũ Trụ (đang có ${g.cosmicRelics ?? 0})!` };
+    }
+  } else {
+    if ((g.enchantRelics ?? 0) < cost.relics) {
+      return { ok: false, rodId, msg: `Cần ${cost.relics} 🔮 Cổ Vật Phù Phép (đang có ${g.enchantRelics ?? 0})!` };
+    }
+  }
+  if (g.gold < cost.gold) {
+    return { ok: false, rodId, msg: `Không đủ vàng (cần 🪙 ${fmt(cost.gold)})!` };
+  }
+  if (cost.shells > 0 && Math.floor(Number(g.shells) || 0) < cost.shells) {
+    return { ok: false, rodId, msg: `Phí khóa dòng cần 🐚 ${fmt(cost.shells)} Sò Biển (đang có 🐚 ${fmt(g.shells ?? 0)})!` };
+  }
+  if (cost.gems > 0 && g.gems < cost.gems) {
+    return { ok: false, rodId, msg: `Phí khóa dòng cần 💎 ${fmt(cost.gems)} Kim Cương (đang có 💎 ${fmt(g.gems)})!` };
+  }
+
+  // Trừ tài nguyên
+  if (useCosmic) g.cosmicRelics = Math.max(0, (g.cosmicRelics ?? 0) - cost.relics);
+  else g.enchantRelics = Math.max(0, (g.enchantRelics ?? 0) - cost.relics);
+  spendGold(g, cost.gold);
+  if (cost.shells > 0) spendShells(g, cost.shells);
+  if (cost.gems > 0) spendGems(g, cost.gems);
+
+  if (!g.rodEnchantLines) g.rodEnchantLines = {};
   if (!g.rodEnchants) g.rodEnchants = {};
-  const prevId = g.rodEnchants[rodId];
-  const enchantId = rollRandomEnchant(prevId, useCosmic);
-  g.rodEnchants[rodId] = enchantId;
-  const def = ROD_ENCHANT_BY_ID[enchantId];
+  if (!g.rodEnchantCount) g.rodEnchantCount = {};
+  g.rodEnchantCount[rodId] = Math.max(0, Math.floor(Number(g.rodEnchantCount[rodId]) || 0)) + 1;
+
+  const rolled = rollRodEnchantLines(rod.rarity, existingLines, useCosmic);
+  if (existingLines.length === 0) {
+    g.rodEnchantLines[rodId] = rolled;
+    const rep = deriveLegacyEnchantIdFromLines(rolled);
+    if (rep) g.rodEnchants[rodId] = rep;
+    return {
+      ok: true,
+      rodId,
+      appliedImmediately: true,
+      lines: rolled,
+      msg: `✨ ${rod.name} đã khắc ${rolled.length} dòng chỉ số: ${summarizeRodEnchantLines(rolled)}!`,
+    };
+  }
+
+  // Đã có chỉ số cũ: lưu bản xem trước để người chơi so sánh và quyết định Giữ Cũ hay Lấy Mới!
+  const pending: PendingRodEnchant = {
+    rodId,
+    lines: rolled,
+    cosmic: useCosmic,
+    rolledAt: Date.now(),
+  };
+  g.pendingRodEnchant = pending;
   return {
     ok: true,
     rodId,
-    enchantId,
-    prevId,
-    msg: `🔮 ${rod.name} vừa thức tỉnh phù phép ${def.emoji} ${def.name} [${def.rarity}] (${def.summary})!`,
+    appliedImmediately: false,
+    lines: rolled,
+    pending,
+    msg: `🎲 Đã quay ra bộ chỉ số mới cho ${rod.name} — hãy so sánh và chọn Giữ Cũ hoặc Lấy Mới!`,
+  };
+}
+
+/** Xác nhận chọn Lấy Chỉ Số Mới hoặc Giữ Chỉ Số Cũ sau khi quay phù phép */
+export function confirmPendingRodEnchant(
+  g: GameState,
+  acceptNew: boolean,
+): { ok: boolean; accepted: boolean; rodId?: string; lines?: RodEnchantLine[]; msg: string } {
+  migratePhase4State(g);
+  const pending = g.pendingRodEnchant;
+  if (!pending) {
+    return { ok: false, accepted: false, msg: 'Không có bộ chỉ số mới nào đang chờ xác nhận' };
+  }
+  const rod = ROD_BY_ID[pending.rodId];
+  const rodName = rod?.name ?? pending.rodId;
+  if (acceptNew) {
+    if (!g.rodEnchantLines) g.rodEnchantLines = {};
+    if (!g.rodEnchants) g.rodEnchants = {};
+    g.rodEnchantLines[pending.rodId] = pending.lines;
+    const rep = deriveLegacyEnchantIdFromLines(pending.lines);
+    if (rep) g.rodEnchants[pending.rodId] = rep;
+    g.pendingRodEnchant = null;
+    return {
+      ok: true,
+      accepted: true,
+      rodId: pending.rodId,
+      lines: pending.lines,
+      msg: `✨ Đã thay chỉ số mới cho ${rodName}: ${summarizeRodEnchantLines(pending.lines)}!`,
+    };
+  }
+  const kept = getRodEnchantLines(g, pending.rodId);
+  g.pendingRodEnchant = null;
+  return {
+    ok: true,
+    accepted: false,
+    rodId: pending.rodId,
+    lines: kept,
+    msg: `🛡️ Đã giữ nguyên bộ chỉ số cũ của ${rodName}.`,
   };
 }
 
 /** Chi phí vàng để Thợ Định Giá roll lại kích thước & cơ hội Đột Biến cho 1 con cá */
 export function appraiseFishCost(fish: Pick<CaughtFish, 'priceGold' | 'rarity'>): number {
-  const base = Math.max(120, Math.round((fish.priceGold || 100) * 0.42));
-  const cap = fish.rarity === 'mythic' ? 18_000 : fish.rarity === 'legendary' ? 6_000 : 2_800;
+  const base = Math.max(850, Math.round((fish.priceGold || 100) * 0.85));
+  const cap = fish.rarity === 'mythic' ? 120_000 : fish.rarity === 'legendary' ? 42_000 : 18_000;
   return Math.min(cap, base);
 }
 
-/** Thợ Định Giá Cá: roll lại chiều dài (0.75×..1.45×) & cơ hội thức tỉnh Đột Biến mới mà không mất kỷ lục cũ! */
+/** Thợ Định Giá Cá: roll lại chiều dài (0.84×..1.30×) & cơ hội thức tỉnh Đột Biến mới mà không mất kỷ lục cũ! */
 export function appraiseFish(
   g: GameState,
   uuid: string,
@@ -2260,8 +3016,8 @@ export function appraiseFish(
   if (!fish) return { ok: false, cost: 0, msg: 'Không tìm thấy con cá này' };
 
   const usedCount = fish.appraisedCount ?? 0;
-  if (usedCount >= 5) {
-    return { ok: false, cost: 0, msg: 'Con cá này đã đạt giới hạn tối đa 5 lần Định Giá!' };
+  if (usedCount >= 3) {
+    return { ok: false, cost: 0, msg: 'Con cá này đã đạt giới hạn tối đa 3 lần Định Giá!' };
   }
 
   const cost = appraiseFishCost(fish);
@@ -2276,8 +3032,8 @@ export function appraiseFish(
   const prevMutation = fish.mutation;
   const def = FISH_BY_ID[fish.id];
 
-  // Roll hệ số chiều dài mới cân bằng (0.84× .. 1.32×, tối đa 1.25× maxCm)
-  const factor = 0.84 + Math.random() * 0.48;
+  // Roll hệ số chiều dài mới cân bằng (0.84× .. 1.30×, tối đa 1.25× maxCm)
+  const factor = 0.84 + Math.random() * 0.46;
   const minCm = def ? def.cm[0] : Math.max(5, prevCm * 0.5);
   const maxCmCap = def ? def.cm[1] * 1.25 : prevCm * 1.35;
   const nextCm = Math.max(minCm, Math.min(maxCmCap, Math.round(prevCm * factor * 10) / 10));
@@ -2285,10 +3041,10 @@ export function appraiseFish(
   const nextTier = sizeTierOf(pct);
   const nextTierDef = SIZE_TIERS[nextTier];
 
-  // Cơ hội thức tỉnh Đột Biến (20% nếu chưa có; 8% nâng cấp lên Ánh Kim/Nhật Thực/Tinh Vân nếu đã có)
+  // Cơ hội thức tỉnh Đột Biến (11% nếu chưa có; 5% nâng cấp lên Ánh Kim/Nhật Thực/Tinh Vân nếu đã có)
   let newMutation: FishMutationId | undefined;
   let nextMutation = prevMutation;
-  if (!prevMutation && Math.random() < 0.2) {
+  if (!prevMutation && Math.random() < 0.11) {
     const zone = ZONE_BY_ID[fish.zoneId];
     nextMutation =
       rollFishMutation({
@@ -2297,12 +3053,12 @@ export function appraiseFish(
         nowMs: now,
         perfectHook: true,
         hotspot: true,
-        comboStreak: 6,
-        luckBonus: 0.5,
+        comboStreak: 4,
+        luckBonus: 0.35,
       }) ?? 'crystal';
     newMutation = nextMutation;
-  } else if (prevMutation && prevMutation !== 'nebula' && Math.random() < 0.08) {
-    nextMutation = prevMutation === 'solar' ? 'nebula' : Math.random() < 0.5 ? 'solar' : 'golden';
+  } else if (prevMutation && prevMutation !== 'nebula' && Math.random() < 0.05) {
+    nextMutation = prevMutation === 'solar' ? 'nebula' : Math.random() < 0.45 ? 'solar' : 'golden';
     if (nextMutation !== prevMutation) newMutation = nextMutation;
   }
 
@@ -2328,7 +3084,7 @@ export function appraiseFish(
   let newMoment: TrophyMoment | undefined;
   if (newMutation) {
     newMoment = maybeRecordCatchMoment(g, fish, g.fishing.best[fish.id] ?? 0, false, now);
-    grantPrestigeCatchTitles(g, zone?.mapId ?? 'lake', newMutation, []);
+    grantPrestigeCatchTitles(g, zone?.mapId ?? 'lake', fish.rarity, newMutation, []);
   }
 
   const improved = fish.priceGold > prevPriceGold || nextCm > prevCm || Boolean(newMutation);
@@ -2347,70 +3103,18 @@ export function appraiseFish(
     newMutation,
     newMoment,
     cost,
-    msg: `⚖️ Định giá ${fish.name} (${fish.appraisedCount}/5): ${nextCm}cm (${cmStr}) · ${nextTierDef.name}${mutStr} · 🪙 ${fmt(fish.priceGold)}`,
-  };
-}
-
-/** Mua Vật Tổ Thời Tiết (bằng Vàng hoặc Sò Biển) */
-export function buyWeatherTotem(
-  g: GameState,
-  totemId: WeatherTotemId,
-  currency: 'gold' | 'shells',
-): { ok: boolean; totemId: WeatherTotemId; cost: number; currency: 'gold' | 'shells'; msg: string } {
-  migratePhase4State(g);
-  const def = WEATHER_TOTEM_BY_ID[totemId];
-  if (!def) return { ok: false, totemId, cost: 0, currency, msg: 'Vật Tổ không tồn tại' };
-  const cost = currency === 'shells' ? def.priceShells : def.priceGold;
-  if (currency === 'shells') {
-    const have = Math.floor(Number(g.shells) || 0);
-    if (have < cost) {
-      return { ok: false, totemId, cost, currency, msg: `Không đủ 🐚 Sò Biển (cần 🐚 ${fmt(cost)}, có 🐚 ${fmt(have)})` };
-    }
-    spendShells(g, cost);
-  } else {
-    if (g.gold < cost) {
-      return { ok: false, totemId, cost, currency, msg: `Không đủ vàng (cần 🪙 ${fmt(cost)})` };
-    }
-    spendGold(g, cost);
-  }
-  if (!g.totems) g.totems = {};
-  g.totems[totemId] = (g.totems[totemId] ?? 0) + 1;
-  return {
-    ok: true,
-    totemId,
-    cost,
-    currency,
-    msg: `🗿 Đã mua ${def.emoji} ${def.name} (-${currency === 'shells' ? `🐚 ${fmt(cost)}` : `🪙 ${fmt(cost)}`})!`,
-  };
-}
-
-/** Kích hoạt 1 Vật Tổ Thời Tiết trong kho (hiệu lực 10 phút toàn bản đồ!) */
-export function activateWeatherTotem(
-  g: GameState,
-  totemId: WeatherTotemId,
-  now: number = Date.now(),
-): { ok: boolean; totemId: WeatherTotemId; expiresAt: number; msg: string } {
-  migratePhase4State(g, now);
-  const def = WEATHER_TOTEM_BY_ID[totemId];
-  if (!def) return { ok: false, totemId, expiresAt: 0, msg: 'Vật Tổ không tồn tại' };
-  const owned = g.totems?.[totemId] ?? 0;
-  if (owned < 1) {
-    return { ok: false, totemId, expiresAt: 0, msg: `Bạn chưa có ${def.emoji} ${def.name} — hãy mua trước!` };
-  }
-  g.totems![totemId] = owned - 1;
-  const curSame = g.activeTotem && g.activeTotem.id === totemId && g.activeTotem.expiresAt > now;
-  const base = curSame ? g.activeTotem!.expiresAt : now;
-  const expiresAt = Math.min(now + 30 * 60_000, base + WEATHER_TOTEM_DURATION_MS);
-  g.activeTotem = { id: totemId, expiresAt };
-  return {
-    ok: true,
-    totemId,
-    expiresAt,
-    msg: `${def.emoji} Đã kích hoạt ${def.name} (10 phút): ${def.summary}!`,
+    msg: `⚖️ Định giá ${fish.name} (${fish.appraisedCount}/3): ${nextCm}cm (${cmStr}) · ${nextTierDef.name}${mutStr} · 🪙 ${fmt(fish.priceGold)}`,
   };
 }
 
 /** Thả 1 Lồng Bắt Cua xuống vị trí mặt nước `(mapId, x, y)` */
+/** Phí mồi nhử Vàng khi thả mỗi Lồng Cua (bỏ thả miễn phí 0🪙 để cân bằng kinh tế) */
+export const CRAB_TRAP_DEPLOY_COST: Record<number, number> = {
+  1: 150,
+  2: 320,
+  3: 550,
+};
+
 export function deployCrabTrap(
   g: GameState,
   mapId: FishingMapId,
@@ -2428,6 +3132,14 @@ export function deployCrabTrap(
       msg: `Đã thả tối đa ${tierDef.maxSlots}/${tierDef.maxSlots} lồng (${tierDef.name}) — thu hoạch hoặc nâng cấp lồng!`,
     };
   }
+  const deployCost = CRAB_TRAP_DEPLOY_COST[tierNum] ?? 150;
+  if ((g.gold ?? 0) < deployCost) {
+    return {
+      ok: false,
+      msg: `Không đủ Vàng mua mồi nhử thả lồng (cần 🪙 ${fmt(deployCost)}, hiện có 🪙 ${fmt(g.gold ?? 0)})!`,
+    };
+  }
+  g.gold = Math.max(0, Math.floor(g.gold - deployCost));
   const trap: CrabTrapSlot = {
     id: `trap_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     mapId,
@@ -2441,7 +3153,7 @@ export function deployCrabTrap(
   return {
     ok: true,
     trap,
-    msg: `🦀 Đã thả ${tierDef.name} tại ${MAP_DISPLAY_NAME[mapId] ?? mapId} — thu hoạch sau ${Math.round(tierDef.durationMs / 60_000)} phút!`,
+    msg: `🦀 Đã thả ${tierDef.name} (-🪙${fmt(deployCost)} mồi nhử) tại ${MAP_DISPLAY_NAME[mapId] ?? mapId} — thu hoạch sau ${Math.round(tierDef.durationMs / 60_000)} phút!`,
   };
 }
 
@@ -2535,6 +3247,7 @@ export function harvestCrabTrap(g: GameState, trapId: string, now: number = Date
   }
   traps.splice(idx, 1);
   const loot = rollCrabTrapLoot(g, trap.tier);
+  track(g, 'order');
   const parts: string[] = [];
   if (loot.gold > 0) parts.push(`+🪙${fmt(loot.gold)}`);
   if (loot.shells > 0) parts.push(`+🐚${loot.shells}`);
@@ -2627,10 +3340,10 @@ export function collectSonarChest(
 ): { ok: boolean; gold: number; shells: number; relics: number; gems: number; bottle?: OceanBottleDef; msg: string } {
   migratePhase4State(g, now);
   const boat = getBoatStats(g);
-  const gold = Math.round((320 + Math.floor(Math.random() * 520)) * boat.sonarLootMult);
-  const shells = Math.max(1, Math.round((1 + Math.floor(Math.random() * 2)) * (boat.up.sonar >= 2 ? 1.5 : 1)));
-  const gems = Math.random() < 0.24 + boat.up.sonar * 0.06 ? 2 + Math.floor(Math.random() * 3) : 0;
-  const relics = Math.random() < 0.22 + boat.up.sonar * 0.08 ? 1 : 0;
+  const gold = Math.round((260 + Math.floor(Math.random() * 420)) * boat.sonarLootMult);
+  const shells = Math.max(1, Math.round((1 + Math.floor(Math.random() * 2)) * (boat.up.sonar >= 3 ? 1.5 : 1)));
+  const gems = Math.random() < 0.16 + boat.up.sonar * 0.04 ? 1 + Math.floor(Math.random() * 2) : 0;
+  const relics = Math.random() < 0.14 + boat.up.sonar * 0.05 ? 1 : 0;
 
   earnGold(g, gold);
   earnShells(g, shells);
@@ -2768,11 +3481,11 @@ export function calcAquariumPrestige(g: GameState, now: number = Date.now()): Aq
       prestige += fishPrestigeValue(f, match);
     }
   }
-  // Thưởng đa dạng loài (+20 Danh Vọng mỗi loài duy nhất) & bể đầy (+12%/bể đạt 6/6)
+  // Thưởng đa dạng loài (+20 Danh Vọng mỗi loài duy nhất) & bể đầy (+8%/bể đạt 6/6) · tích lũy tối đa 12 giờ
   prestige += species.size * 20;
   const fullTanks = Object.values(perTankCount).filter((c) => c >= MAX_TANK_FISH).length;
-  const goldPerHour = totalFish > 0 ? Math.max(120, Math.round(prestige * 3.2 * (1 + fullTanks * 0.12))) : 0;
-  const elapsedMs = Math.max(0, Math.min(24 * 3_600_000, now - (museum.lastCollectAt || now)));
+  const goldPerHour = totalFish > 0 ? Math.max(90, Math.round(prestige * 1.6 * (1 + fullTanks * 0.08))) : 0;
+  const elapsedMs = Math.max(0, Math.min(12 * 3_600_000, now - (museum.lastCollectAt || now)));
   const pendingGold = goldPerHour > 0 ? Math.floor((goldPerHour * elapsedMs) / 3_600_000) : 0;
 
   return {

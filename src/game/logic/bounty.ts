@@ -39,6 +39,6 @@ export function claimBounty(g: GameState, idx: number): string {
   const r = bountyReward(b.monster, b.n);
   b.claimed = true;
   earnGold(g, r.gold);
-  const ups = gainXp(g, r.xp);
-  return `📋 Hoàn thành săn ${MONSTERS[b.monster].name}: +🪙${fmt(r.gold)} +${fmt(r.xp)} XP${ups ? ` · ⭐ Lên Lv ${g.player.level}!` : ''}`;
+  gainXp(g, r.xp);
+  return `📋 Hoàn thành săn ${MONSTERS[b.monster].name}: +🪙${fmt(r.gold)} +${fmt(r.xp)} XP`;
 }

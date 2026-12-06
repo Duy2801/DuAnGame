@@ -25,13 +25,12 @@ import {
   houseCombatStats,
   houseGoldPerMin,
   houseHp,
-  houseXpBonus,
   selectActiveHouse,
   useHomeAppliance,
 } from '../game/logic/life';
 import { energyNow, maxEnergy } from '../game/logic/mine';
 import { playerStats, restAtHome } from '../game/logic/player';
-import { fmt, fmtTime, pct } from '../game/utils';
+import { fmt, fmtTime } from '../game/utils';
 import { useGame } from '../store';
 import { sfx } from '../world/sfx';
 import { Bar } from './common';
@@ -51,8 +50,7 @@ function furnitureBonusLine(id: string, mult: number) {
   }
   if (f.atk) parts.push(`⚔️ +${f.atk} Công`);
   if (f.def) parts.push(`🛡️ +${f.def} Thủ`);
-  if (f.xp) parts.push(`✨ +${pct(f.xp)} XP`);
-  if (f.kitchenTier) parts.push(`🍳 Mở Bếp Cấp ${f.kitchenTier}`);
+  if (f.kitchenTier) parts.push(`🍳 Mở Bếp Bậc ${f.kitchenTier}`);
   return parts.join(' · ');
 }
 
@@ -194,10 +192,11 @@ export function HouseInteriorView({ initialHouseId }: { initialHouseId?: string 
           <span>
             🪙 Thu nhập nhà: <b>+{fmt(houseGoldPerMin(g))}/phút</b>
           </span>
-          <span>
-            ✨ Thưởng: <b>+{pct(houseXpBonus(g))} XP</b>
-            {(hStat.atk > 0 || hStat.def > 0) && ` · ⚔️+${hStat.atk} 🛡️+${hStat.def}`}
-          </span>
+          {(hStat.atk > 0 || hStat.def > 0) && (
+            <span>
+              ⚔️ +{hStat.atk} · 🛡️ +{hStat.def}
+            </span>
+          )}
           <span>
             🪙 Vàng: <b>{fmt(g.gold)}</b>
           </span>
@@ -406,31 +405,34 @@ export function HouseInteriorView({ initialHouseId }: { initialHouseId?: string 
       )}
 
       {/* ---------------- TAB 3: PHÒNG BẾP TẠI GIA */}
-      {tab === 'kitchen' && (
+      {tab === 'kitchen' && (() => {
+        const stovePrice = FURNITURE_BY_ID.furn_stove?.price ?? 4500;
+        const islandPrice = FURNITURE_BY_ID.furn_chef_island?.price ?? 65000;
+        return (
         <>
           {kitchenLvl === 0 ? (
             <section className="card hint">
               <p style={{ margin: '0 0 8px' }}>
-                🍳 Nhà bạn chưa có <b>Bếp</b>. Bạn có thể mua ngay <b>🍲 Bếp Điện Từ Đôi (🪙900)</b> hoặc <b>👨‍🍳 Quầy Bar & Đảo Bếp 5 Sao (🪙12.500)</b> bên dưới để mở khóa nấu ăn tại gia mà không cần đi ra xưởng!
+                🍳 Nhà bạn chưa có <b>Bếp</b>. Bạn có thể mua ngay <b>🍲 Bếp Điện Từ Đôi (🪙{fmt(stovePrice)})</b> hoặc <b>👨‍🍳 Quầy Bar & Đảo Bếp 5 Sao (🪙{fmt(islandPrice)})</b> bên dưới để mở khóa nấu ăn tại gia mà không cần đi ra xưởng!
               </p>
               <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                 <button
                   className="btn sm gold"
-                  disabled={g.gold < 900}
+                  disabled={g.gold < stovePrice}
                   onClick={() => {
                     if (act((g) => buyFurniture(g, 'furn_stove'))) sfx.coin();
                   }}
                 >
-                  🍲 Sắm Bếp Điện Từ Đôi (Mở Bếp Cấp 2) · 🪙900
+                  🍲 Sắm Bếp Điện Từ Đôi (Mở Bếp Cấp 2) · 🪙{fmt(stovePrice)}
                 </button>
                 <button
                   className="btn sm gold"
-                  disabled={g.gold < 12500}
+                  disabled={g.gold < islandPrice}
                   onClick={() => {
                     if (act((g) => buyFurniture(g, 'furn_chef_island'))) sfx.coin();
                   }}
                 >
-                  👨‍🍳 Sắm Đảo Bếp 5 Sao (Mở Bếp Cấp 3) · 🪙12.500
+                  👨‍🍳 Sắm Đảo Bếp 5 Sao (Mở Bếp Cấp 3) · 🪙{fmt(islandPrice)}
                 </button>
               </div>
             </section>
@@ -443,12 +445,12 @@ export function HouseInteriorView({ initialHouseId }: { initialHouseId?: string 
                   {kitchenLvl < 3 && (
                     <button
                       className="btn sm gold"
-                      disabled={g.gold < 12500}
+                      disabled={g.gold < islandPrice}
                       onClick={() => {
                         if (act((g) => buyFurniture(g, 'furn_chef_island'))) sfx.coin();
                       }}
                     >
-                      👨‍🍳 Nâng lên Đảo Bếp 5 Sao (Cấp 3) · 🪙12.500
+                      👨‍🍳 Nâng lên Đảo Bếp 5 Sao (Cấp 3) · 🪙{fmt(islandPrice)}
                     </button>
                   )}
                 </div>
@@ -497,7 +499,8 @@ export function HouseInteriorView({ initialHouseId }: { initialHouseId?: string 
             </section>
           )}
         </>
-      )}
+        );
+      })()}
 
       {/* ---------------- TAB 4: MUA NHÀ TỪ XA (KHÔNG CẦN CẤP ĐỘ, KHÔNG CẦN ĐI BỘ) */}
       {tab === 'realty' && (
@@ -523,7 +526,7 @@ export function HouseInteriorView({ initialHouseId }: { initialHouseId?: string 
                       {owned && <span className="tag sm ok">🔑 Đã sở hữu</span>}
                     </div>
                     <div className="small next">
-                      🪙 +{fmt(h.goldPerMin)} vàng/phút · ✨ +{pct(h.xp)} XP
+                      🪙 +{fmt(h.goldPerMin)} vàng/phút
                       {h.hp ? ` · ❤️ +${h.hp} HP` : ''}
                       {h.privatePond ? ' · 🎣 Hồ cá hiếm ×3' : ''} · 🛋️ <b>+{Math.round(hLux.mult * 100)}% hiệu suất nội thất</b>
                     </div>

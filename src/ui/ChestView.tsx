@@ -53,7 +53,7 @@ export function ChestView() {
       <div className="chestv">
         <div className="chestv-empty">
           <span>🔒</span>
-          <p>Rương đồ 30 ô nằm trên máy chủ — đăng nhập bản online để dùng.</p>
+          <p>Đăng nhập tài khoản để mở Rương đồ.</p>
         </div>
       </div>
     );

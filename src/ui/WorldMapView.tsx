@@ -4,11 +4,16 @@ import {
   EVENT_ZONE_TELEPORT,
   TIMED_MAPS_CONFIG,
   formatEventCountdown,
-  formatLongCountdown,
   getActiveLakeEvent,
   getTimedMapStatus,
   isTimedMap,
 } from '../game/config/events';
+import {
+  LEVIATHAN_BOSSES,
+  OCEAN_BOTTLE_BY_ID,
+  getApexVortexStatus,
+  getDailyHotFish,
+} from '../game/config/fishingFeatures';
 import {
   ALL_FISH_SPECIES,
   FISH_BY_ID,
@@ -17,13 +22,13 @@ import {
   zonesForMap,
   type FishingZoneDef,
 } from '../game/config/fishingZones';
-import {
-  LEVIATHAN_BOSSES,
-  OCEAN_BOTTLE_BY_ID,
-  getApexVortexStatus,
-  getDailyHotFish,
-} from '../game/config/fishingFeatures';
 import { getCurrentSeason } from '../game/config/seasons';
+import { isNight } from '../game/clock';
+import {
+  MAP_CLIMATE_PROFILES,
+  evaluateSpeciesWeather,
+  getEffectiveWeather,
+} from '../game/config/weather';
 import { ROD_BY_ID, type RodRarity } from '../game/config/shops';
 import { getWorldMasteryProgress } from '../game/logic/fishingFeatures';
 import {
@@ -39,6 +44,7 @@ import { useGame } from '../store';
 import { bus, worldInfo } from '../world/bus';
 import { MAPS, WAYPOINTS, isMapOpen, waypointAt, type TownMapId, type Waypoint } from '../world/map';
 import { sfx } from '../world/sfx';
+import { AtlasPreviewSvg } from './WorldMapAtlasSvg';
 
 function normalizeMapId(raw: unknown): TownMapId {
   if (raw === 'coral_island') return 'coral_island';
@@ -65,6 +71,17 @@ function stripLeadingEmoji(name: string, emoji?: string): string {
   return name.startsWith(emoji) ? name.slice(emoji.length).trim() : name;
 }
 
+/** Định dạng khoảng thời gian tiếng Việt tự nhiên, gọn gàng (tránh kiểu "14:00 · 52:30" gây rối mắt) */
+function formatCompactDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.ceil(totalSec / 60);
+  if (totalMin < 60) return `${totalMin}p`;
+  const hrs = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins > 0 ? `${hrs}g ${mins}p` : `${hrs}g`;
+}
+
 const ROD_RARITY_LEVEL: Record<RodRarity, number> = {
   N: 1,
   R: 2,
@@ -88,16 +105,16 @@ interface WorldTabMeta {
   cls: 'lake' | 'coral' | 'lantern' | 'aurora' | 'sunset' | 'starfall';
   icon: string;
   shortName: string;
+  harborShort: string;
   rangeLabel: string;
-  isNew?: boolean;
   isTimed?: boolean;
 }
 
 const PERMANENT_WORLD_TABS: WorldTabMeta[] = [
-  { id: 'lake', cls: 'lake', icon: '🏞️', shortName: 'Vịnh Thanh Bình', rangeLabel: 'V1–V6' },
-  { id: 'coral_island', cls: 'coral', icon: '🏝️', shortName: 'Quần Đảo San Hô', rangeLabel: 'V7–V10' },
-  { id: 'lantern_town', cls: 'lantern', icon: '🏮', shortName: 'Cổ Trấn Hoa Đăng', rangeLabel: 'V11–V14' },
-  { id: 'aurora_fjord', cls: 'aurora', icon: '🌌', shortName: 'Vịnh Cực Quang', rangeLabel: 'V15–V18' },
+  { id: 'lake', cls: 'lake', icon: '🏞️', shortName: 'Thanh Bình', harborShort: 'Bến Làng', rangeLabel: 'V1–V6' },
+  { id: 'coral_island', cls: 'coral', icon: '🏝️', shortName: 'San Hô', harborShort: 'Bến Tiki', rangeLabel: 'V7–V10' },
+  { id: 'lantern_town', cls: 'lantern', icon: '🏮', shortName: 'Hoa Đăng', harborShort: 'Bến Phố Cổ', rangeLabel: 'V11–V14' },
+  { id: 'aurora_fjord', cls: 'aurora', icon: '🌌', shortName: 'Cực Quang', harborShort: 'Bến Cảng', rangeLabel: 'V15–V18' },
 ];
 
 const TIMED_WORLD_TABS: WorldTabMeta[] = [
@@ -105,25 +122,106 @@ const TIMED_WORLD_TABS: WorldTabMeta[] = [
     id: 'sunset_mirage',
     cls: 'sunset',
     icon: '🌅',
-    shortName: 'Đảo Ảo Ảnh Hoàng Hôn',
+    shortName: 'Hoàng Hôn',
+    harborShort: 'Bến Gương',
     rangeLabel: 'V19–V20',
-    isNew: true,
     isTimed: true,
   },
   {
     id: 'starfall_abyss',
     cls: 'starfall',
     icon: '🌠',
-    shortName: 'Đầm Tinh Vân Sao Băng',
+    shortName: 'Sao Băng',
+    harborShort: 'Đài Thiên Văn',
     rangeLabel: 'V21–V22',
-    isNew: true,
     isTimed: true,
   },
 ];
 
 const ALL_WORLD_TABS: WorldTabMeta[] = [...PERMANENT_WORLD_TABS, ...TIMED_WORLD_TABS];
 
-/** Hải Đồ 6 Thế Giới (22 Vùng Câu) · 4 Thế Giới Vĩnh Viễn (V1–V18) & 2 Thế Giới Khung Giờ (V19–V22) */
+const WORLD_TAB_BY_ID: Record<TownMapId, WorldTabMeta> = ALL_WORLD_TABS.reduce(
+  (acc, t) => {
+    acc[t.id] = t;
+    return acc;
+  },
+  {} as Record<TownMapId, WorldTabMeta>,
+);
+
+/** Tên ngắn sắc nét hiển thị ngay dưới từng ghim vùng câu trên Hải Đồ */
+const ZONE_MAP_SHORT_LABELS: Record<number, string> = {
+  1: 'Bình Minh',
+  2: 'Đầm Sen',
+  3: 'Đảo Ngọc',
+  4: 'Đom Đóm',
+  5: 'San Hô',
+  6: 'Thác Băng',
+  7: 'Hải Đường',
+  8: 'Tàu Hải Tặc',
+  9: 'Đền Ngọc Trai',
+  10: 'Núi Lửa Biển',
+  11: 'Hoa Đăng',
+  12: 'Rừng Trúc',
+  13: 'Đảo Sen',
+  14: 'Ngân Hà',
+  15: 'Cảng Băng',
+  16: 'Tàu Viking',
+  17: 'Onsen Tuyết',
+  18: 'Sông Băng',
+  19: 'Biển Gương',
+  20: 'Cổng Mặt Trời',
+  21: 'Thiên Hà',
+  22: 'Hố Pha Lê',
+};
+
+interface ShopLandmark {
+  id: string;
+  kind: 'fishing' | 'fishmarket' | 'gachashop' | 'enchantshop' | 'rodshop' | 'wardrobe';
+  icon: string;
+  shortLabel: string;
+  fullName: string;
+  x: number;
+  y: number;
+}
+
+/** Tọa độ cửa tiệm thực tế từ `src/world/map.ts` — tập trung dọc đại lộ trung tâm dễ đi lại */
+const WORLD_SHOP_LANDMARKS: Record<TownMapId, ShopLandmark[]> = {
+  lake: [
+    { id: 'shop_lake_enchant', kind: 'enchantshop', icon: '🔮', shortLabel: 'Phù Phép', fullName: 'Đài Phù Phép Nguyệt Minh (Đại Lộ Trăng Khuyết)', x: 15.4, y: 8.8 },
+    { id: 'shop_lake_rod', kind: 'fishing', icon: '🪱', shortLabel: 'Tiệm Mồi', fullName: 'Tiệm Mồi & Hỗ Trợ Ông Năm (Đại Lộ Trăng Khuyết)', x: 20.8, y: 8.9 },
+    { id: 'shop_lake_market', kind: 'fishmarket', icon: '🐟', shortLabel: 'Chợ Cá', fullName: 'Chợ Cá Cô Tư · Thu Mua Cá (Đại Lộ Trăng Khuyết)', x: 26.8, y: 8.9 },
+    { id: 'shop_lake_workshop', kind: 'rodshop', icon: '⚒️', shortLabel: 'Luyện Cần', fullName: 'Xưởng Luyện Cần Thợ Rèn Tám Búa (Quảng Trường Ngư Vương)', x: 40.0, y: 8.8 },
+    { id: 'shop_lake_gacha', kind: 'gachashop', icon: '🎁', shortLabel: 'Hộp Báu', fullName: 'Quầy Hộp Báu & Đổi Sò Bác Bảy (Đại Lộ Trăng Khuyết)', x: 45.2, y: 8.8 },
+    { id: 'shop_lake_wardrobe', kind: 'wardrobe', icon: '👗', shortLabel: 'Cô Linh', fullName: 'Tiệm Thời Trang Cô Linh (Đại Lộ Trăng Khuyết)', x: 50.2, y: 8.9 },
+  ],
+  coral_island: [
+    { id: 'shop_coral_rod', kind: 'fishing', icon: '🪱', shortLabel: 'Tiệm Mồi', fullName: 'Tiệm Mồi Tiki Ông Năm (Quảng Trường Sao Biển)', x: 10.5, y: 21.5 },
+    { id: 'shop_coral_wardrobe', kind: 'wardrobe', icon: '👗', shortLabel: 'Cô Linh', fullName: 'Biệt Thự Thời Trang Cô Linh (Quảng Trường Sao Biển)', x: 10.5, y: 32.5 },
+    { id: 'shop_coral_market', kind: 'fishmarket', icon: '🐟', shortLabel: 'Chợ Cá', fullName: 'Chợ Cá Cô Tư (Đảo Cướp Biển Bờ Bắc)', x: 34.3, y: 12.6 },
+  ],
+  lantern_town: [
+    { id: 'shop_lantern_rod', kind: 'fishing', icon: '🪱', shortLabel: 'Tiệm Mồi', fullName: 'Tiệm Mồi Phố Hội Ông Năm (Phố Đi Bộ Nam)', x: 16.0, y: 44.2 },
+    { id: 'shop_lantern_wardrobe', kind: 'wardrobe', icon: '👗', shortLabel: 'Cô Linh', fullName: 'Tiệm Lụa Cổ Trấn Cô Linh (Phố Đi Bộ Nam)', x: 31.0, y: 44.2 },
+    { id: 'shop_lantern_market', kind: 'fishmarket', icon: '🐟', shortLabel: 'Chợ Cá', fullName: 'Chợ Cá Phố Cổ Cô Tư (Phố Đi Bộ Nam)', x: 41.0, y: 44.2 },
+  ],
+  aurora_fjord: [
+    { id: 'shop_aurora_rod', kind: 'fishing', icon: '🪱', shortLabel: 'Tiệm Mồi', fullName: 'Tiệm Mồi Bắc Cực Ông Năm (Quảng Trường Hoa Tuyết)', x: 21.0, y: 45.5 },
+    { id: 'shop_aurora_market', kind: 'fishmarket', icon: '🐟', shortLabel: 'Chợ Cá', fullName: 'Chợ Cá Cực Quang Cô Tư (Quảng Trường Hoa Tuyết)', x: 43.0, y: 45.2 },
+    { id: 'shop_aurora_wardrobe', kind: 'wardrobe', icon: '👗', shortLabel: 'Cô Linh', fullName: 'Tiệm Thời Trang Băng Cô Linh (Quảng Trường Hoa Tuyết)', x: 50.5, y: 45.5 },
+  ],
+  sunset_mirage: [
+    { id: 'shop_sunset_rod', kind: 'fishing', icon: '🪱', shortLabel: 'Tiệm Mồi', fullName: 'Tiệm Mồi Gương Vàng Ông Năm (Quảng Trường Mặt Trời)', x: 14.0, y: 30.3 },
+    { id: 'shop_sunset_wardrobe', kind: 'wardrobe', icon: '👗', shortLabel: 'Cô Linh', fullName: 'Biệt Thự Hoàng Hôn Cô Linh (Quảng Trường Mặt Trời)', x: 16.5, y: 43.9 },
+    { id: 'shop_sunset_market', kind: 'fishmarket', icon: '🐟', shortLabel: 'Chợ Cá', fullName: 'Chợ Cá Biển Gương Cô Tư (Đảo Vầng Dương)', x: 54.9, y: 22.6 },
+  ],
+  starfall_abyss: [
+    { id: 'shop_starfall_rod', kind: 'fishing', icon: '🪱', shortLabel: 'Tiệm Mồi', fullName: 'Tiệm Mồi Sao Băng Ông Năm (Cảng Đá Mặt Trăng)', x: 24.0, y: 45.6 },
+    { id: 'shop_starfall_market', kind: 'fishmarket', icon: '🐟', shortLabel: 'Chợ Cá', fullName: 'Chợ Cá Sao Băng Cô Tư (Cảng Đá Mặt Trăng)', x: 40.4, y: 45.2 },
+    { id: 'shop_starfall_wardrobe', kind: 'wardrobe', icon: '👗', shortLabel: 'Cô Linh', fullName: 'Tiệm Lụa Ngân Hà Cô Linh (Cảng Đá Mặt Trăng)', x: 48.0, y: 45.6 },
+  ],
+};
+
+/** Hải Đồ 6 Thế Giới (22 Vùng Câu) · Bố cục tối giản, không trùng lặp, tương tác trực quan hai chiều */
 export function WorldMapView({ onClose }: { onClose: () => void }) {
   const g = useGame((s) => s.game);
   const now = useGame((s) => s.now);
@@ -131,6 +229,36 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
   const toast = useGame((s) => s.toast);
   const livePeers = useOnline((s) => s.peers);
   const worldPlayers = useOnline((s) => s.worldPlayers);
+
+  const activeMap: TownMapId = normalizeMapId(worldInfo.map);
+  const playerX = worldInfo.px > 0 ? worldInfo.px : MAPS[activeMap].spawn[0];
+  const playerY = worldInfo.py > 0 ? worldInfo.py : MAPS[activeMap].spawn[1];
+  const currentZone = detectFishingZone(activeMap, playerX, playerY);
+
+  const [selectedMap, setSelectedMap] = useState<TownMapId>(() => activeMap);
+  const [selectedZoneId, setSelectedZoneId] = useState<number>(() => currentZone.id);
+  const [hoverPinId, setHoverPinId] = useState<string | null>(null);
+  const [hoverZoneId, setHoverZoneId] = useState<number | null>(null);
+  const [mapMode, setMapMode] = useState<'atlas' | 'radar'>('atlas');
+  const [showShops, setShowShops] = useState<boolean>(true);
+
+  const selectWorld = (targetId: TownMapId, focusZoneId?: number) => {
+    sfx.click();
+    setHoverPinId(null);
+    setHoverZoneId(null);
+    setSelectedMap(targetId);
+    if (targetId !== activeMap) {
+      setMapMode('atlas');
+    }
+    const targetZones = zonesForMap(targetId);
+    if (focusZoneId && targetZones.some((z) => z.id === focusZoneId)) {
+      setSelectedZoneId(focusZoneId);
+    } else if (targetId === activeMap) {
+      setSelectedZoneId(currentZone.id);
+    } else if (targetZones[0]) {
+      setSelectedZoneId(targetZones[0].id);
+    }
+  };
 
   const otherOnlineByMap = useMemo(() => {
     const counts: Record<TownMapId, number> = {
@@ -155,26 +283,21 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
     return counts;
   }, [worldPlayers, livePeers]);
 
-  const activeMap: TownMapId = normalizeMapId(worldInfo.map);
-  const [selectedMap, setSelectedMap] = useState<TownMapId>(() => activeMap);
-  const [hoverPinId, setHoverPinId] = useState<string | null>(null);
-
   const mapInfo = MAPS[selectedMap];
+  const tabMeta = WORLD_TAB_BY_ID[selectedMap];
   const isViewingCurrentMap = selectedMap === activeMap;
 
   const W = Math.max(1, isViewingCurrentMap && worldInfo.mapW > 1 ? worldInfo.mapW : mapInfo.w || 72);
   const H = Math.max(1, isViewingCurrentMap && worldInfo.mapH > 1 ? worldInfo.mapH : mapInfo.h || 52);
-  const pctNum = (v: number, max: number) => Math.min(96, Math.max(4, (v / max) * 100));
+  const pctNum = (v: number, max: number) => Math.min(95, Math.max(5, (v / max) * 100));
   const pct = (v: number, max: number) => `${pctNum(v, max)}%`;
-
-  const playerX = worldInfo.px > 0 ? worldInfo.px : MAPS[activeMap].spawn[0];
-  const playerY = worldInfo.py > 0 ? worldInfo.py : MAPS[activeMap].spawn[1];
 
   const season = getCurrentSeason(now);
   const activeEvent = useMemo(() => getActiveLakeEvent(now), [now]);
   const apexVortex = useMemo(() => getApexVortexStatus(now), [now]);
   const hotFishSlot = Math.floor(now / 60_000);
   const hotFish = useMemo(() => getDailyHotFish(now), [hotFishSlot]);
+
   const worldMasteryAll = useMemo(
     () => getWorldMasteryProgress(g),
     [g.fishing?.best, g.worldMasteryClaimed],
@@ -191,6 +314,7 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
       ),
     [worldMasteryAll],
   );
+
   const timedStatuses = useMemo(
     () => ({
       sunset_mirage: getTimedMapStatus('sunset_mirage', now, g.mapPasses),
@@ -205,28 +329,27 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
   const selectedCanEnter = !selectedTimedStatus || selectedTimedStatus.open;
   const canUseFreeDailyPass = canClaimFreeDailyWarpPass(g, now);
 
-  const currentZone = detectFishingZone(activeMap, playerX, playerY);
-
   const mapZones = useMemo(() => zonesForMap(selectedMap), [selectedMap]);
-
-  // Ghim dịch chuyển của bản đồ đang chọn từ WAYPOINTS
   const mapWaypoints = useMemo(
     () => WAYPOINTS.filter((w) => w.map === selectedMap),
     [selectedMap],
   );
-
   const harborWaypoint = useMemo(
     () => mapWaypoints.find((w) => isHarborWaypoint(w)) ?? mapWaypoints[0],
     [mapWaypoints],
   );
+  const shopLandmarks = WORLD_SHOP_LANDMARKS[selectedMap];
 
-  // Cá HOT 2 Giờ của thế giới đang xem (ưu tiên hiển thị trước)
+  const selectedZone: FishingZoneDef = useMemo(
+    () => mapZones.find((z) => z.id === selectedZoneId) ?? mapZones[0],
+    [mapZones, selectedZoneId],
+  );
+
   const worldHotOffers = useMemo(() => {
     const zIds = new Set(mapZones.map((z) => z.id));
     return hotFish.offers.filter((o) => zIds.has(o.species.zoneId));
   }, [hotFish, mapZones]);
 
-  // Ghim 🗺️ Bản Đồ Kho Báu đang theo dấu nếu trùng thế giới đang chọn
   const activeTreasure = g.activeTreasureMap ?? null;
   const treasurePin = useMemo(() => {
     if (!activeTreasure || activeTreasure.mapId !== selectedMap) return null;
@@ -241,8 +364,8 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
         })();
     const bottle = OCEAN_BOTTLE_BY_ID[activeTreasure.bottleId];
     return {
-      x: Math.min(W - 4, Math.max(4, bx + 3.2)),
-      y: Math.min(H - 4, Math.max(4, by - 3.0)),
+      x: Math.min(W - 5, Math.max(5, bx + 4.0)),
+      y: Math.min(H - 5, Math.max(5, by - 3.6)),
       zoneId: activeTreasure.zoneId,
       zoneName: activeTreasure.zoneName,
       title: bottle?.title ?? 'Kho Báu Đại Dương',
@@ -250,7 +373,6 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
     };
   }, [activeTreasure, selectedMap, mapWaypoints, W, H]);
 
-  // Ghim 🐋 Xoáy Thủy Quái Đại Dương đang hoạt động trên thế giới đang xem
   const apexPin = useMemo(() => {
     if (!apexVortex.active) return null;
     if (worldInfo.apexSpot && worldInfo.apexSpot.map === selectedMap) {
@@ -268,14 +390,13 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
     const picked = zoneWps[apexVortex.cycleKey % zoneWps.length];
     const [bx, by] = waypointAt(picked);
     return {
-      x: Math.min(W - 4, Math.max(4, bx - 3.2)),
-      y: Math.min(H - 4, Math.max(4, by - 3.0)),
+      x: Math.min(W - 5, Math.max(5, bx - 4.0)),
+      y: Math.min(H - 5, Math.max(5, by - 3.6)),
       zoneId: picked.zoneId,
       title: apexVortex.title,
     };
   }, [apexVortex.active, apexVortex.cycleKey, apexVortex.title, selectedMap, isViewingCurrentMap, mapWaypoints, W, H]);
 
-  // Tập loài cá đã từng câu được (từ sổ kỷ lục + kho cá hiện có)
   const discoveredSet = useMemo(() => {
     const set = new Set<string>(Object.keys(g.fishing?.best ?? {}));
     for (const f of g.fishing?.fishBag ?? []) set.add(f.id);
@@ -306,18 +427,6 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
     return out;
   }, [discoveredSet]);
 
-  const mapSpecies = useMemo(() => {
-    const zoneIds = new Set(mapZones.map((z) => z.id));
-    return ALL_FISH_SPECIES.filter((f) => zoneIds.has(f.zoneId));
-  }, [mapZones]);
-
-  const mapDiscovered = useMemo(
-    () => mapSpecies.filter((f) => discoveredSet.has(f.id)).length,
-    [mapSpecies, discoveredSet],
-  );
-  const mapProgressPct = mapSpecies.length > 0 ? Math.round((mapDiscovered / mapSpecies.length) * 100) : 0;
-
-  // Đánh giá cấp cần câu hiện tại so với recommendedRodLevel từng vùng
   const equippedRod = ROD_BY_ID[g.fishingGear?.rod ?? 'rod_bamboo'] ?? ROD_BY_ID.rod_bamboo;
   const equippedRodLevel = ROD_RARITY_LEVEL[equippedRod?.rarity ?? 'N'] ?? 1;
 
@@ -352,7 +461,7 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
       if (!st.open) {
         sfx.click();
         toast(
-          `🔒 ${MAPS[targetMap].name} đang đóng (mở lúc ${st.nextOpenLabel} · còn ${formatLongCountdown(st.nextOpenMs)}). Hãy dùng Vé Mở Cổng 15 phút ngay bên trái!`,
+          `🔒 ${MAPS[targetMap].name} đang đóng (mở lúc ${st.nextOpenLabel} · còn ${formatCompactDuration(st.nextOpenMs)}). Hãy dùng Vé Mở Cổng 15 phút bên phải!`,
           'err',
         );
         return;
@@ -381,93 +490,52 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
     teleportTo(targetMap, fallback.x, fallback.y);
   };
 
-  const goZone = (z: FishingZoneDef) => {
-    goZoneById(z.id, selectedMap);
-  };
-
   const goToActiveFrenzy = () => {
-    const targetMap = activeEvent.mapId;
-    const wps = WAYPOINTS.filter((w) => w.map === targetMap);
-    const wp =
-      wps.find((w) => w.id === `wp_zone${activeEvent.zoneId}`) ??
-      wps.find((w) => w.zoneId === activeEvent.zoneId && !isHarborWaypoint(w));
-    if (wp) {
-      goWaypoint(wp);
-      return;
-    }
-    const fallback = EVENT_ZONE_TELEPORT(activeEvent.zoneId);
-    teleportTo(targetMap, fallback.x, fallback.y);
+    goZoneById(activeEvent.zoneId, activeEvent.mapId);
   };
 
-  const lakeZoneCount = worldStats.lake.zones;
-  const coralZoneCount = worldStats.coral_island.zones;
-  const lanternZoneCount = worldStats.lantern_town.zones;
-  const auroraZoneCount = worldStats.aurora_fjord.zones;
-  const sunsetZoneCount = worldStats.sunset_mirage.zones;
-  const starfallZoneCount = worldStats.starfall_abyss.zones;
-  const mapHasFrenzy = activeEvent.active && activeEvent.mapId === selectedMap;
-  const showLiveMinimap = isViewingCurrentMap && Boolean(worldInfo.minimap);
+  const canUseRadar = isViewingCurrentMap && Boolean(worldInfo.minimap);
+  const showingRadar = canUseRadar && mapMode === 'radar';
+  const currentMapPeers = useMemo(
+    () => (isViewingCurrentMap ? livePeers.filter((p) => p.map === selectedMap) : []),
+    [isViewingCurrentMap, livePeers, selectedMap],
+  );
 
-  const infoCardTheme =
-    selectedMap === 'coral_island'
-      ? 'is-coral'
-      : selectedMap === 'lantern_town'
-        ? 'is-lantern'
-        : selectedMap === 'aurora_fjord'
-          ? 'is-aurora'
-          : selectedMap === 'sunset_mirage'
-            ? 'is-sunset'
-            : selectedMap === 'starfall_abyss'
-              ? 'is-starfall'
-              : '';
-  const tagPillTheme =
-    selectedMap === 'coral_island'
-      ? 'coral'
-      : selectedMap === 'lantern_town'
-        ? 'lantern'
-        : selectedMap === 'aurora_fjord'
-          ? 'aurora'
-          : selectedMap === 'sunset_mirage'
-            ? 'sunset'
-            : selectedMap === 'starfall_abyss'
-              ? 'starfall'
-              : '';
-  const canvasTheme =
-    selectedMap === 'coral_island'
-      ? 'theme-coral'
-      : selectedMap === 'lantern_town'
-        ? 'theme-lantern'
-        : selectedMap === 'aurora_fjord'
-          ? 'theme-aurora'
-          : selectedMap === 'sunset_mirage'
-            ? 'theme-sunset'
-            : selectedMap === 'starfall_abyss'
-              ? 'theme-starfall'
-              : 'theme-lake';
-  const harborButtonLabel =
-    selectedMap === 'starfall_abyss'
-      ? '⚓ Bến Đài Thiên Văn'
-      : selectedMap === 'sunset_mirage'
-        ? '⚓ Bến Gương Vàng'
-        : selectedMap === 'aurora_fjord'
-          ? '⚓ Bến Cực Quang'
-          : selectedMap === 'lantern_town'
-            ? '⚓ Bến Hoa Đăng'
-            : selectedMap === 'coral_island'
-              ? '⚓ Bến San Hô'
-              : '⚓ Bến Làng Thanh Bình';
+  // Dữ liệu Spotlight của Vùng Câu đang chọn
+  const spotSpecies = useMemo(
+    () => ALL_FISH_SPECIES.filter((f) => f.zoneId === selectedZone.id),
+    [selectedZone.id],
+  );
+  const spotCaught = useMemo(
+    () => spotSpecies.filter((f) => discoveredSet.has(f.id)).length,
+    [spotSpecies, discoveredSet],
+  );
+  const spotPct = spotSpecies.length > 0 ? Math.round((spotCaught / spotSpecies.length) * 100) : 0;
+  const spotMythic = FISH_BY_ID[selectedZone.superRareFishId];
+  const spotMythicCaught = Boolean(spotMythic && discoveredSet.has(spotMythic.id));
+  const spotIsHere = isViewingCurrentMap && currentZone.id === selectedZone.id;
+  const spotIsFrenzy = activeEvent.active && activeEvent.zoneId === selectedZone.id;
+  const spotHotOffers = useMemo(
+    () => hotFish.offers.filter((o) => o.species.zoneId === selectedZone.id),
+    [hotFish.offers, selectedZone.id],
+  );
+  const spotRodReady = equippedRodLevel >= selectedZone.recommendedRodLevel;
+  const spotRodTier = recommendedRodTierLabel(selectedZone.recommendedRodLevel);
+
+  const canvasTheme = `theme-${tabMeta.cls}`;
 
   return (
-    <div className="wmap">
+    <div className="atlas-root">
       <style>{WORLD_MAP_ATLAS_CSS}</style>
 
-      {/* ---------------- 0A. THANH 4 THẾ GIỚI VĨNH VIỄN (V1–V18) ---------------- */}
-      <nav className="wmap-switcher" role="tablist" aria-label="Chọn thế giới câu cá thường trực">
+      {/* ==================== 1. THANH CHỌN 6 THẾ GIỚI (1 HÀNG DUY NHẤT) ==================== */}
+      <nav className="atlas-worldbar" role="tablist" aria-label="Chọn thế giới câu cá">
         {PERMANENT_WORLD_TABS.map((tab) => {
           const st = worldStats[tab.id];
           const isSelected = selectedMap === tab.id;
-          const isActiveWorld = activeMap === tab.id;
-          const hasFrenzyHere = activeEvent.active && activeEvent.mapId === tab.id;
+          const isHere = activeMap === tab.id;
+          const hasFrenzy = activeEvent.active && activeEvent.mapId === tab.id;
+          const peersHere = otherOnlineByMap[tab.id];
           const pctTab = st.total > 0 ? Math.round((st.caught / st.total) * 100) : 0;
 
           return (
@@ -476,426 +544,278 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
               type="button"
               role="tab"
               aria-selected={isSelected}
-              className={`wmap-dest-btn ${tab.cls} ${isSelected ? 'on' : ''}`}
-              onClick={() => {
-                sfx.click();
-                setHoverPinId(null);
-                setSelectedMap(tab.id);
-              }}
-              title={`${tab.shortName} (${tab.rangeLabel}) · ${st.caught}/${st.total} loài`}
+              className={`atlas-wtab ${tab.cls} ${isSelected ? 'on' : ''}`}
+              onClick={() => selectWorld(tab.id)}
+              title={`${MAPS[tab.id].name} (${tab.rangeLabel}) · ${st.caught}/${st.total} loài`}
             >
-              <span className="wmap-dest-ico" aria-hidden="true">
+              <span className="atlas-wtab-ico" aria-hidden="true">
                 {tab.icon}
               </span>
-              <div className="wmap-dest-copy">
-                <div className="wmap-dest-head">
+              <span className="atlas-wtab-body">
+                <span className="atlas-wtab-top">
                   <b>{tab.shortName}</b>
-                  {isActiveWorld && <span className="wmap-dest-pill here" title="Đang ở thế giới này">📍</span>}
-                  {otherOnlineByMap[tab.id] > 0 && (
-                    <span
-                      className="wmap-dest-pill peer-online"
-                      title={`${otherOnlineByMap[tab.id]} cần thủ khác đang câu tại đây`}
-                    >
-                      🟢 {otherOnlineByMap[tab.id]}
-                    </span>
+                  {isHere && <i className="atlas-dot here" title="Bạn đang ở đây">📍</i>}
+                  {hasFrenzy && <i className="atlas-dot frenzy" title={`Sốt Cá Vàng V${activeEvent.zoneId}`}>⚡</i>}
+                  {peersHere > 0 && (
+                    <i className="atlas-dot peer" title={`${peersHere} cần thủ đang ở đây`}>
+                      🟢{peersHere}
+                    </i>
                   )}
-                  {hasFrenzyHere && (
-                    <span className="wmap-dest-pill frenzy">⚡ V{activeEvent.zoneId}</span>
-                  )}
-                </div>
-                <div className="wmap-dest-subrow">
-                  <small>{tab.rangeLabel}</small>
-                  <span className="wmap-dest-dex">
-                    🐟 {st.caught}/{st.total}
-                  </span>
-                </div>
-                <span className="wmap-dest-prog" aria-hidden="true">
-                  <i style={{ width: `${pctTab}%` }} />
                 </span>
-              </div>
+                <span className="atlas-wtab-sub">
+                  <small>{tab.rangeLabel}</small>
+                  <em>🐟 {st.caught}/{st.total}</em>
+                </span>
+              </span>
+              <span className="atlas-wtab-bar" aria-hidden="true">
+                <i style={{ width: `${pctTab}%` }} />
+              </span>
+            </button>
+          );
+        })}
+
+        <span className="atlas-worldbar-sep" aria-hidden="true" title="Thế giới mở theo khung giờ" />
+
+        {TIMED_WORLD_TABS.map((tab) => {
+          const tid = tab.id as TimedMapId;
+          const st = worldStats[tab.id];
+          const tStatus = timedStatuses[tid];
+          const isSelected = selectedMap === tab.id;
+          const isHere = activeMap === tab.id;
+          const peersHere = otherOnlineByMap[tab.id];
+          const pctTab = st.total > 0 ? Math.round((st.caught / st.total) * 100) : 0;
+
+          const statusText = tStatus.naturalOpen
+            ? `🟢 Mở · ${formatCompactDuration(tStatus.remainingMs)}`
+            : tStatus.accessViaPass
+              ? `🎟️ Vé · ${formatCompactDuration(tStatus.remainingMs)}`
+              : `🔒 ${tStatus.nextOpenLabel} (${formatCompactDuration(tStatus.nextOpenMs)})`;
+          const statusCls = tStatus.naturalOpen ? 'open' : tStatus.accessViaPass ? 'pass' : 'locked';
+
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              className={`atlas-wtab is-timed ${tab.cls} ${isSelected ? 'on' : ''} ${tStatus.open ? 'is-open' : 'is-closed'}`}
+              onClick={() => selectWorld(tab.id)}
+              title={`${MAPS[tab.id].name} (${tab.rangeLabel}) · ${tStatus.scheduleText}`}
+            >
+              <span className="atlas-wtab-ico" aria-hidden="true">
+                {tab.icon}
+              </span>
+              <span className="atlas-wtab-body">
+                <span className="atlas-wtab-top">
+                  <b>{tab.shortName}</b>
+                  {isHere && <i className="atlas-dot here" title="Bạn đang ở đây">📍</i>}
+                  {peersHere > 0 && (
+                    <i className="atlas-dot peer" title={`${peersHere} cần thủ đang ở đây`}>
+                      🟢{peersHere}
+                    </i>
+                  )}
+                </span>
+                <span className="atlas-wtab-sub">
+                  <span className={`atlas-timed-chip ${statusCls}`}>{statusText}</span>
+                </span>
+              </span>
+              <span className="atlas-wtab-bar" aria-hidden="true">
+                <i style={{ width: `${pctTab}%` }} />
+              </span>
             </button>
           );
         })}
       </nav>
 
-      {/* ---------------- 0B. HÀNG THẾ GIỚI KHUNG GIỜ ĐẶC BIỆT (V19–V22) ---------------- */}
-      <div className="wmap-timed-bar" role="tablist" aria-label="Thế Giới Khung Giờ Đặc Biệt">
-        <div className="wmap-timed-label" title="Mở theo lịch hoặc dùng Vé Mở Cổng 15 phút">
-          <span>⏳ Khung Giờ</span>
-        </div>
-        <div className="wmap-timed-row">
-          {TIMED_WORLD_TABS.map((tab) => {
-            const tid = tab.id as TimedMapId;
-            const st = worldStats[tab.id];
-            const tStatus = timedStatuses[tid];
-            const cfg = TIMED_MAPS_CONFIG[tid];
-            const isSelected = selectedMap === tab.id;
-            const isActiveWorld = activeMap === tab.id;
-            const pctTab = st.total > 0 ? Math.round((st.caught / st.total) * 100) : 0;
+      {/* ==================== 2. KHUNG HẢI ĐỒ TRỰC QUAN + THANH VÙNG CÂU ==================== */}
+      <section className="atlas-main">
+        {/* ---------- CỘT TRÁI: HẢI ĐỒ MINH HỌA FULL-BLEED + GHIM TƯƠNG TÁC ---------- */}
+        <div className={`atlas-stage-card ${canvasTheme}`}>
+          <header className="atlas-stage-head">
+            <div className="atlas-stage-title">
+              <span className="atlas-stage-ico" aria-hidden="true">{tabMeta.icon}</span>
+              <h4>{mapInfo.name}</h4>
+              <span
+                className="atlas-season-chip"
+                style={{ color: season.color }}
+                title={`Mùa hiện tại: ${season.name} · Còn ${season.timeLeftStr}`}
+              >
+                {season.emoji} {season.name}
+              </span>
+              {selectedIsTimed && (
+                <span className="atlas-timed-tag" title={selectedTimedStatus?.scheduleText}>
+                  ⏳ Khung giờ
+                </span>
+              )}
+            </div>
 
-            return (
+            <div className="atlas-stage-controls">
               <button
-                key={tab.id}
                 type="button"
-                role="tab"
-                aria-selected={isSelected}
-                className={`wmap-timed-btn ${tab.cls} ${isSelected ? 'on' : ''} ${tStatus.open ? 'is-open' : 'is-closed'}`}
+                className={`atlas-ctrl-pill ${showShops ? 'on' : ''}`}
                 onClick={() => {
                   sfx.click();
-                  setHoverPinId(null);
-                  setSelectedMap(tab.id);
+                  setShowShops((v) => !v);
                 }}
-                title={`${cfg.name} (${tab.rangeLabel}) · ${tStatus.scheduleText}`}
+                title={showShops ? 'Ẩn vị trí cửa tiệm trên bản đồ' : 'Hiện vị trí cửa tiệm Ông Năm & Cô Linh'}
               >
-                <span className="wmap-dest-ico timed-ico" aria-hidden="true">
-                  {tab.icon}
-                </span>
-                <div className="wmap-dest-copy">
-                  <div className="wmap-dest-head">
-                    <b>{tab.shortName}</b>
-                    <span className="wmap-timed-range">{tab.rangeLabel}</span>
-                    {isActiveWorld && <span className="wmap-dest-pill here" title="Đang ở thế giới này">📍</span>}
-                    {otherOnlineByMap[tab.id] > 0 && (
-                      <span
-                        className="wmap-dest-pill peer-online"
-                        title={`${otherOnlineByMap[tab.id]} cần thủ khác đang câu tại đây`}
-                      >
-                        🟢 {otherOnlineByMap[tab.id]}
-                      </span>
-                    )}
-                  </div>
-                  <div className="wmap-timed-status-row">
-                    {tStatus.naturalOpen ? (
-                      <span className="wmap-time-pill open">
-                        🟢 MỞ · {formatLongCountdown(tStatus.remainingMs)}
-                      </span>
-                    ) : tStatus.accessViaPass ? (
-                      <span className="wmap-time-pill pass">
-                        🎟️ VÉ · {formatLongCountdown(tStatus.remainingMs)}
-                      </span>
-                    ) : (
-                      <span className="wmap-time-pill locked">
-                        🔒 {tStatus.nextOpenLabel} · {formatLongCountdown(tStatus.nextOpenMs)}
-                      </span>
-                    )}
-                    <span className="wmap-dest-dex">
-                      🐟 {st.caught}/{st.total}
-                    </span>
-                  </div>
-                  <span className="wmap-dest-prog" aria-hidden="true">
-                    <i style={{ width: `${pctTab}%` }} />
-                  </span>
-                </div>
+                🏪 Tiệm
               </button>
-            );
-          })}
-        </div>
-      </div>
 
-      {/* ---------------- 1. TỔNG QUAN & BẢN ĐỒ TRỰC TIẾP / HẢI ĐỒ ---------------- */}
-      <section className="wmap-hero">
-        <div className={`wmap-info-card ${infoCardTheme}`}>
-          <div className="wmap-badge-row">
-            <span className={`wmap-tag-pill ${tagPillTheme}`}>
-              {selectedMap === 'sunset_mirage'
-                ? `🌅 V19–V20 (${sunsetZoneCount} vùng)`
-                : selectedMap === 'starfall_abyss'
-                  ? `🌠 V21–V22 (${starfallZoneCount} vùng)`
-                  : selectedMap === 'coral_island'
-                    ? `🏝️ V7–V10 (${coralZoneCount} vùng)`
-                    : selectedMap === 'lantern_town'
-                      ? `🏮 V11–V14 (${lanternZoneCount} vùng)`
-                      : selectedMap === 'aurora_fjord'
-                        ? `🌌 V15–V18 (${auroraZoneCount} vùng)`
-                        : `🌊 V1–V6 (${lakeZoneCount} vùng)`}
-            </span>
-            <span
-              className="wmap-season-pill"
-              style={{ color: season.color }}
-              title={`Mùa hiện tại: ${season.name} · Còn ${season.timeLeftStr}`}
-            >
-              {season.emoji} {season.name}
-            </span>
-          </div>
-
-          <h4
-            className="wmap-title"
-            title={selectedTimedCfg ? selectedTimedCfg.eventDesc : mapInfo.sub}
-          >
-            {mapInfo.name}
-          </h4>
-
-          {isViewingCurrentMap && (
-            <p className="wmap-sub">
-              📍{' '}
-              <b style={{ color: currentZone.color }}>
-                {currentZone.emoji} V{currentZone.id} · {currentZone.name}
-              </b>
-            </p>
-          )}
-
-          {/* Thẻ Trạng Thái & Vé Mở Cổng cho 2 Thế Giới Khung Giờ */}
-          {selectedTimedId && selectedTimedStatus && selectedTimedCfg && (
-            <div
-              className={`wmap-portal-box ${selectedTimedStatus.open ? 'open' : 'closed'} ${selectedMap === 'starfall_abyss' ? 'is-starfall' : 'is-sunset'}`}
-              title={`${selectedTimedCfg.eventTitle} — ${selectedTimedCfg.eventDesc}`}
-            >
-              <div className="wmap-portal-head">
-                <span className={`wmap-portal-badge ${selectedTimedStatus.naturalOpen ? 'open' : selectedTimedStatus.accessViaPass ? 'pass' : 'locked'}`}>
-                  {selectedTimedStatus.naturalOpen
-                    ? `🟢 MỞ · ${formatLongCountdown(selectedTimedStatus.remainingMs)}`
-                    : selectedTimedStatus.accessViaPass
-                      ? `🎟️ VÉ · ${formatLongCountdown(selectedTimedStatus.remainingMs)}`
-                      : `🔒 ${selectedTimedStatus.nextOpenLabel} · ${formatLongCountdown(selectedTimedStatus.nextOpenMs)}`}
-                </span>
-              </div>
-              <div className="wmap-portal-sched">
-                🕒 <b>{selectedTimedStatus.scheduleText}</b>
-              </div>
-              <div className="wmap-portal-buffs">
-                <span>✨ ×{selectedTimedCfg.rareMult} Hiếm</span>
-                <span>🧬 ×{selectedTimedCfg.mutationMult} ĐB</span>
-                <span>🪙 +{Math.round((selectedTimedCfg.goldMult - 1) * 100)}%</span>
-              </div>
-
-              {!selectedTimedStatus.open && (
-                <div className="wmap-pass-actions">
-                  {canUseFreeDailyPass && (
-                    <button
-                      type="button"
-                      className="btn sm block wmap-pass-btn free"
-                      onClick={() => handleClaimFreePass(selectedTimedId)}
-                    >
-                      🎟️ Vé Miễn Phí (15p)
-                    </button>
-                  )}
-                  <div className="wmap-pass-buy-row">
-                    <button
-                      type="button"
-                      className="btn sm wmap-pass-btn gold"
-                      disabled={g.gold < selectedTimedCfg.passCost.gold}
-                      onClick={() => handleBuyPass(selectedTimedId, 'gold')}
-                      title={
-                        g.gold >= selectedTimedCfg.passCost.gold
-                          ? `Mở cổng 15 phút bằng ${fmt(selectedTimedCfg.passCost.gold)} Vàng`
-                          : `Thiếu Vàng (cần 🪙 ${fmt(selectedTimedCfg.passCost.gold)})`
-                      }
-                    >
-                      🎟️ 15p · 🪙 {fmt(selectedTimedCfg.passCost.gold)}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn sm wmap-pass-btn shell"
-                      disabled={(g.shells ?? 0) < selectedTimedCfg.passCost.shells}
-                      onClick={() => handleBuyPass(selectedTimedId, 'shells')}
-                      title={
-                        (g.shells ?? 0) >= selectedTimedCfg.passCost.shells
-                          ? `Mở cổng 15 phút bằng ${fmt(selectedTimedCfg.passCost.shells)} Sò Biển`
-                          : `Thiếu Sò Biển (cần 🐚 ${fmt(selectedTimedCfg.passCost.shells)})`
-                      }
-                    >
-                      🎟️ 15p · 🐚 {fmt(selectedTimedCfg.passCost.shells)}
-                    </button>
-                  </div>
+              {canUseRadar && (
+                <div className="atlas-mode-seg" role="group" aria-label="Chế độ hiển thị bản đồ">
+                  <button
+                    type="button"
+                    className={mapMode === 'atlas' ? 'on' : ''}
+                    onClick={() => {
+                      sfx.click();
+                      setMapMode('atlas');
+                    }}
+                    title="Hải đồ minh họa sắc nét"
+                  >
+                    🧭 Hải Đồ
+                  </button>
+                  <button
+                    type="button"
+                    className={mapMode === 'radar' ? 'on' : ''}
+                    onClick={() => {
+                      sfx.click();
+                      setMapMode('radar');
+                    }}
+                    title="Ảnh địa hình thực tế của bản đồ hiện tại"
+                  >
+                    🗺️ Địa Hình
+                  </button>
                 </div>
               )}
             </div>
-          )}
+          </header>
 
-          {mapHasFrenzy ? (
-            <button
-              type="button"
-              className="wmap-frenzy-note is-clickable"
-              onClick={goToActiveFrenzy}
-              title={`Tới Vùng ${activeEvent.zoneId} · ${activeEvent.zoneName}`}
-            >
-              <div className="wmap-frenzy-top">
-                <span>⚡ Sốt Cá Vàng</span>
-                <em className="wmap-frenzy-cd">{formatEventCountdown(activeEvent.remainingMs)}</em>
-              </div>
-              <b>
-                V{activeEvent.zoneId} · {activeEvent.zoneName} →
-              </b>
-            </button>
-          ) : activeEvent.active ? (
-            <div className="wmap-frenzy-note is-remote">
-              <div className="wmap-frenzy-top">
-                <span>⚡ Sốt Cá · {activeEvent.mapName}</span>
-                <em className="wmap-frenzy-cd">{formatEventCountdown(activeEvent.remainingMs)}</em>
-              </div>
-              <b>
-                V{activeEvent.zoneId} · {activeEvent.zoneName}
-              </b>
-              <div className="wmap-frenzy-actions">
-                <button
-                  type="button"
-                  className="wmap-frenzy-mini-btn ghost"
-                  onClick={() => {
-                    sfx.click();
-                    setHoverPinId(null);
-                    setSelectedMap(activeEvent.mapId);
-                  }}
-                >
-                  🗺️ Xem
-                </button>
-                <button
-                  type="button"
-                  className="wmap-frenzy-mini-btn go"
-                  onClick={goToActiveFrenzy}
-                >
-                  ⛵ Tới V{activeEvent.zoneId}
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          <div className="wmap-metrics">
-            <div className="wmap-metric">
-              <b>
-                {mapDiscovered}/{mapSpecies.length}
-              </b>
-              <small>Tại đây ({mapProgressPct}%)</small>
-            </div>
-            <div className="wmap-metric">
-              <b>
-                {totalDiscovered}/{ALL_FISH_SPECIES.length}
-              </b>
-              <small>Tổng 6 thế giới</small>
-            </div>
-          </div>
-
-          <div className="wmap-rod-hint" title={`Cần đang trang bị: ${equippedRod.name} [${equippedRod.rarity}]`}>
-            <span>🎣</span>
-            <b>
-              {equippedRod.emoji} {equippedRod.name}
-            </b>
-            <em className={`wmap-rarity-tag r-${equippedRod.rarity.toLowerCase()}`}>{equippedRod.rarity}</em>
-          </div>
-
-          {isViewingCurrentMap ? (
-            <button
-              type="button"
-              className="btn gold block wmap-pier-btn"
-              onClick={() =>
-                harborWaypoint
-                  ? goWaypoint(harborWaypoint)
-                  : teleportTo(selectedMap, mapInfo.spawn[0], mapInfo.spawn[1])
-              }
-            >
-              {harborButtonLabel}
-            </button>
-          ) : !selectedCanEnter && selectedTimedId ? (
-            <button
-              type="button"
-              className="btn block wmap-sail-btn locked-sail"
-              disabled={!canUseFreeDailyPass && g.gold < (selectedTimedCfg?.passCost.gold ?? 800)}
-              onClick={() =>
-                canUseFreeDailyPass
-                  ? handleClaimFreePass(selectedTimedId)
-                  : handleBuyPass(selectedTimedId, 'gold')
-              }
-            >
-              {canUseFreeDailyPass
-                ? '🎟️ Dùng Vé Free (15p)'
-                : g.gold >= (selectedTimedCfg?.passCost.gold ?? 800)
-                  ? `🔓 Mở 15p · 🪙 ${fmt(selectedTimedCfg?.passCost.gold ?? 800)}`
-                  : `🔒 Cần 🪙 ${fmt(selectedTimedCfg?.passCost.gold ?? 800)}`}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={`btn block wmap-sail-btn ${
-                selectedMap === 'lantern_town'
-                  ? 'lantern-sail'
-                  : selectedMap === 'aurora_fjord'
-                    ? 'aurora-sail'
-                    : selectedMap === 'sunset_mirage'
-                      ? 'sunset-sail'
-                      : selectedMap === 'starfall_abyss'
-                        ? 'starfall-sail'
-                        : ''
-              }`}
-              onClick={() => teleportTo(selectedMap, mapInfo.spawn[0], mapInfo.spawn[1])}
-            >
-              {selectedMap === 'sunset_mirage'
-                ? '🌅 Vào Ngay'
-                : selectedMap === 'starfall_abyss'
-                  ? '🌠 Vào Ngay'
-                  : '⛵ Khởi Hành'}
-            </button>
-          )}
-        </div>
-
-        <div className="wmap-stage">
-          <div className={`wmap-canvas ${canvasTheme}`} style={{ aspectRatio: `${W} / ${H}` }}>
-            {showLiveMinimap ? (
-              <img src={worldInfo.minimap} alt={`Bản đồ ${mapInfo.name}`} />
+          {/* Bản đồ 72:52 phủ kín khung — KHÔNG viền thừa, KHÔNG che mất tranh vẽ */}
+          <div className={`atlas-canvas ${canvasTheme}`} style={{ aspectRatio: `${W} / ${H}` }}>
+            {showingRadar ? (
+              <img className="atlas-radar-img" src={worldInfo.minimap} alt={`Địa hình ${mapInfo.name}`} />
             ) : (
               <AtlasPreviewSvg mapId={selectedMap} />
             )}
 
-            <span className={`wmap-mode-badge ${showLiveMinimap ? 'live' : selectedTimedStatus && !selectedTimedStatus.open ? 'locked' : 'atlas'}`}>
-              {showLiveMinimap
-                ? '📡 Trực Tiếp'
-                : selectedTimedStatus && !selectedTimedStatus.open
-                  ? `🔒 Mở ${selectedTimedStatus.nextOpenLabel}`
-                  : '🧭 Hải Đồ'}
-            </span>
+            {/* Ghim cửa tiệm vật lý (Ông Năm & Cô Linh) — bấm để tới cửa tiệm trong thế giới */}
+            {showShops &&
+              shopLandmarks.map((shop) => {
+                const sxPct = pctNum(shop.x, W);
+                const syPct = pctNum(shop.y, H);
+                const isHovered = hoverPinId === shop.id;
+                const tipBelow = syPct < 24;
+                const tipAlign = sxPct < 22 ? 'align-left' : sxPct > 78 ? 'align-right' : '';
+                return (
+                  <button
+                    key={shop.id}
+                    type="button"
+                    className={`atlas-shop-pin ${shop.kind} ${isHovered ? 'hovered' : ''}`}
+                    style={{ left: `${sxPct}%`, top: `${syPct}%` }}
+                    onClick={() => teleportTo(selectedMap, shop.x, shop.y)}
+                    onPointerEnter={() => setHoverPinId(shop.id)}
+                    onPointerLeave={() => setHoverPinId((cur) => (cur === shop.id ? null : cur))}
+                    onFocus={() => setHoverPinId(shop.id)}
+                    onBlur={() => setHoverPinId((cur) => (cur === shop.id ? null : cur))}
+                    aria-label={`Tới cửa ${shop.fullName}`}
+                  >
+                    <span>{shop.icon}</span>
+                    {isHovered && (
+                      <span className={`atlas-pin-tip ${tipBelow ? 'below' : 'above'} ${tipAlign}`} role="tooltip">
+                        <b>{shop.icon} {shop.fullName}</b>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
 
-            {/* Các ghim dịch chuyển của bản đồ đang chọn */}
+            {/* Ghim Bến Cảng & Các Vùng Câu */}
             {mapWaypoints.map((w) => {
               const [wx, wy] = waypointAt(w);
               const xPct = pctNum(wx, W);
               const yPct = pctNum(wy, H);
               const isPier = isHarborWaypoint(w);
+              const zInfo = !isPier ? ZONE_BY_ID[w.zoneId] : undefined;
+              const isSelectedPin = !isPier && selectedZone.id === w.zoneId;
               const isHere = isViewingCurrentMap && !isPier && w.zoneId === currentZone.id;
               const isFrenzy = !isPier && activeEvent.active && activeEvent.zoneId === w.zoneId;
-              const isHovered = hoverPinId === w.id;
-              const tooltipBelow = yPct < 32;
+              const isHovered = hoverPinId === w.id || (!isPier && hoverZoneId === w.zoneId);
+              const captionAbove = yPct > 76;
+              const tooltipBelow = yPct < 30;
               const tooltipAlign = xPct < 24 ? 'align-left' : xPct > 74 ? 'align-right' : '';
-              const mapPinClass =
-                !isPier && selectedMap === 'coral_island'
-                  ? 'coral-pin'
-                  : !isPier && selectedMap === 'lantern_town'
-                    ? 'lantern-pin'
-                    : !isPier && selectedMap === 'aurora_fjord'
-                      ? 'aurora-pin'
-                      : !isPier && selectedMap === 'sunset_mirage'
-                        ? 'sunset-pin'
-                        : !isPier && selectedMap === 'starfall_abyss'
-                          ? 'starfall-pin'
-                          : '';
+              const shortLabel = isPier ? tabMeta.harborShort : (ZONE_MAP_SHORT_LABELS[w.zoneId] ?? w.name);
+
               return (
                 <button
                   type="button"
                   key={w.id}
-                  className={`wmap-pin ${isPier ? 'pier' : ''} ${isHere ? 'here' : ''} ${isFrenzy ? 'frenzy' : ''} ${isHovered ? 'hovered' : ''} ${mapPinClass} ${!selectedCanEnter ? 'is-locked-pin' : ''}`}
-                  style={{ left: pct(wx, W), top: pct(wy, H) }}
-                  onClick={() => goWaypoint(w)}
-                  onPointerEnter={() => setHoverPinId(w.id)}
-                  onPointerLeave={() => setHoverPinId((cur) => (cur === w.id ? null : cur))}
+                  className={[
+                    'atlas-pin',
+                    isPier ? 'is-pier' : 'is-zone',
+                    isSelectedPin ? 'is-selected' : '',
+                    isHere ? 'is-here' : '',
+                    isFrenzy ? 'is-frenzy' : '',
+                    isHovered ? 'hovered' : '',
+                    !selectedCanEnter ? 'is-locked' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  style={{
+                    left: pct(wx, W),
+                    top: pct(wy, H),
+                    ['--pin-c' as string]: zInfo?.color ?? '#38bdf8',
+                  }}
+                  onClick={() => {
+                    if (isPier) {
+                      goWaypoint(w);
+                      return;
+                    }
+                    if (selectedZone.id === w.zoneId) {
+                      goWaypoint(w);
+                    } else {
+                      sfx.click();
+                      setSelectedZoneId(w.zoneId);
+                    }
+                  }}
+                  onDoubleClick={() => goWaypoint(w)}
+                  onPointerEnter={() => {
+                    setHoverPinId(w.id);
+                    if (!isPier) setHoverZoneId(w.zoneId);
+                  }}
+                  onPointerLeave={() => {
+                    setHoverPinId((cur) => (cur === w.id ? null : cur));
+                    if (!isPier) setHoverZoneId((cur) => (cur === w.zoneId ? null : cur));
+                  }}
                   onFocus={() => setHoverPinId(w.id)}
                   onBlur={() => setHoverPinId((cur) => (cur === w.id ? null : cur))}
-                  title={`${w.name} — ${w.sub}`}
-                  aria-label={`Dịch chuyển tới ${w.name}`}
+                  aria-label={isPier ? `Tới ${w.name}` : `Vùng ${w.zoneId} ${w.name}`}
                 >
-                  <span className={`wmap-pin-num ${!isPier && w.zoneId >= 10 ? 'two-digit' : ''}`}>
+                  <span className={`atlas-pin-node ${!isPier && w.zoneId >= 10 ? 'two-digit' : ''}`}>
                     {isPier ? '⚓' : w.zoneId}
                   </span>
+                  {!isPier && (
+                    <span className={`atlas-pin-label ${captionAbove ? 'above' : 'below'} ${isSelectedPin ? 'on' : ''}`}>
+                      {shortLabel}
+                    </span>
+                  )}
                   {isHovered && (
-                    <span className={`wmap-pin-tip ${tooltipBelow ? 'below' : 'above'} ${tooltipAlign}`} role="tooltip">
+                    <span className={`atlas-pin-tip ${tooltipBelow ? 'below' : 'above'} ${tooltipAlign}`} role="tooltip">
                       <b>
                         {w.icon} {isPier ? w.name : `V${w.zoneId} · ${w.name}`}
                       </b>
-                      {isFrenzy && <em>⚡ Sốt Cá ×2</em>}
-                      {!selectedCanEnter && <em className="locked-tip">🔒 Cần Vé 15p</em>}
+                      {isFrenzy ? (
+                        <em className="frenzy-tip">⚡ Sốt Cá ×2</em>
+                      ) : !selectedCanEnter ? (
+                        <em className="locked-tip">🔒 Cần Vé Mở Cổng 15p</em>
+                      ) : null}
                     </span>
                   )}
                 </button>
               );
             })}
 
-            {/* Ghim 🗺️ Bản Đồ Kho Báu đang theo dấu trên bản đồ đang xem */}
+            {/* Ghim 🗺️ Bản Đồ Kho Báu */}
             {treasurePin && (() => {
               const txPct = pctNum(treasurePin.x, W);
               const tyPct = pctNum(treasurePin.y, H);
@@ -905,28 +825,25 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
               return (
                 <button
                   type="button"
-                  className={`wmap-pin wmap-live-pin treasure-pin ${isHovered ? 'hovered' : ''}`}
+                  className={`atlas-live-pin treasure ${isHovered ? 'hovered' : ''}`}
                   style={{ left: `${txPct}%`, top: `${tyPct}%` }}
                   onClick={() => goZoneById(treasurePin.zoneId, selectedMap)}
                   onPointerEnter={() => setHoverPinId('live_treasure')}
                   onPointerLeave={() => setHoverPinId((cur) => (cur === 'live_treasure' ? null : cur))}
-                  onFocus={() => setHoverPinId('live_treasure')}
-                  onBlur={() => setHoverPinId((cur) => (cur === 'live_treasure' ? null : cur))}
-                  title={`🗺️ Kho Báu: ${treasurePin.title} (V${treasurePin.zoneId}) — ${treasurePin.hint}`}
-                  aria-label={`Kho báu tại Vùng ${treasurePin.zoneId}: ${treasurePin.title}`}
+                  aria-label={`Kho báu tại Vùng ${treasurePin.zoneId}`}
                 >
-                  <span className="wmap-pin-num">🗺️</span>
+                  <span>🗺️</span>
                   {isHovered && (
-                    <span className={`wmap-pin-tip ${tipBelow ? 'below' : 'above'} ${tipAlign}`} role="tooltip">
+                    <span className={`atlas-pin-tip ${tipBelow ? 'below' : 'above'} ${tipAlign}`} role="tooltip">
                       <b>🗺️ {treasurePin.title}</b>
-                      <em>V{treasurePin.zoneId}</em>
+                      <em>Vùng {treasurePin.zoneId}</em>
                     </span>
                   )}
                 </button>
               );
             })()}
 
-            {/* Ghim 🐋 Xoáy Thủy Quái Đại Dương đang mở trên bản đồ đang xem */}
+            {/* Ghim 🐋 Xoáy Thủy Quái Đại Dương */}
             {apexPin && (() => {
               const axPct = pctNum(apexPin.x, W);
               const ayPct = pctNum(apexPin.y, H);
@@ -936,19 +853,16 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
               return (
                 <button
                   type="button"
-                  className={`wmap-pin wmap-live-pin apex-pin ${isHovered ? 'hovered' : ''}`}
+                  className={`atlas-live-pin apex ${isHovered ? 'hovered' : ''}`}
                   style={{ left: `${axPct}%`, top: `${ayPct}%` }}
                   onClick={() => goZoneById(apexPin.zoneId, selectedMap)}
                   onPointerEnter={() => setHoverPinId('live_apex')}
                   onPointerLeave={() => setHoverPinId((cur) => (cur === 'live_apex' ? null : cur))}
-                  onFocus={() => setHoverPinId('live_apex')}
-                  onBlur={() => setHoverPinId((cur) => (cur === 'live_apex' ? null : cur))}
-                  title={`🐋 ${apexPin.title} (V${apexPin.zoneId}) · Còn ${formatEventCountdown(apexVortex.msLeft)}`}
-                  aria-label={`Xoáy Thủy Quái ${apexPin.title} tại Vùng ${apexPin.zoneId}`}
+                  aria-label={`Xoáy Thủy Quái ${apexPin.title}`}
                 >
-                  <span className="wmap-pin-num">🐋</span>
+                  <span>🐋</span>
                   {isHovered && (
-                    <span className={`wmap-pin-tip ${tipBelow ? 'below' : 'above'} ${tipAlign}`} role="tooltip">
+                    <span className={`atlas-pin-tip ${tipBelow ? 'below' : 'above'} ${tipAlign}`} role="tooltip">
                       <b>🐋 {apexPin.title}</b>
                       <em className="apex-tip">⏱ {formatEventCountdown(apexVortex.msLeft)}</em>
                     </span>
@@ -957,92 +871,446 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
               );
             })()}
 
-            {/* Ghim vị trí người chơi trực tuyến khác trên bản đồ hiện tại (bấm để tới cạnh!) */}
-            {isViewingCurrentMap &&
-              livePeers
-                .filter((p) => p.map === selectedMap)
-                .map((peer) => {
-                  const ptx = Math.max(2, Math.min(W - 2, peer.x / 16));
-                  const pty = Math.max(2, Math.min(H - 2, peer.y / 16));
-                  const pxPct = pctNum(ptx, W);
-                  const pyPct = pctNum(pty, H);
-                  const pid = `peer_${peer.userId}`;
-                  const isHovered = hoverPinId === pid;
-                  const tipBelow = pyPct < 24;
-                  const tipAlign = pxPct < 22 ? 'align-left' : pxPct > 78 ? 'align-right' : '';
-                  return (
-                    <button
-                      type="button"
-                      key={peer.userId}
-                      className={`wmap-peer-pin ${isHovered ? 'hovered' : ''}`}
-                      style={{ left: `${pxPct}%`, top: `${pyPct}%` }}
-                      onClick={() => teleportTo(selectedMap, Math.round(ptx), Math.round(pty))}
-                      onPointerEnter={() => setHoverPinId(pid)}
-                      onPointerLeave={() => setHoverPinId((cur) => (cur === pid ? null : cur))}
-                      onFocus={() => setHoverPinId(pid)}
-                      onBlur={() => setHoverPinId((cur) => (cur === pid ? null : cur))}
-                      title={`🟢 ${peer.name} (Lv.${peer.level}) — Bấm để tới cạnh!`}
-                      aria-label={`Tới cạnh cần thủ ${peer.name}`}
-                    >
-                      <span className="wmap-peer-dot" />
-                      {isHovered && (
-                        <span className={`wmap-pin-tip ${tipBelow ? 'below' : 'above'} ${tipAlign}`} role="tooltip">
-                          <b>🟢 {peer.name}</b>
-                          <em>Lv.{peer.level} · Bấm để tới cạnh</em>
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+            {/* Ghim người chơi trực tuyến khác trên bản đồ hiện tại */}
+            {currentMapPeers.map((peer) => {
+              const ptx = Math.max(2, Math.min(W - 2, peer.x / 16));
+              const pty = Math.max(2, Math.min(H - 2, peer.y / 16));
+              const pxPct = pctNum(ptx, W);
+              const pyPct = pctNum(pty, H);
+              const pid = `peer_${peer.userId}`;
+              const isHovered = hoverPinId === pid;
+              const tipBelow = pyPct < 24;
+              const tipAlign = pxPct < 22 ? 'align-left' : pxPct > 78 ? 'align-right' : '';
+              return (
+                <button
+                  type="button"
+                  key={peer.userId}
+                  className={`atlas-peer-pin ${isHovered ? 'hovered' : ''}`}
+                  style={{ left: `${pxPct}%`, top: `${pyPct}%` }}
+                  onClick={() => teleportTo(selectedMap, Math.round(ptx), Math.round(pty))}
+                  onPointerEnter={() => setHoverPinId(pid)}
+                  onPointerLeave={() => setHoverPinId((cur) => (cur === pid ? null : cur))}
+                  aria-label={`Tới cạnh cần thủ ${peer.name}`}
+                >
+                  <span className="atlas-peer-dot" />
+                  {isHovered && (
+                    <span className={`atlas-pin-tip ${tipBelow ? 'below' : 'above'} ${tipAlign}`} role="tooltip">
+                      <b>🟢 {peer.name}</b>
+                    </span>
+                  )}
+                </button>
+              );
+            })}
 
-            {/* Đèn tín hiệu vị trí người chơi (chỉ hiện trên bản đồ người chơi đang đứng) */}
+            {/* Đèn tín hiệu vị trí của bạn */}
             {isViewingCurrentMap && (
               <span
-                className="wmap-player"
+                className="atlas-player-dot"
                 style={{ left: pct(playerX, W), top: pct(playerY, H) }}
-                title="Vị trí của bạn"
+                title={`Vị trí của bạn · V${currentZone.id} ${currentZone.name}`}
               />
             )}
           </div>
+
+          {/* Chú giải bản đồ + Nút Về Bến / Khởi Hành gọn gàng */}
+          <footer className="atlas-stage-foot">
+            <div className="atlas-legend" aria-label="Chú giải ký hiệu bản đồ">
+              {isViewingCurrentMap && (
+                <span><i className="leg-dot me" /> Bạn</span>
+              )}
+              <span>⚓ Bến</span>
+              {showShops && <span>🎣👗 Cửa tiệm</span>}
+              {currentMapPeers.length > 0 && (
+                <span><i className="leg-dot peer" /> Bạn bè ({currentMapPeers.length})</span>
+              )}
+              {activeEvent.active && activeEvent.mapId === selectedMap && (
+                <span className="leg-frenzy">⚡ Sốt Cá ×2</span>
+              )}
+              {treasurePin && <span className="leg-gold">🗺️ Kho Báu</span>}
+              {apexPin && <span className="leg-apex">🐋 Thủy Quái</span>}
+            </div>
+
+            <div className="atlas-stage-cta">
+              {isViewingCurrentMap ? (
+                <button
+                  type="button"
+                  className="atlas-harbor-btn"
+                  onClick={() =>
+                    harborWaypoint
+                      ? goWaypoint(harborWaypoint)
+                      : teleportTo(selectedMap, mapInfo.spawn[0], mapInfo.spawn[1])
+                  }
+                >
+                  ⚓ Về {tabMeta.harborShort}
+                </button>
+              ) : selectedCanEnter ? (
+                <button
+                  type="button"
+                  className={`atlas-harbor-btn sail ${tabMeta.cls}`}
+                  onClick={() => teleportTo(selectedMap, mapInfo.spawn[0], mapInfo.spawn[1])}
+                >
+                  ⛵ Tới {tabMeta.shortName}
+                </button>
+              ) : (
+                <span className="atlas-locked-note">
+                  🔒 Mở {selectedTimedStatus?.nextOpenLabel}
+                </span>
+              )}
+            </div>
+          </footer>
         </div>
+
+        {/* ---------- CỘT PHẢI: CHI TIẾT VÙNG ĐANG CHỌN + DANH SÁCH VÙNG CÂU ---------- */}
+        <aside className="atlas-inspector" aria-label="Chi tiết vùng câu và dịch chuyển nhanh">
+          {/* A. Cổng Khung Giờ (chỉ hiện khi xem Hoàng Hôn / Sao Băng) */}
+          {selectedTimedId && selectedTimedStatus && selectedTimedCfg && (
+            <div className={`atlas-portal-card ${selectedTimedId === 'starfall_abyss' ? 'is-starfall' : 'is-sunset'}`}>
+              <div className="atlas-portal-top">
+                <span
+                  className={`atlas-portal-state ${
+                    selectedTimedStatus.naturalOpen
+                      ? 'open'
+                      : selectedTimedStatus.accessViaPass
+                        ? 'pass'
+                        : 'locked'
+                  }`}
+                >
+                  {selectedTimedStatus.naturalOpen
+                    ? `🟢 Đang mở · còn ${formatCompactDuration(selectedTimedStatus.remainingMs)}`
+                    : selectedTimedStatus.accessViaPass
+                      ? `🎟️ Vé 15p · còn ${formatCompactDuration(selectedTimedStatus.remainingMs)}`
+                      : `🔒 Mở lúc ${selectedTimedStatus.nextOpenLabel} (còn ${formatCompactDuration(selectedTimedStatus.nextOpenMs)})`}
+                </span>
+                <div className="atlas-portal-buffs">
+                  <span>✨×{selectedTimedCfg.rareMult}</span>
+                  <span>🧬×{selectedTimedCfg.mutationMult}</span>
+                  <span>🪙+{Math.round((selectedTimedCfg.goldMult - 1) * 100)}%</span>
+                </div>
+              </div>
+              <div className="atlas-portal-sched">🕒 {selectedTimedStatus.scheduleText}</div>
+              {!selectedTimedStatus.open && (
+                <div className="atlas-pass-row">
+                  {canUseFreeDailyPass && (
+                    <button
+                      type="button"
+                      className="atlas-pass-btn free"
+                      onClick={() => handleClaimFreePass(selectedTimedId)}
+                    >
+                      🎟️ Vé Free 15p
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="atlas-pass-btn gold"
+                    disabled={g.gold < selectedTimedCfg.passCost.gold}
+                    onClick={() => handleBuyPass(selectedTimedId, 'gold')}
+                    title={`Mở cổng 15 phút bằng ${fmt(selectedTimedCfg.passCost.gold)} Vàng`}
+                  >
+                    🪙 {fmt(selectedTimedCfg.passCost.gold)}
+                  </button>
+                  <button
+                    type="button"
+                    className="atlas-pass-btn shell"
+                    disabled={(g.shells ?? 0) < selectedTimedCfg.passCost.shells}
+                    onClick={() => handleBuyPass(selectedTimedId, 'shells')}
+                    title={`Mở cổng 15 phút bằng ${fmt(selectedTimedCfg.passCost.shells)} Sò Biển`}
+                  >
+                    🐚 {fmt(selectedTimedCfg.passCost.shells)}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* A2. Thẻ Thời Tiết & Khí Hậu Trực Tiếp Của Thế Giới Đang Xem */}
+          {(() => {
+            const mapW = getEffectiveWeather(selectedMap, now, isNight(now));
+            const mapClimate = MAP_CLIMATE_PROFILES[selectedMap];
+            return (
+              <div
+                className="atlas-weather-bar"
+                style={{ ['--wc' as string]: mapW.def.color } as CSSProperties}
+                title={`Khí hậu ${mapClimate.label}: ${mapClimate.desc}\n• Hiện tại: ${mapW.displayName} (${mapW.def.summary})\n• Sắp tới: ${mapW.nextDisplayName}`}
+              >
+                <div className="atlas-weather-top">
+                  <span className="atlas-weather-now">
+                    <b>
+                      {mapW.displayEmoji} {mapW.displayName}
+                    </b>
+                    <em>còn {mapW.remainingText}</em>
+                  </span>
+                  <span className="atlas-weather-next">
+                    Tiếp: {mapW.nextDisplayEmoji} {mapW.nextDisplayName}
+                  </span>
+                </div>
+                <div className="atlas-weather-sub">
+                  <span>{mapW.def.summary}</span>
+                  <em>{mapClimate.label}</em>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* B. Banner Sốt Cá Vàng Trực Tiếp (gọn 1 dòng, không lặp lại) */}
+          {activeEvent.active && (
+            <div className="atlas-frenzy-bar">
+              <button
+                type="button"
+                className="atlas-frenzy-info"
+                onClick={() => selectWorld(activeEvent.mapId, activeEvent.zoneId)}
+                title={`Xem vị trí Sốt Cá Vàng tại ${activeEvent.mapName}`}
+              >
+                <span className="atlas-frenzy-ico">⚡</span>
+                <span className="atlas-frenzy-txt">
+                  <b>Sốt Cá ×2 · V{activeEvent.zoneId} {activeEvent.zoneName}</b>
+                  {activeEvent.mapId !== selectedMap && <small>{activeEvent.mapName}</small>}
+                </span>
+                <em className="atlas-frenzy-cd">{formatEventCountdown(activeEvent.remainingMs)}</em>
+              </button>
+              <button
+                type="button"
+                className="atlas-frenzy-go"
+                onClick={goToActiveFrenzy}
+                title={`Dịch chuyển ngay tới V${activeEvent.zoneId}`}
+              >
+                ⛵ Tới
+              </button>
+            </div>
+          )}
+
+          {/* C. Thẻ Tiêu Điểm Vùng Đang Chọn */}
+          <div
+            className={`atlas-spotlight ${spotIsFrenzy ? 'is-frenzy' : ''} ${spotIsHere ? 'is-here' : ''}`}
+            style={{ ['--zc' as string]: selectedZone.color } as CSSProperties}
+          >
+            <div className="atlas-spot-head">
+              <span className="atlas-spot-badge">V{selectedZone.id}</span>
+              <div className="atlas-spot-title">
+                <h5>
+                  <span>{selectedZone.emoji}</span> {selectedZone.name}
+                </h5>
+                <p>{selectedZone.sub}</p>
+              </div>
+              <span
+                className={`atlas-rod-pill ${spotRodReady ? 'ready' : 'warn'}`}
+                title={`Đề xuất Cần ${spotRodTier}+ · Hiện dùng: ${equippedRod.name} [${equippedRod.rarity}]`}
+              >
+                {spotRodReady ? '✓' : '⚠'} Cần {spotRodTier}+
+              </span>
+            </div>
+
+            <div className="atlas-spot-prog">
+              <div className="atlas-spot-prog-bar">
+                <div style={{ width: `${spotPct}%` }} />
+              </div>
+              <span>
+                {spotCaught >= spotSpecies.length && spotSpecies.length > 0 ? '✨' : '🐟'} {spotCaught}/{spotSpecies.length} loài
+              </span>
+            </div>
+
+            <div className="atlas-spot-cards">
+              {spotMythic && (
+                <div className={`atlas-boss-box ${spotMythicCaught ? 'caught' : ''}`}>
+                  <div className="atlas-boss-art" aria-hidden="true">
+                    <FishVisual fish={spotMythic} width={54} height={30} />
+                  </div>
+                  <div className="atlas-boss-info">
+                    <div className="atlas-boss-meta">
+                      <span>👑 Thần Ngư</span>
+                      {spotMythicCaught ? (
+                        <em className="done">✅ Đã câu</em>
+                      ) : (
+                        <em>🪙 {fmt(spotMythic.basePrice)}</em>
+                      )}
+                    </div>
+                    <b>{stripLeadingEmoji(spotMythic.name, spotMythic.emoji)}</b>
+                  </div>
+                </div>
+              )}
+
+              {spotHotOffers.length > 0 && (
+                <div className="atlas-spot-hot">
+                  <span>🔥 HOT 2G</span>
+                  {spotHotOffers.map((o) => (
+                    <span key={o.species.id} className="atlas-spot-hot-pill">
+                      <FishVisual fish={o.species} width={26} height={15} />
+                      <b>{stripLeadingEmoji(o.species.name, o.species.emoji)}</b>
+                      <em>×{o.mult.toFixed(2).replace(/\.?0+$/, '')}</em>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {(() => {
+                const spotW = getEffectiveWeather(selectedZone.mapId, now, isNight(now));
+                const specialWeatherFish = spotSpecies.filter(
+                  (f) => f.nightOnly || f.dayOnly || f.rainOnly || f.requiredWeathers?.length,
+                );
+                if (specialWeatherFish.length === 0) return null;
+                return (
+                  <div className="atlas-spot-weather-fish">
+                    <span>🌦️ Cá Theo Thời Tiết / Giờ:</span>
+                    <div className="atlas-swf-list">
+                      {specialWeatherFish.slice(0, 4).map((f) => {
+                        const ev = evaluateSpeciesWeather(f, spotW.id, spotW.isNightNow);
+                        const badgeText = ev.badges[0]?.text ?? '';
+                        return (
+                          <span
+                            key={f.id}
+                            className={`atlas-swf-pill ${ev.canSpawn ? 'ready' : 'wait'}`}
+                            title={`${discoveredSet.has(f.id) ? f.name : 'Loài chưa khám phá'}: ${ev.hint} (${ev.canSpawn ? 'Đang xuất hiện ngay!' : 'Chưa đúng thời tiết/giờ'})`}
+                          >
+                            {ev.canSpawn ? '✓' : '⏳'} {discoveredSet.has(f.id) ? f.name : '???'} <em>{badgeText}</em>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            <button
+              type="button"
+              className={`atlas-warp-cta ${!selectedCanEnter ? 'is-locked' : spotIsHere ? 'is-here' : ''}`}
+              onClick={() => goZoneById(selectedZone.id, selectedMap)}
+            >
+              {spotIsHere
+                ? `📍 Về Bến V${selectedZone.id} · ${ZONE_MAP_SHORT_LABELS[selectedZone.id] ?? selectedZone.name}`
+                : !selectedCanEnter
+                  ? `🔒 Mở lúc ${selectedTimedStatus?.nextOpenLabel ?? ''} · Dùng Vé ở trên`
+                  : `⛵ Dịch Chuyển Tới V${selectedZone.id} · ${ZONE_MAP_SHORT_LABELS[selectedZone.id] ?? selectedZone.name}`}
+            </button>
+          </div>
+
+          {/* D. Danh Sách Nhanh Tất Cả Vùng Câu Của Thế Giới Đang Xem */}
+          <div className="atlas-zones-wrap">
+            <div className="atlas-zones-head">
+              <span>📍 {mapZones.length} Vùng Câu · {tabMeta.shortName}</span>
+            </div>
+
+            <div className="atlas-zone-grid">
+              {mapZones.map((z) => {
+                const sp = ALL_FISH_SPECIES.filter((f) => f.zoneId === z.id);
+                const ct = sp.filter((f) => discoveredSet.has(f.id)).length;
+                const isSelectedZ = selectedZone.id === z.id;
+                const isHoveredZ = hoverZoneId === z.id;
+                const isHere = isViewingCurrentMap && currentZone.id === z.id;
+                const isFrenzy = activeEvent.active && activeEvent.zoneId === z.id;
+                const hasHot = hotFish.offers.some((o) => o.species.zoneId === z.id);
+                const hasTreasure = Boolean(treasurePin && treasurePin.zoneId === z.id);
+                const hasApex = Boolean(apexPin && apexPin.zoneId === z.id);
+                const pctZ = sp.length > 0 ? Math.round((ct / sp.length) * 100) : 0;
+
+                return (
+                  <div
+                    key={z.id}
+                    role="button"
+                    tabIndex={0}
+                    className={[
+                      'atlas-zrow',
+                      isSelectedZ ? 'on' : '',
+                      isHoveredZ ? 'hovered' : '',
+                      isFrenzy ? 'frenzy' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    style={{ ['--zc' as string]: z.color } as CSSProperties}
+                    onClick={() => {
+                      sfx.click();
+                      setSelectedZoneId(z.id);
+                    }}
+                    onDoubleClick={() => goZoneById(z.id, selectedMap)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        sfx.click();
+                        setSelectedZoneId(z.id);
+                      }
+                    }}
+                    onPointerEnter={() => setHoverZoneId(z.id)}
+                    onPointerLeave={() => setHoverZoneId((cur) => (cur === z.id ? null : cur))}
+                  >
+                    <span className="atlas-zrow-num">V{z.id}</span>
+                    <span className="atlas-zrow-body">
+                      <span className="atlas-zrow-name">
+                        <em>{z.emoji}</em>
+                        <b>{ZONE_MAP_SHORT_LABELS[z.id] ?? z.name}</b>
+                      </span>
+                      <span className="atlas-zrow-meta">
+                        <small>{ct}/{sp.length}</small>
+                        {isHere && <i title="Đang đứng tại đây">📍</i>}
+                        {isFrenzy && <i className="m-frenzy" title="Sốt Cá Vàng ×2">⚡</i>}
+                        {hasHot && <i title="Có Cá HOT 2G">🔥</i>}
+                        {hasTreasure && <i title="Bản Đồ Kho Báu">🗺️</i>}
+                        {hasApex && <i title="Xoáy Thủy Quái">🐋</i>}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className="atlas-zrow-go"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        goZoneById(z.id, selectedMap);
+                      }}
+                      title={`Dịch chuyển ngay tới V${z.id} · ${z.name}`}
+                      aria-label={`Tới Vùng ${z.id} ${z.name}`}
+                    >
+                      →
+                    </button>
+                    <span className="atlas-zrow-bar" aria-hidden="true">
+                      <i style={{ width: `${pctZ}%` }} />
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </aside>
       </section>
 
-      {/* ---------------- 1B. THÔNG THẠO THẾ GIỚI & CÁ HOT 2 GIỜ ---------------- */}
-      <section className="wmap-world-intel" aria-label="Thông Thạo Thế Giới và Cá Hot 2 Giờ">
+      {/* ==================== 3. THANH THÔNG THẠO & CÁ HOT 2 GIỜ (GỌN 1 HÀNG) ==================== */}
+      <footer className="atlas-intel-bar" aria-label="Thông Thạo Thế Giới và Cá Hot 2 Giờ">
         {selectedMastery && (
           <div
-            className="wmap-mastery-strip"
-            title="Đạt mốc 40% / 75% / 100% loài cá tại thế giới này để mở khóa nội tại & quà lớn"
+            className="atlas-mastery-box"
+            title="Hoàn thành 40% / 75% / 100% loài bản địa tại thế giới này để mở khóa nội tại & quà"
           >
-            <div className="wmap-intel-head">
-              <div className="wmap-intel-title">
+            <div className="atlas-intel-head">
+              <div className="atlas-intel-title">
                 <span>⭐ Thông Thạo</span>
                 <b>
                   {selectedMastery.pct}% ({selectedMastery.caught}/{selectedMastery.total})
                 </b>
+                <span
+                  className="atlas-global-dex"
+                  title="Tổng Bách Khoa Toàn Cầu (bao gồm 6 thế giới và cá sự kiện theo mùa)"
+                >
+                  📖 {totalDiscovered}/{ALL_FISH_SPECIES.length}
+                </span>
               </div>
               <button
                 type="button"
-                className={`wmap-bottles-btn ${totalMasteryClaimable > 0 ? 'has-claim' : ''}`}
+                className={`atlas-bottles-btn ${totalMasteryClaimable > 0 ? 'has-claim' : ''}`}
                 onClick={() => {
                   sfx.open();
                   bus.emit('panel', 'bottles');
                 }}
-                title="Chai Thư Đại Dương, Kho Báu & Quà Thông Thạo 6 Thế Giới"
+                title="Mở Chai Thư Đại Dương, Kho Báu & Nhận Quà Thông Thạo"
               >
                 🍾 Chai Thư
                 {totalMasteryClaimable > 0 && <em>+{totalMasteryClaimable}</em>}
               </button>
             </div>
-            <div className="wmap-mastery-bar-wrap">
-              <div className="wmap-mastery-bar">
+            <div className="atlas-mastery-row">
+              <div className="atlas-mastery-bar">
                 <div style={{ width: `${selectedMastery.pct}%` }} />
               </div>
-              <div className="wmap-mastery-tiers">
+              <div className="atlas-mastery-tiers">
                 {selectedMastery.tiers.map((tier) => (
                   <span
                     key={tier.pct}
-                    className={`wmap-m-tier ${tier.claimed ? 'claimed' : tier.unlocked ? 'ready' : ''}`}
+                    className={`atlas-mtier ${tier.claimed ? 'claimed' : tier.unlocked ? 'ready' : ''}`}
                     title={`${tier.label} — ${tier.perkText}`}
                   >
                     {tier.claimed ? '✅' : tier.unlocked ? '🎁' : tier.emoji} {tier.pct}%
@@ -1050,28 +1318,18 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
                 ))}
               </div>
             </div>
-            {selectedMastery.activeRareBonus > 0 && (
-              <small className="wmap-mastery-perk">
-                ✨ +{Math.round(selectedMastery.activeRareBonus * 100)}% Hiếm
-                {selectedMastery.activeMutationBonus > 0
-                  ? ` · +${Math.round(selectedMastery.activeMutationBonus * 100)}% ĐB`
-                  : ''}
-                {selectedMastery.activeGoldBonus > 0
-                  ? ` · +${Math.round(selectedMastery.activeGoldBonus * 100)}% 🪙`
-                  : ''}
-              </small>
-            )}
           </div>
         )}
 
-        <div className="wmap-hot-strip">
-          <div className="wmap-intel-head">
-            <div className="wmap-intel-title">
+        <div className="atlas-hot-box">
+          <div className="atlas-intel-head">
+            <div className="atlas-intel-title">
               <span>🔥 Cá Hot 2G</span>
+              {worldHotOffers.length > 0 && <small className="atlas-hot-scope">tại {tabMeta.shortName}</small>}
             </div>
-            <span className="wmap-hot-timer">⏱ {formatLongCountdown(hotFish.msLeft)}</span>
+            <span className="atlas-hot-cd">⏱ {formatCompactDuration(hotFish.msLeft)}</span>
           </div>
-          <div className="wmap-hot-chips">
+          <div className="atlas-hot-chips">
             {(worldHotOffers.length > 0 ? worldHotOffers : hotFish.offers).map((offer) => {
               const zInfo = ZONE_BY_ID[offer.species.zoneId];
               const offerMapId = normalizeMapId(zInfo?.mapId);
@@ -1081,26 +1339,26 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
                 <button
                   key={offer.species.id}
                   type="button"
-                  className={`wmap-hot-chip ${isLocal ? 'is-local' : ''}`}
+                  className={`atlas-hot-chip ${isLocal ? 'is-local' : ''}`}
                   onClick={() => {
-                    sfx.click();
                     if (!isLocal) {
-                      setHoverPinId(null);
-                      setSelectedMap(offerMapId);
+                      selectWorld(offerMapId, offer.species.zoneId);
                     } else if (offer.species.zoneId > 0) {
-                      goZoneById(offer.species.zoneId, selectedMap);
+                      sfx.click();
+                      setSelectedZoneId(offer.species.zoneId);
                     }
+                  }}
+                  onDoubleClick={() => {
+                    if (offer.species.zoneId > 0) goZoneById(offer.species.zoneId, offerMapId);
                   }}
                   title={
                     isLocal
-                      ? `${offer.species.name} (V${offer.species.zoneId}) — Bán ×${multLabel} 🪙 · Bấm để tới ngay`
+                      ? `${offer.species.name} (V${offer.species.zoneId}) — Bán ×${multLabel} 🪙 · Bấm chọn vùng · Đúp để tới`
                       : `${offer.species.name} (${MAPS[offerMapId]?.name ?? ''} · V${offer.species.zoneId}) — Bấm xem bản đồ`
                   }
                 >
-                  <span className="wmap-hot-art" aria-hidden="true">
-                    <FishVisual fish={offer.species} width={34} height={20} />
-                  </span>
-                  <span className="wmap-hot-copy">
+                  <FishVisual fish={offer.species} width={30} height={18} />
+                  <span className="atlas-hot-copy">
                     <b>{stripLeadingEmoji(offer.species.name, offer.species.emoji)}</b>
                     <small>
                       V{offer.species.zoneId} · <em>×{multLabel} 🪙</em>
@@ -1111,2781 +1369,583 @@ export function WorldMapView({ onClose }: { onClose: () => void }) {
             })}
           </div>
         </div>
-      </section>
-
-      {/* ---------------- 2. LƯỚI CÁC VÙNG CÂU CỦA BẢN ĐỒ ĐANG CHỌN ---------------- */}
-      <section className="wmap-zones-section">
-        <div className="wmap-section-head">
-          <h4>
-            {selectedMap === 'sunset_mirage'
-              ? `🌅 ${mapZones.length} Vùng · ${mapInfo.name}`
-              : selectedMap === 'starfall_abyss'
-                ? `🌠 ${mapZones.length} Vùng · ${mapInfo.name}`
-                : selectedMap === 'aurora_fjord'
-                  ? `🌌 ${mapZones.length} Vùng · ${mapInfo.name}`
-                  : selectedMap === 'lantern_town'
-                    ? `🏮 ${mapZones.length} Vùng · ${mapInfo.name}`
-                    : selectedMap === 'coral_island'
-                      ? `🏝️ ${mapZones.length} Vùng · ${mapInfo.name}`
-                      : `🎣 ${mapZones.length} Vùng · ${mapInfo.name}`}
-          </h4>
-        </div>
-
-        <div className={`wmap-grid ${mapZones.length <= 4 ? 'cols-2' : ''}`}>
-          {mapZones.map((z) => {
-            const species = ALL_FISH_SPECIES.filter((f) => f.zoneId === z.id);
-            const caught = species.filter((f) => discoveredSet.has(f.id)).length;
-            const mythic = FISH_BY_ID[z.superRareFishId];
-            const mythicCaught = Boolean(mythic && discoveredSet.has(mythic.id));
-            const isHere = isViewingCurrentMap && currentZone.id === z.id;
-            const isFrenzy = activeEvent.active && activeEvent.zoneId === z.id;
-            const isTreasureZone = Boolean(treasurePin && treasurePin.zoneId === z.id);
-            const isApexZone = Boolean(apexPin && apexPin.zoneId === z.id);
-            const zoneHotOffers = hotFish.offers.filter((o) => o.species.zoneId === z.id);
-            const ratio = species.length > 0 ? (caught / species.length) * 100 : 0;
-            const isComplete = species.length > 0 && caught >= species.length;
-            const rodReady = equippedRodLevel >= z.recommendedRodLevel;
-            const rodTier = recommendedRodTierLabel(z.recommendedRodLevel);
-
-            return (
-              <article
-                key={z.id}
-                className={`wmap-zone-card ${isHere ? 'here' : ''} ${isFrenzy ? 'frenzy' : ''} ${isComplete ? 'complete' : ''}`}
-                style={{ ['--zc' as string]: z.color } as CSSProperties}
-                title={`${z.sub} — ${z.desc}`}
-              >
-                <div className="wmap-zone-top">
-                  <span className="wmap-zone-num">V{z.id}</span>
-                  <span
-                    className={`wmap-rod-badge ${rodReady ? 'ready' : 'challenge'}`}
-                    title={`Đề xuất Cần Lv.${z.recommendedRodLevel} (${rodTier}+)`}
-                  >
-                    Lv.{z.recommendedRodLevel}
-                  </span>
-                  {isHere && <span className="wmap-here-pill" title="Bạn đang ở vùng này">📍</span>}
-                  {isFrenzy && <span className="wmap-frenzy-pill">⚡ ×2</span>}
-                  {isTreasureZone && <span className="wmap-treasure-pill">🗺️</span>}
-                  {isApexZone && <span className="wmap-apex-pill">🐋</span>}
-                  <span className={`wmap-species-pill ${isComplete ? 'done' : ''}`}>
-                    {isComplete ? '✨' : '🐟'} {caught}/{species.length}
-                  </span>
-                </div>
-
-                <div className="wmap-zone-head">
-                  <span className="wmap-zone-emoji">{z.emoji}</span>
-                  <div className="wmap-zone-titles">
-                    <b>{z.name}</b>
-                  </div>
-                </div>
-
-                {zoneHotOffers.length > 0 && (
-                  <div className="wmap-zone-hot-strip" title="Cá HOT Chợ Nổi 2 giờ — bán nhận thưởng vàng nhân hệ số!">
-                    <span className="wmap-zhot-badge">🔥 HOT</span>
-                    <div className="wmap-zhot-list">
-                      {zoneHotOffers.map((o) => (
-                        <span key={o.species.id} className="wmap-zhot-item">
-                          <FishVisual fish={o.species} width={28} height={17} />
-                          <b>{stripLeadingEmoji(o.species.name, o.species.emoji)}</b>
-                          <em>×{o.mult.toFixed(2).replace(/\.?0+$/, '')}</em>
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="wmap-zone-progress">
-                  <div className="wmap-zone-bar">
-                    <div style={{ width: `${ratio}%` }} />
-                  </div>
-                </div>
-
-                {mythic && (
-                  <div className={`wmap-boss-teaser ${mythicCaught ? 'caught' : ''}`}>
-                    <div className="wmap-boss-art" aria-hidden="true">
-                      <FishVisual fish={mythic} width={50} height={30} />
-                    </div>
-                    <div className="wmap-boss-copy">
-                      <div className="wmap-boss-row">
-                        <span>👑</span>
-                        {mythicCaught ? (
-                          <em className="wmap-boss-state done">✅</em>
-                        ) : (
-                          <em className="wmap-boss-state">🪙 {fmt(mythic.basePrice)}</em>
-                        )}
-                      </div>
-                      <b>{stripLeadingEmoji(mythic.name, mythic.emoji)}</b>
-                    </div>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  className={`btn sm block wmap-go-btn ${isHere ? 'ghost' : !selectedCanEnter ? 'ghost' : 'gold'}`}
-                  onClick={() => goZone(z)}
-                >
-                  {isHere
-                    ? '📍 Về bến vùng'
-                    : !selectedCanEnter
-                      ? `🔒 Mở ${selectedTimedStatus?.nextOpenLabel ?? ''}`
-                      : 'Tới ngay'}
-                </button>
-              </article>
-            );
-          })}
-        </div>
-      </section>
+      </footer>
     </div>
   );
 }
 
-/** Hải đồ minh họa SVG 1:1 khớp chính xác hệ tọa độ 72×52 (`viewBox 720×520`) cho cả 6 thế giới */
-function AtlasPreviewSvg({ mapId }: { mapId: TownMapId }) {
-  // =========================================================================
-  // 5. ĐẢO ẢO ẢNH HOÀNG HÔN (`sunset_mirage` — Đôi Đảo Cồn Cát Vàng Hồng)
-  // Pins: ⚓(180,360) · V19(350,380) · V20(520,185)
-  // =========================================================================
-  if (mapId === 'sunset_mirage') {
-    return (
-      <svg
-        className="wmap-atlas-svg"
-        viewBox="0 0 720 520"
-        preserveAspectRatio="xMidYMid meet"
-        aria-label="Hải đồ Đảo Ảo Ảnh Hoàng Hôn"
-      >
-        <defs>
-          <linearGradient id="sunsetOceanBg" x1="0%" y1="100%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#4c3e75" />
-            <stop offset="26%" stopColor="#9c5e8a" />
-            <stop offset="50%" stopColor="#df818b" />
-            <stop offset="74%" stopColor="#f5aa82" />
-            <stop offset="100%" stopColor="#fdd296" />
-          </linearGradient>
-          <radialGradient id="sunsetDiscGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="rgba(255, 254, 232, 0.92)" />
-            <stop offset="32%" stopColor="rgba(254, 218, 138, 0.56)" />
-            <stop offset="68%" stopColor="rgba(251, 146, 118, 0.22)" />
-            <stop offset="100%" stopColor="rgba(251, 146, 118, 0)" />
-          </radialGradient>
-          <linearGradient id="sunsetPillarGrad" x1="65%" y1="0%" x2="35%" y2="100%">
-            <stop offset="0%" stopColor="rgba(255, 250, 218, 0.50)" />
-            <stop offset="48%" stopColor="rgba(254, 215, 150, 0.34)" />
-            <stop offset="100%" stopColor="rgba(251, 146, 130, 0)" />
-          </linearGradient>
-          <linearGradient id="roseSandGrad" x1="0%" y1="100%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#ebb99f" />
-            <stop offset="55%" stopColor="#f8dcc0" />
-            <stop offset="100%" stopColor="#fff0d8" />
-          </linearGradient>
-          <radialGradient id="sunGateMosaicGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="rgba(255, 244, 184, 0.85)" />
-            <stop offset="55%" stopColor="rgba(251, 182, 122, 0.42)" />
-            <stop offset="100%" stopColor="rgba(244, 114, 182, 0)" />
-          </radialGradient>
-        </defs>
-
-        {/* Studio Ghibli Sunset Mirror Ocean */}
-        <rect width="720" height="520" fill="url(#sunsetOceanBg)" />
-
-        {/* Subtle Rose-Gold Chart Grid */}
-        <g stroke="rgba(255, 245, 224, 0.10)" strokeWidth="1" strokeDasharray="4 8">
-          <line x1="180" y1="0" x2="180" y2="520" />
-          <line x1="360" y1="0" x2="360" y2="520" />
-          <line x1="540" y1="0" x2="540" y2="520" />
-          <line x1="0" y1="130" x2="720" y2="130" />
-          <line x1="0" y1="260" x2="720" y2="260" />
-          <line x1="0" y1="390" x2="720" y2="390" />
-        </g>
-
-        {/* Giant Reflected Sunset Disc & Diagonal Shimmering Sun Pillar */}
-        <circle cx="486" cy="70" r="158" fill="url(#sunsetDiscGlow)" />
-        <circle cx="484" cy="64" r="36" fill="rgba(255, 252, 232, 0.78)" />
-        <polygon points="424,0 554,0 388,520 220,520" fill="url(#sunsetPillarGrad)" />
-
-        {/* Mirrored Pastel Clouds on Mirror Water */}
-        <g opacity="0.34">
-          <ellipse cx="182" cy="118" rx="64" ry="20" fill="#ffe6cf" />
-          <ellipse cx="222" cy="112" rx="46" ry="15" fill="#fff5e6" />
-          <ellipse cx="326" cy="92" rx="52" ry="17" fill="#ffe4cc" />
-          <ellipse cx="566" cy="336" rx="70" ry="22" fill="#ffd9c4" />
-          <ellipse cx="470" cy="442" rx="58" ry="18" fill="#f7c0c4" />
-        </g>
-
-        {/* Glowing Submerged Golden Sandbars */}
-        <g fill="rgba(254, 224, 162, 0.30)">
-          <ellipse cx="170" cy="130" rx="50" ry="22" transform="rotate(-12 170 130)" />
-          <ellipse cx="290" cy="130" rx="42" ry="18" transform="rotate(10 290 130)" />
-          <ellipse cx="570" cy="360" rx="58" ry="25" transform="rotate(-18 570 360)" />
-          <ellipse cx="470" cy="450" rx="46" ry="19" transform="rotate(8 470 450)" />
-        </g>
-
-        {/* Horizontal Golden Shimmer Bars across Sun Pillar */}
-        <g fill="rgba(255, 250, 224, 0.52)">
-          <rect x="442" y="106" width="54" height="3" rx="1.5" />
-          <rect x="412" y="148" width="66" height="3" rx="1.5" />
-          <rect x="378" y="196" width="58" height="3" rx="1.5" />
-          <rect x="330" y="298" width="70" height="3" rx="1.5" />
-          <rect x="294" y="346" width="56" height="3" rx="1.5" />
-          <rect x="274" y="458" width="62" height="3" rx="1.5" />
-        </g>
-
-        {/* V20 Submerged Concentric Sun Gate Mosaics at (520, 138) */}
-        <circle cx="520" cy="138" r="64" fill="url(#sunGateMosaicGlow)" />
-        <ellipse cx="520" cy="138" rx="46" ry="32" fill="none" stroke="rgba(255, 244, 198, 0.65)" strokeWidth="2.2" strokeDasharray="6 5" />
-        <ellipse cx="520" cy="138" rx="28" ry="20" fill="none" stroke="rgba(253, 224, 71, 0.78)" strokeWidth="2" />
-
-        {/* === WEST HARBOR CRESCENT ISLAND: BẾN GƯƠNG VÀNG (x: 50..255, y: 240..465) === */}
-        <path
-          d="M 110 244 Q 178 232 212 284 Q 248 318 232 350 Q 258 386 242 436 Q 214 470 144 462 Q 76 452 56 394 Q 44 336 68 286 Q 82 254 110 244 Z"
-          fill="rgba(255, 245, 230, 0.42)"
-          transform="translate(0 2) scale(1.035)"
-          style={{ transformOrigin: '150px 355px' }}
-        />
-        <path
-          d="M 110 244 Q 178 232 212 284 Q 248 318 232 350 Q 258 386 242 436 Q 214 470 144 462 Q 76 452 56 394 Q 44 336 68 286 Q 82 254 110 244 Z"
-          fill="url(#roseSandGrad)"
-          stroke="#c87b64"
-          strokeWidth="2.2"
-        />
-        {/* Solar Compass Plaza under ⚓ (180, 360) */}
-        <circle cx="180" cy="356" r="30" fill="#fff4e2" stroke="#f59e0b" strokeWidth="2" />
-        <circle cx="180" cy="356" r="19" fill="rgba(251, 146, 60, 0.28)" stroke="#fb7185" strokeWidth="1.4" />
-        {/* North Ferry Pier (170..200, 240..290) */}
-        <rect x="170" y="242" width="32" height="50" rx="4" fill="#f0c48e" stroke="#8a4b38" strokeWidth="1.5" />
-        {/* Harbor Buildings (Bến Gương Vàng) */}
-        <rect x="112" y="268" width="38" height="30" rx="5" fill="#d97706" stroke="#fef3c7" strokeWidth="1.3" />
-        <rect x="82" y="366" width="38" height="28" rx="5" fill="#f472b6" stroke="#fff1f2" strokeWidth="1.3" />
-        <rect x="142" y="404" width="38" height="30" rx="5" fill="#fb923c" stroke="#fef3c7" strokeWidth="1.3" />
-        <circle cx="220" cy="420" r="13" fill="#e11d48" stroke="#fde68a" strokeWidth="1.4" />
-
-        {/* === V19: MIRROR LAGOON SANDBAR & T-PIER (Pin 19 at 350, 380) === */}
-        <rect x="224" y="370" width="122" height="24" rx="4" fill="#f2c68c" stroke="#8a4b38" strokeWidth="1.5" />
-        <ellipse cx="355" cy="380" rx="42" ry="30" fill="url(#roseSandGrad)" stroke="#c87b64" strokeWidth="2" />
-        <rect x="382" y="370" width="42" height="24" rx="4" fill="#f2c68c" stroke="#8a4b38" strokeWidth="1.5" />
-        <rect x="342" y="392" width="30" height="40" rx="4" fill="#f2c68c" stroke="#8a4b38" strokeWidth="1.5" />
-
-        {/* === SWEEPING DIAGONAL MIRROR BOARDWALK & REFLECTION PLATFORM (360, 260) === */}
-        <path
-          d="M 236 330 L 360 260 L 474 210"
-          fill="none"
-          stroke="#8a4b38"
-          strokeWidth="25"
-          strokeLinecap="round"
-        />
-        <path
-          d="M 236 330 L 360 260 L 474 210"
-          fill="none"
-          stroke="#f6ce98"
-          strokeWidth="20"
-          strokeLinecap="round"
-        />
-        <rect x="330" y="240" width="62" height="44" rx="8" fill="#f9d8a6" stroke="#8a4b38" strokeWidth="1.8" />
-        <circle cx="361" cy="262" r="10" fill="rgba(254, 240, 138, 0.55)" />
-
-        {/* === V20: EAST/NORTH SUN GATE ATOLL — ĐẢO VẦNG DƯƠNG (Pin 20 at 520, 185) === */}
-        <path
-          d="M 442 214 Q 466 180 518 184 Q 560 184 568 152 Q 570 116 552 96 Q 594 82 628 112 Q 660 150 648 202 Q 626 244 564 252 Q 486 258 442 214 Z"
-          fill="url(#roseSandGrad)"
-          stroke="#c87b64"
-          strokeWidth="2.2"
-        />
-        {/* V20 Ceremonial Pier (500..540, 160..210) & West Spur */}
-        <rect x="500" y="160" width="42" height="50" rx="5" fill="#f2c68c" stroke="#8a4b38" strokeWidth="1.5" />
-        <rect x="450" y="162" width="24" height="38" rx="4" fill="#f2c68c" stroke="#8a4b38" strokeWidth="1.4" />
-        {/* Half-Submerged Sun Gate Torii Arch at (520, 130) */}
-        <g transform="translate(520 130)">
-          <rect x="-18" y="-12" width="6" height="24" rx="2" fill="#fff0d8" stroke="#9a3412" strokeWidth="1.3" />
-          <rect x="12" y="-12" width="6" height="24" rx="2" fill="#fff0d8" stroke="#9a3412" strokeWidth="1.3" />
-          <path d="M -26 -14 Q 0 -7 26 -14 L 23 -7 Q 0 -1 -23 -7 Z" fill="#f59e0b" stroke="#7c2d12" strokeWidth="1.3" />
-          <circle cx="0" cy="-16" r="7.5" fill="#fef08a" stroke="#f59e0b" strokeWidth="1.5" />
-        </g>
-        {/* Pagoda Shrine on East Wing (600, 160) */}
-        <circle cx="600" cy="162" r="15" fill="#dc2626" stroke="#fde68a" strokeWidth="1.6" />
-        <circle cx="600" cy="162" r="6" fill="#fef08a" />
-
-        {/* Warm Floating Lantern Dots */}
-        <g fill="#fef08a" opacity="0.92">
-          <circle cx="290" cy="330" r="3" />
-          <circle cx="320" cy="310" r="2.8" />
-          <circle cx="410" cy="280" r="3" />
-          <circle cx="380" cy="200" r="2.8" />
-          <circle cx="460" cy="120" r="3" />
-          <circle cx="566" cy="130" r="2.8" />
-        </g>
-
-        {/* Solar Compass Rose (SE Corner) */}
-        <g transform="translate(658 464)" opacity="0.88">
-          <circle r="24" fill="rgba(45, 22, 46, 0.68)" stroke="rgba(253, 186, 116, 0.68)" strokeWidth="1.5" />
-          <polygon points="0,-18 4.5,-3.5 0,-7 -4.5,-3.5" fill="#fde047" />
-          <polygon points="0,18 4.5,3.5 0,7 -4.5,3.5" fill="#fda4af" opacity="0.82" />
-          <polygon points="18,0 3.5,4.5 7,0 3.5,-4.5" fill="#fda4af" opacity="0.82" />
-          <polygon points="-18,0 -3.5,4.5 -7,0 -3.5,-4.5" fill="#fda4af" opacity="0.82" />
-          <circle r="2.6" fill="#ffffff" />
-        </g>
-      </svg>
-    );
-  }
-
-  // =========================================================================
-  // 6. ĐẦM TINH VÂN SAO BĂNG (`starfall_abyss` — Quần Đảo Thiên Thạch Pha Lê)
-  // Pins: ⚓(360,400) · V21(360,270) · V22(360,125)
-  // =========================================================================
-  if (mapId === 'starfall_abyss') {
-    const stars: [number, number, number, string][] = [
-      [82, 54, 2.3, '#ffffff'],
-      [152, 86, 1.9, '#67e8f9'],
-      [212, 44, 2.2, '#f0abfc'],
-      [506, 46, 2.1, '#a5f3fc'],
-      [576, 84, 2.4, '#f0abfc'],
-      [646, 62, 1.9, '#ffffff'],
-      [96, 168, 2.0, '#c4b5fd'],
-      [626, 162, 2.1, '#67e8f9'],
-      [74, 344, 2.2, '#f0abfc'],
-      [154, 412, 1.8, '#a5f3fc'],
-      [584, 418, 2.0, '#c4b5fd'],
-      [656, 348, 2.2, '#67e8f9'],
-      [252, 336, 1.8, '#fef08a'],
-      [472, 332, 1.9, '#67e8f9'],
-    ];
-
-    return (
-      <svg
-        className="wmap-atlas-svg"
-        viewBox="0 0 720 520"
-        preserveAspectRatio="xMidYMid meet"
-        aria-label="Hải đồ Đầm Tinh Vân Sao Băng"
-      >
-        <defs>
-          <linearGradient id="starfallBg" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#06071d" />
-            <stop offset="32%" stopColor="#12113a" />
-            <stop offset="66%" stopColor="#1a1a52" />
-            <stop offset="100%" stopColor="#0c0f30" />
-          </linearGradient>
-          <linearGradient id="nebulaDiagCyan" x1="0%" y1="100%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="rgba(34, 211, 238, 0)" />
-            <stop offset="30%" stopColor="rgba(34, 211, 238, 0.30)" />
-            <stop offset="60%" stopColor="rgba(45, 212, 191, 0.28)" />
-            <stop offset="100%" stopColor="rgba(56, 189, 248, 0)" />
-          </linearGradient>
-          <linearGradient id="nebulaDiagMagenta" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="rgba(192, 132, 252, 0)" />
-            <stop offset="36%" stopColor="rgba(217, 70, 239, 0.28)" />
-            <stop offset="70%" stopColor="rgba(139, 92, 246, 0.26)" />
-            <stop offset="100%" stopColor="rgba(168, 85, 247, 0)" />
-          </linearGradient>
-          <radialGradient id="craterVortexGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="#030212" />
-            <stop offset="26%" stopColor="rgba(91, 33, 182, 0.78)" />
-            <stop offset="56%" stopColor="rgba(34, 211, 238, 0.44)" />
-            <stop offset="80%" stopColor="rgba(232, 121, 249, 0.24)" />
-            <stop offset="100%" stopColor="rgba(15, 23, 42, 0)" />
-          </radialGradient>
-          <linearGradient id="obsidianIslandGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#353b70" />
-            <stop offset="55%" stopColor="#232752" />
-            <stop offset="100%" stopColor="#181b3c" />
-          </linearGradient>
-        </defs>
-
-        {/* Deep Cosmic Lagoon */}
-        <rect width="720" height="520" fill="url(#starfallBg)" />
-
-        {/* Subtle Star-Chart Grid */}
-        <g stroke="rgba(165, 243, 252, 0.08)" strokeWidth="1" strokeDasharray="4 8">
-          <line x1="180" y1="0" x2="180" y2="520" />
-          <line x1="360" y1="0" x2="360" y2="520" />
-          <line x1="540" y1="0" x2="540" y2="520" />
-          <line x1="0" y1="130" x2="720" y2="130" />
-          <line x1="0" y1="260" x2="720" y2="260" />
-          <line x1="0" y1="390" x2="720" y2="390" />
-        </g>
-
-        {/* Sweeping Reflected Nebula Clouds */}
-        <path d="M 0 470 Q 190 360 360 270 Q 530 180 720 40 L 720 120 Q 540 250 360 330 Q 190 420 0 520 Z" fill="url(#nebulaDiagCyan)" />
-        <path d="M 0 58 Q 200 164 360 264 Q 530 344 720 432 L 720 498 Q 520 402 360 318 Q 190 228 0 132 Z" fill="url(#nebulaDiagMagenta)" />
-
-        {/* Faint Constellation Lines */}
-        <g stroke="rgba(165, 243, 252, 0.24)" strokeWidth="1.1" strokeDasharray="3 5" fill="none">
-          <polyline points="82,54 152,86 212,44" />
-          <polyline points="506,46 576,84 646,62" />
-          <polyline points="74,344 154,412" />
-          <polyline points="584,418 656,348" />
-        </g>
-
-        {/* Shooting Star Streaks */}
-        <g strokeLinecap="round">
-          <line x1="128" y1="128" x2="188" y2="152" stroke="#67e8f9" strokeWidth="1.8" opacity="0.72" />
-          <circle cx="188" cy="152" r="2.6" fill="#ffffff" />
-          <line x1="598" y1="114" x2="538" y2="146" stroke="#f0abfc" strokeWidth="1.8" opacity="0.72" />
-          <circle cx="538" cy="146" r="2.6" fill="#ffffff" />
-        </g>
-
-        {/* Twinkling Reflected Stars */}
-        {stars.map(([sx, sy, r, col], idx) => (
-          <circle key={idx} cx={sx} cy={sy} r={r} fill={col} opacity="0.88" />
-        ))}
-
-        {/* === V22: DRAMATIC NORTH STARFALL METEORITE CRATER AT (360, 82) === */}
-        <ellipse cx="360" cy="82" rx="140" ry="76" fill="url(#craterVortexGlow)" />
-        <ellipse cx="360" cy="82" rx="108" ry="56" fill="none" stroke="rgba(167, 139, 250, 0.45)" strokeWidth="1.6" strokeDasharray="8 7" />
-        <ellipse cx="360" cy="82" rx="76" ry="40" fill="none" stroke="rgba(34, 211, 238, 0.72)" strokeWidth="2.4" />
-        <ellipse cx="360" cy="82" rx="46" ry="24" fill="none" stroke="rgba(232, 121, 249, 0.80)" strokeWidth="2" />
-        {/* Central Astral Spire inside Crater (360, 70) */}
-        <polygon points="360,52 368,72 360,82 352,72" fill="#67e8f9" stroke="#ffffff" strokeWidth="1.2" />
-
-        {/* === LUMINOUS STARLIGHT BRIDGES (Cross Layout: S-N & W-E) === */}
-        <rect x="340" y="310" width="40" height="62" rx="4" fill="#4f5c96" stroke="#67e8f9" strokeWidth="1.6" />
-        <rect x="340" y="150" width="40" height="80" rx="4" fill="#4f5c96" stroke="#67e8f9" strokeWidth="1.6" />
-        <rect x="190" y="250" width="102" height="24" rx="4" fill="#4f5c96" stroke="#a5f3fc" strokeWidth="1.5" />
-        <rect x="428" y="250" width="102" height="24" rx="4" fill="#4f5c96" stroke="#a5f3fc" strokeWidth="1.5" />
-
-        {/* === V22: CURVED OBSIDIAN CRATER RIM & CRATER PIER (Pin 22 at 360, 125) === */}
-        <path
-          d="M 238 136 Q 294 176 360 176 Q 426 176 482 136 Q 464 118 440 124 Q 406 146 360 146 Q 314 146 280 124 Q 256 118 238 136 Z"
-          fill="url(#obsidianIslandGrad)"
-          stroke="#67e8f9"
-          strokeWidth="2.1"
-        />
-        <rect x="340" y="110" width="40" height="50" rx="5" fill="#5765a6" stroke="#a5f3fc" strokeWidth="1.6" />
-        {/* Twin Rim Astral Spires at (260, 130) & (460, 130) */}
-        <polygon points="260,115 266,133 260,140 254,133" fill="#c084fc" stroke="#e0f2fe" strokeWidth="1.1" />
-        <polygon points="460,115 466,133 460,140 454,133" fill="#67e8f9" stroke="#e0f2fe" strokeWidth="1.1" />
-
-        {/* === V21: CENTRAL CIRCULAR GALAXY ISLAND (Pin 21 at 360, 270) === */}
-        <ellipse cx="360" cy="270" rx="94" ry="59" fill="none" stroke="rgba(103, 232, 249, 0.34)" strokeWidth="1.5" strokeDasharray="6 6" />
-        <ellipse cx="360" cy="270" rx="74" ry="47" fill="url(#obsidianIslandGrad)" stroke="#67e8f9" strokeWidth="2.2" />
-        <ellipse cx="360" cy="270" rx="44" ry="28" fill="rgba(139, 151, 207, 0.34)" stroke="#e879f9" strokeWidth="1.6" />
-
-        {/* West Fallen Star Islet (145, 255) & North Fishing Spur */}
-        <rect x="130" y="200" width="32" height="32" rx="4" fill="#4f5c96" stroke="#67e8f9" strokeWidth="1.4" />
-        <ellipse cx="145" cy="255" rx="54" ry="38" fill="url(#obsidianIslandGrad)" stroke="#c084fc" strokeWidth="2" />
-        <polygon points="122,238 128,254 122,262 116,254" fill="#67e8f9" stroke="#ffffff" strokeWidth="1" />
-
-        {/* East Fallen Star Islet (575, 255) & North Fishing Spur */}
-        <rect x="560" y="200" width="32" height="32" rx="4" fill="#4f5c96" stroke="#67e8f9" strokeWidth="1.4" />
-        <ellipse cx="575" cy="255" rx="54" ry="38" fill="url(#obsidianIslandGrad)" stroke="#67e8f9" strokeWidth="2" />
-        <circle cx="598" cy="250" r="13" fill="#a855f7" stroke="#f0abfc" strokeWidth="1.5" />
-
-        {/* === SOUTH OBSERVATORY HARBOR ISLAND — BẾN ĐÀI THIÊN VĂN (Pin ⚓ at 360, 400) === */}
-        <rect x="450" y="352" width="32" height="32" rx="4" fill="#4f5c96" stroke="#67e8f9" strokeWidth="1.4" />
-        <ellipse cx="360" cy="426" rx="170" ry="58" fill="url(#obsidianIslandGrad)" stroke="#818cf8" strokeWidth="2.4" />
-        {/* Moonstone Astrolabe Medallion at (360, 405) */}
-        <circle cx="360" cy="405" r="32" fill="#2e3468" stroke="#a5f3fc" strokeWidth="2" />
-        <circle cx="360" cy="405" r="20" fill="rgba(103, 232, 249, 0.22)" stroke="#e879f9" strokeWidth="1.4" />
-        {/* Observatory Structures */}
-        <rect x="262" y="416" width="38" height="30" rx="5" fill="#0891b2" stroke="#a5f3fc" strokeWidth="1.3" />
-        <rect x="342" y="440" width="38" height="28" rx="5" fill="#7c3aed" stroke="#e9d5ff" strokeWidth="1.3" />
-        <rect x="422" y="416" width="38" height="30" rx="5" fill="#4f46e5" stroke="#c7d2fe" strokeWidth="1.3" />
-
-        {/* Astral Compass Rose (SE Corner) */}
-        <g transform="translate(658 464)" opacity="0.9">
-          <circle r="24" fill="rgba(12, 14, 46, 0.78)" stroke="rgba(103, 232, 249, 0.68)" strokeWidth="1.5" />
-          <polygon points="0,-18 4.5,-3.5 0,-7 -4.5,-3.5" fill="#67e8f9" />
-          <polygon points="0,18 4.5,3.5 0,7 -4.5,3.5" fill="#e879f9" opacity="0.86" />
-          <polygon points="18,0 3.5,4.5 7,0 3.5,-4.5" fill="#c4b5fd" opacity="0.82" />
-          <polygon points="-18,0 -3.5,4.5 -7,0 -3.5,-4.5" fill="#c4b5fd" opacity="0.82" />
-          <circle r="2.6" fill="#ffffff" />
-        </g>
-      </svg>
-    );
-  }
-
-  // =========================================================================
-  // 4. VỊNH CỰC QUANG BẮC CỰC (`aurora_fjord` — Hẻm Vịnh Chữ V · Làng Cảng Nam)
-  // Pins: ⚓(360,410) · V15(360,335) · V16(170,250) · V17(525,250) · V18(360,120)
-  // =========================================================================
-  if (mapId === 'aurora_fjord') {
-    const frostStars: [number, number, number, string][] = [
-      [130, 38, 2.2, '#e0f2fe'],
-      [212, 46, 1.9, '#a7f3d0'],
-      [310, 26, 2.3, '#ddd6fe'],
-      [428, 30, 2.1, '#a7f3d0'],
-      [518, 42, 2.4, '#67e8f9'],
-      [554, 128, 1.9, '#c4b5fd'],
-      [286, 194, 2.0, '#67e8f9'],
-      [432, 186, 2.1, '#a7f3d0'],
-      [356, 232, 2.2, '#c4b5fd'],
-      [304, 294, 1.8, '#e0f2fe'],
-      [414, 292, 1.9, '#a7f3d0'],
-      [134, 168, 1.8, '#67e8f9'],
-      [574, 164, 1.8, '#a7f3d0'],
-      [212, 336, 1.9, '#c4b5fd'],
-      [496, 344, 1.8, '#67e8f9'],
-    ];
-
-    return (
-      <svg
-        className="wmap-atlas-svg"
-        viewBox="0 0 720 520"
-        preserveAspectRatio="xMidYMid meet"
-        aria-label="Hải đồ Vịnh Cực Quang Bắc Cực"
-      >
-        <defs>
-          <linearGradient id="auroraFjordBg" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#050d28" />
-            <stop offset="32%" stopColor="#081f42" />
-            <stop offset="68%" stopColor="#0a3154" />
-            <stop offset="100%" stopColor="#08243e" />
-          </linearGradient>
-          <linearGradient id="auroraRibbonPrimary" x1="0%" y1="0%" x2="100%" y2="18%">
-            <stop offset="0%" stopColor="rgba(16, 185, 129, 0)" />
-            <stop offset="20%" stopColor="rgba(52, 211, 153, 0.56)" />
-            <stop offset="50%" stopColor="rgba(34, 211, 238, 0.54)" />
-            <stop offset="80%" stopColor="rgba(168, 85, 247, 0.52)" />
-            <stop offset="100%" stopColor="rgba(139, 92, 246, 0)" />
-          </linearGradient>
-          <linearGradient id="auroraRibbonSecondary" x1="0%" y1="100%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="rgba(139, 92, 246, 0)" />
-            <stop offset="26%" stopColor="rgba(167, 139, 250, 0.34)" />
-            <stop offset="56%" stopColor="rgba(45, 212, 191, 0.40)" />
-            <stop offset="84%" stopColor="rgba(52, 211, 153, 0.30)" />
-            <stop offset="100%" stopColor="rgba(16, 185, 129, 0)" />
-          </linearGradient>
-          <radialGradient id="auroraAbyssNorthGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="rgba(167, 139, 250, 0.58)" />
-            <stop offset="44%" stopColor="rgba(52, 211, 153, 0.34)" />
-            <stop offset="76%" stopColor="rgba(30, 27, 75, 0.52)" />
-            <stop offset="100%" stopColor="rgba(15, 23, 42, 0)" />
-          </radialGradient>
-          <radialGradient id="vikingCoveGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="rgba(56, 189, 248, 0.46)" />
-            <stop offset="62%" stopColor="rgba(99, 102, 241, 0.18)" />
-            <stop offset="100%" stopColor="rgba(15, 23, 42, 0)" />
-          </radialGradient>
-          <radialGradient id="onsenSteamGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="rgba(45, 212, 191, 0.68)" />
-            <stop offset="54%" stopColor="rgba(251, 146, 60, 0.24)" />
-            <stop offset="100%" stopColor="rgba(14, 116, 144, 0)" />
-          </radialGradient>
-          <linearGradient id="snowWallGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#f1f5f9" />
-            <stop offset="52%" stopColor="#dbeafe" />
-            <stop offset="100%" stopColor="#93c5fd" />
-          </linearGradient>
-          <linearGradient id="glacierArchGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#e0f2fe" />
-            <stop offset="50%" stopColor="#7dd3fc" />
-            <stop offset="100%" stopColor="#a78bfa" />
-          </linearGradient>
-          <linearGradient id="onsenPoolGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#5eead4" />
-            <stop offset="55%" stopColor="#14b8a6" />
-            <stop offset="100%" stopColor="#0284c7" />
-          </linearGradient>
-          <linearGradient id="crystalSpireGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#a7f3d0" />
-            <stop offset="52%" stopColor="#38bdf8" />
-            <stop offset="100%" stopColor="#a855f7" />
-          </linearGradient>
-        </defs>
-
-        {/* Deep V-Fjord Glacial Ocean */}
-        <rect width="720" height="520" fill="url(#auroraFjordBg)" />
-
-        {/* Subtle Polar Chart Grid */}
-        <g stroke="rgba(167, 243, 208, 0.08)" strokeWidth="1" strokeDasharray="4 8">
-          <line x1="180" y1="0" x2="180" y2="520" />
-          <line x1="360" y1="0" x2="360" y2="520" />
-          <line x1="540" y1="0" x2="540" y2="520" />
-          <line x1="0" y1="130" x2="720" y2="130" />
-          <line x1="0" y1="260" x2="720" y2="260" />
-          <line x1="0" y1="390" x2="720" y2="390" />
-        </g>
-
-        {/* Sweeping Northern Lights Aurora Ribbons across Fjord Water & Arctic North */}
-        <path
-          d="M 48 42 Q 190 8 345 48 Q 500 84 654 22 L 668 62 Q 506 122 340 84 Q 186 48 48 84 Z"
-          fill="url(#auroraRibbonPrimary)"
-          opacity="0.72"
-        />
-        <path
-          d="M 88 208 Q 225 162 365 204 Q 496 244 630 182 L 630 214 Q 494 274 360 232 Q 224 194 88 238 Z"
-          fill="url(#auroraRibbonSecondary)"
-          opacity="0.54"
-        />
-
-        {/* Zone 18 Far-North Crystalline Nebula Abyss Halo (cx=360, cy=155) */}
-        <ellipse cx="360" cy="155" rx="146" ry="82" fill="url(#auroraAbyssNorthGlow)" />
-        <ellipse
-          cx="360"
-          cy="162"
-          rx="74"
-          ry="34"
-          fill="rgba(139, 92, 246, 0.24)"
-          stroke="rgba(110, 231, 183, 0.56)"
-          strokeWidth="1.8"
-          strokeDasharray="6 6"
-        />
-        <ellipse
-          cx="360"
-          cy="164"
-          rx="36"
-          ry="17"
-          fill="rgba(56, 189, 248, 0.28)"
-          stroke="rgba(196, 181, 253, 0.68)"
-          strokeWidth="1.3"
-        />
-
-        {/* Zone 16 Mid-West Viking Longship Cove Halo (cx=205, cy=250) */}
-        <ellipse cx="205" cy="250" rx="108" ry="74" fill="url(#vikingCoveGlow)" />
-
-        {/* Zone 17 Mid-East Steaming Geothermal Onsen Lagoon Halo (cx=530, cy=250) */}
-        <ellipse cx="530" cy="250" rx="110" ry="86" fill="url(#onsenSteamGlow)" />
-        <ellipse
-          cx="530"
-          cy="250"
-          rx="74"
-          ry="64"
-          fill="url(#onsenPoolGrad)"
-          opacity="0.46"
-        />
-
-        {/* West & East V-Fjord Snow Mountain Walls + South Harbor Amphitheater Valley */}
-        <path
-          d="M 0 18 L 76 18 Q 86 112 96 205 Q 112 292 132 360 Q 246 376 360 375 Q 474 376 588 360 Q 608 292 624 205 Q 634 112 644 18 L 720 18 L 720 520 L 0 520 Z"
-          fill="rgba(125, 211, 252, 0.22)"
-        />
-        <path
-          d="M 0 24 L 68 24 Q 82 118 92 208 Q 108 296 128 368 Q 242 384 360 382 Q 478 384 592 368 Q 612 296 628 208 Q 638 118 652 24 L 720 24 L 720 520 L 0 520 Z"
-          fill="url(#snowWallGrad)"
-          stroke="rgba(224, 242, 254, 0.86)"
-          strokeWidth="2.4"
-        />
-        {/* Outer Alpine Slate Cliff Edges along West, East & South */}
-        <path d="M 0 24 L 36 24 L 46 385 L 72 520 L 0 520 Z" fill="#475569" opacity="0.42" />
-        <path d="M 720 24 L 684 24 L 674 385 L 648 520 L 720 520 Z" fill="#475569" opacity="0.42" />
-
-        {/* Snow Paths running up West & East Fjord Ridges */}
-        <g fill="none" stroke="rgba(248, 250, 252, 0.72)" strokeWidth="10" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M 100 395 L 92 250 L 75 110" />
-          <path d="M 620 395 L 628 250" />
-          <path d="M 100 395 L 360 398 L 620 395" />
-        </g>
-
-        {/* --- V18: NW ICE BRIDGE + FAR-NORTH CRESCENT ETERNAL GLACIER ARCH (x:240..480, y:60..140) --- */}
-        <rect x="80" y="102" width="172" height="16" rx="4" fill="#94a3b8" stroke="#e0f2fe" strokeWidth="1.5" />
-        <ellipse cx="165" cy="110" rx="22" ry="15" fill="#dbeafe" stroke="#bae6fd" strokeWidth="1.5" />
-        {/* Crescent Glacier Arch opening South over the Abyss */}
-        <path
-          d="M 244 108 Q 254 62 360 58 Q 466 62 476 108 Q 478 134 446 138 Q 418 138 408 118 Q 360 106 312 118 Q 302 138 274 138 Q 242 134 244 108 Z"
-          fill="url(#glacierArchGrad)"
-          stroke="#f0f9ff"
-          strokeWidth="2.2"
-        />
-        {/* South-Facing Abyss Pier right under Pin 18 (360, 120) */}
-        <rect x="342" y="100" width="36" height="42" rx="4" fill="#64748b" stroke="#e0f2fe" strokeWidth="1.6" />
-        <rect x="350" y="52" width="20" height="16" rx="3" fill="#64748b" stroke="#bae6fd" strokeWidth="1.2" />
-        {/* Crystalline Glacier Spires along North Arch */}
-        <g stroke="#f0f9ff" strokeWidth="1.1">
-          <polygon points="274,104 284,74 294,104" fill="url(#crystalSpireGrad)" />
-          <polygon points="316,92 325,68 334,92" fill="#67e8f9" />
-          <polygon points="386,92 395,68 404,92" fill="#a7f3d0" />
-          <polygon points="426,104 436,74 446,104" fill="url(#crystalSpireGrad)" />
-          <circle cx="415" cy="102" r="5" fill="#fb923c" />
-        </g>
-
-        {/* --- V16: MID-WEST VIKING OUTCROP (cx=160, cy=250) + FROZEN VIKING LONGSHIP (240, 240) --- */}
-        <rect x="92" y="242" width="60" height="16" rx="3" fill="#785338" stroke="#e0f2fe" strokeWidth="1.4" />
-        <ellipse
-          cx="160"
-          cy="250"
-          rx="36"
-          ry="32"
-          fill="url(#snowWallGrad)"
-          stroke="#e0f2fe"
-          strokeWidth="2"
-        />
-        {/* Observation Pier extending East directly under Pin 16 (170, 250) */}
-        <rect x="160" y="242" width="42" height="16" rx="3" fill="#92674a" stroke="#fde68a" strokeWidth="1.4" />
-        {/* Frozen Viking Dragon-Prow Longship at (240, 240) */}
-        <g transform="translate(240 242) rotate(-10)">
-          <ellipse cx="0" cy="4" rx="34" ry="15" fill="rgba(186, 230, 253, 0.22)" />
-          <path d="M -26 2 Q 0 14 26 2 L 21 -5 Q 0 4 -21 -5 Z" fill="#92400e" stroke="#fde68a" strokeWidth="1.4" />
-          <path d="M -24 0 Q -30 -12 -22 -16" fill="none" stroke="#fbbf24" strokeWidth="2.2" strokeLinecap="round" />
-          <line x1="0" y1="2" x2="0" y2="-18" stroke="#fef3c7" strokeWidth="1.6" />
-          <path d="M 0 -17 Q 13 -12 10 -2 Q 4 -4 0 -3 Z" fill="#ef4444" stroke="#f8fafc" strokeWidth="1" />
-          <circle cx="-10" cy="3" r="2.4" fill="#fde047" />
-          <circle cx="0" cy="5" r="2.4" fill="#38bdf8" />
-          <circle cx="10" cy="3" r="2.4" fill="#fde047" />
-        </g>
-
-        {/* --- V17: MID-EAST STEAMING SNOW ONSEN ISLAND (cx=532, cy=250) + EAST STONE ARCH BRIDGE --- */}
-        {/* East Stone Arch Bridge connecting East Cliff (630) to Onsen Island (570) */}
-        <rect x="570" y="240" width="62" height="20" rx="4" fill="#94a3b8" stroke="#f1f5f9" strokeWidth="1.6" />
-        <ellipse
-          cx="532"
-          cy="250"
-          rx="52"
-          ry="46"
-          fill="url(#snowWallGrad)"
-          stroke="rgba(167, 243, 208, 0.88)"
-          strokeWidth="2.2"
-        />
-        <ellipse cx="536" cy="250" rx="34" ry="26" fill="#cbd5e1" stroke="#5eead4" strokeWidth="1.5" />
-        {/* West Fishing Pier jutting into Geothermal Lagoon (460..500, 240..260) */}
-        <rect x="460" y="242" width="42" height="16" rx="3" fill="#92674a" stroke="#a7f3d0" strokeWidth="1.4" />
-        {/* Onsen Pavilion at (550, 240) + Steam Wisps + Winter Sakura */}
-        <g>
-          <polygon points="534,244 552,226 570,244" fill="#9a3412" stroke="#fde68a" strokeWidth="1.3" />
-          <rect x="540" y="243" width="24" height="12" rx="2" fill="#7c2d12" />
-          <rect x="547" y="246" width="10" height="6" rx="1.5" fill="#fde047" />
-          <circle cx="514" cy="222" r="7" fill="#f9a8d4" opacity="0.88" />
-          <circle cx="564" cy="278" r="7" fill="#f9a8d4" opacity="0.88" />
-        </g>
-        <g fill="none" stroke="rgba(224, 255, 252, 0.8)" strokeWidth="1.8" strokeLinecap="round">
-          <path d="M 498 228 Q 492 216 500 206" />
-          <path d="M 548 218 Q 554 206 546 196" />
-          <path d="M 518 286 Q 512 274 520 264" />
-        </g>
-
-        {/* --- SOUTH HARBOR VILLAGE (⚓ 360,410) & V15 NORTH-FACING ICE PIERS (360,335) --- */}
-        {/* Snowflake Compass Plaza at (360, 405) */}
-        <ellipse cx="360" cy="406" rx="58" ry="26" fill="#e2e8f0" stroke="#7dd3fc" strokeWidth="2" />
-        <circle cx="360" cy="406" r="16" fill="rgba(56, 189, 248, 0.24)" stroke="#38bdf8" strokeWidth="1.2" />
-        {/* Grand Central Ice Pier pointing NORTH right under Pin 15 (360, 335) */}
-        <rect x="342" y="324" width="36" height="58" rx="4" fill="#785338" stroke="#e0f2fe" strokeWidth="1.6" />
-        <rect x="312" y="320" width="96" height="22" rx="4" fill="#92674a" stroke="#bae6fd" strokeWidth="1.6" />
-        {/* Twin West & East Ice Piers (x:240..260 & 460..480, y:340..380) */}
-        <rect x="242" y="340" width="20" height="40" rx="3" fill="#785338" stroke="#bae6fd" strokeWidth="1.3" />
-        <rect x="458" y="340" width="20" height="40" rx="3" fill="#785338" stroke="#bae6fd" strokeWidth="1.3" />
-
-        {/* 4 Cozy Nordic Timber Lodges along South Harbor Street (y: 415..455) */}
-        <g>
-          <polygon points="248,434 270,412 292,434" fill="#7c2d12" stroke="#f8fafc" strokeWidth="1.4" />
-          <rect x="254" y="432" width="32" height="18" rx="2.5" fill="#9a3412" />
-          <rect x="264" y="437" width="12" height="8" rx="1.5" fill="#fde047" />
-
-          <polygon points="340,440 360,422 380,440" fill="#0f766e" stroke="#a7f3d0" strokeWidth="1.4" />
-          <rect x="345" y="438" width="30" height="16" rx="2.5" fill="#115e59" />
-          <rect x="355" y="442" width="10" height="7" rx="1.5" fill="#5eead4" />
-
-          <polygon points="428,434 450,412 472,434" fill="#4338ca" stroke="#e0e7ff" strokeWidth="1.4" />
-          <rect x="434" y="432" width="32" height="18" rx="2.5" fill="#3730a3" />
-          <rect x="444" y="437" width="12" height="8" rx="1.5" fill="#7dd3fc" />
-        </g>
-
-        {/* Snow-Laden Nordic Pine Silhouettes along West, East & South Ridges */}
-        <g fill="#0f766e" stroke="#e0f2fe" strokeWidth="1">
-          <polygon points="28,118 38,94 48,118" />
-          <polygon points="36,210 46,184 56,210" />
-          <polygon points="46,320 56,294 66,320" />
-          <polygon points="62,436 74,408 86,436" />
-          <polygon points="672,118 682,94 692,118" />
-          <polygon points="664,210 674,184 684,210" />
-          <polygon points="654,320 664,294 674,320" />
-          <polygon points="632,436 644,408 656,436" />
-          <polygon points="168,494 178,470 188,494" />
-          <polygon points="528,494 538,470 548,494" />
-        </g>
-
-        {/* Dotted Luminous Aurora Sailing Routes connecting V15 ↔ V16 ↔ V17 ↔ V18 */}
-        <g fill="none" stroke="rgba(110, 231, 183, 0.62)" strokeWidth="2.2" strokeDasharray="7 7" strokeLinecap="round">
-          <path d="M 360 335 Q 275 304 205 256" />
-          <path d="M 360 335 Q 445 304 495 256" />
-          <path d="M 205 245 Q 272 186 355 135" />
-          <path d="M 495 245 Q 442 182 368 135" />
-          <path d="M 476 112 Q 558 122 574 205" opacity="0.45" />
-        </g>
-
-        {/* Arctic Starlight & Luminous Aurora Sparkles */}
-        {frostStars.map(([sx, sy, r, col], idx) => (
-          <g key={idx}>
-            <circle cx={sx} cy={sy} r={r * 2.3} fill={col} opacity="0.22" />
-            <circle cx={sx} cy={sy} r={r} fill={col} opacity="0.92" />
-          </g>
-        ))}
-
-        {/* Frosted Crystal Compass Rose (NE Open Arctic Strait — clear of all pins) */}
-        <g transform="translate(596 62)" opacity="0.88">
-          <circle r="24" fill="rgba(4, 13, 33, 0.72)" stroke="rgba(110, 231, 183, 0.66)" strokeWidth="1.5" />
-          <polygon points="0,-18 4.5,-3.5 0,-7 -4.5,-3.5" fill="#34d399" />
-          <polygon points="0,18 4.5,3.5 0,7 -4.5,3.5" fill="#a78bfa" opacity="0.85" />
-          <polygon points="18,0 3.5,4.5 7,0 3.5,-4.5" fill="#67e8f9" opacity="0.8" />
-          <polygon points="-18,0 -3.5,4.5 -7,0 -3.5,-4.5" fill="#67e8f9" opacity="0.8" />
-          <circle r="2.6" fill="#ffffff" />
-        </g>
-      </svg>
-    );
-  }
-
-  // =========================================================================
-  // 3. CỔ TRẤN HOA ĐĂNG VEN SÔNG (`lantern_town` — Sông Chữ S · Phố Cổ Bờ Nam)
-  // Pins: ⚓(240,390) · V11(260,330) · V12(140,140) · V13(360,250) · V14(560,260)
-  // =========================================================================
-  if (mapId === 'lantern_town') {
-    const driftingLanterns: [number, number, number, string][] = [
-      [84, 272, 4.0, '#fef08a'],
-      [126, 250, 3.8, '#fbbf24'],
-      [158, 292, 4.2, '#fde047'],
-      [240, 290, 4.4, '#fb923c'],
-      [284, 282, 3.8, '#fef08a'],
-      [162, 114, 3.6, '#6ee7b7'],
-      [218, 126, 3.8, '#fbbf24'],
-      [268, 168, 4.0, '#fde047'],
-      [322, 192, 4.2, '#fb7185'],
-      [364, 184, 4.6, '#fef08a'],
-      [412, 194, 4.0, '#fbbf24'],
-      [458, 244, 4.2, '#fb923c'],
-      [458, 304, 3.8, '#fde047'],
-      [554, 192, 4.6, '#fef08a'],
-      [598, 212, 4.8, '#fbbf24'],
-      [636, 186, 4.2, '#fb923c'],
-      [652, 244, 5.0, '#fde047'],
-      [626, 296, 4.4, '#fb7185'],
-      [576, 324, 4.0, '#fef08a'],
-      [666, 282, 4.2, '#fbbf24'],
-    ];
-
-    return (
-      <svg
-        className="wmap-atlas-svg"
-        viewBox="0 0 720 520"
-        preserveAspectRatio="xMidYMid meet"
-        aria-label="Hải đồ Cổ Trấn Hoa Đăng Ven Sông"
-      >
-        <defs>
-          <linearGradient id="lanternRiverBg" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#08333a" />
-            <stop offset="40%" stopColor="#0d5259" />
-            <stop offset="72%" stopColor="#123154" />
-            <stop offset="100%" stopColor="#16143b" />
-          </linearGradient>
-          <radialGradient id="southTownGlow" cx="38%" cy="80%" r="48%">
-            <stop offset="0%" stopColor="rgba(251, 191, 36, 0.46)" />
-            <stop offset="52%" stopColor="rgba(234, 88, 12, 0.18)" />
-            <stop offset="100%" stopColor="rgba(251, 191, 36, 0)" />
-          </radialGradient>
-          <radialGradient id="bambooMistGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="rgba(52, 211, 153, 0.50)" />
-            <stop offset="62%" stopColor="rgba(16, 185, 129, 0.20)" />
-            <stop offset="100%" stopColor="rgba(16, 185, 129, 0)" />
-          </radialGradient>
-          <radialGradient id="lotusCenterGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="rgba(244, 63, 94, 0.42)" />
-            <stop offset="55%" stopColor="rgba(251, 191, 36, 0.22)" />
-            <stop offset="100%" stopColor="rgba(220, 38, 38, 0)" />
-          </radialGradient>
-          <radialGradient id="eastGalaxyGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="rgba(129, 140, 248, 0.46)" />
-            <stop offset="50%" stopColor="rgba(251, 191, 36, 0.24)" />
-            <stop offset="82%" stopColor="rgba(30, 27, 75, 0.48)" />
-            <stop offset="100%" stopColor="rgba(15, 23, 42, 0)" />
-          </radialGradient>
-          <linearGradient id="oldTownPromenade" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#d97706" />
-            <stop offset="42%" stopColor="#fbbf24" />
-            <stop offset="76%" stopColor="#f59e0b" />
-            <stop offset="100%" stopColor="#3f6212" />
-          </linearGradient>
-          <linearGradient id="bambooHillsGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#34d399" />
-            <stop offset="100%" stopColor="#065f46" />
-          </linearGradient>
-          <linearGradient id="northPagodaBankGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#f59e0b" />
-            <stop offset="55%" stopColor="#b45309" />
-            <stop offset="100%" stopColor="#7c2d12" />
-          </linearGradient>
-        </defs>
-
-        {/* Twilight-Jade S-River Base */}
-        <rect width="720" height="520" fill="url(#lanternRiverBg)" />
-        <rect width="720" height="520" fill="url(#southTownGlow)" />
-
-        {/* Subtle Ancient River Chart Grid */}
-        <g stroke="rgba(254, 240, 138, 0.08)" strokeWidth="1" strokeDasharray="4 8">
-          <line x1="180" y1="0" x2="180" y2="520" />
-          <line x1="360" y1="0" x2="360" y2="520" />
-          <line x1="540" y1="0" x2="540" y2="520" />
-          <line x1="0" y1="130" x2="720" y2="130" />
-          <line x1="0" y1="260" x2="720" y2="260" />
-          <line x1="0" y1="390" x2="720" y2="390" />
-        </g>
-
-        {/* Flowing S-River Canal Current Ribbon */}
-        <g fill="none" stroke="rgba(94, 234, 212, 0.16)" strokeLinecap="round">
-          <path d="M 16 270 Q 170 232 325 202 Q 465 184 565 248 Q 645 292 708 256" strokeWidth="26" />
-          <path d="M 28 310 Q 192 292 360 318 Q 505 338 688 308" strokeWidth="16" />
-        </g>
-
-        {/* Zone Halos aligned 1:1 with V12 (NW), V13 (Center), V14 (East) */}
-        <ellipse cx="164" cy="134" rx="124" ry="86" fill="url(#bambooMistGlow)" />
-        <ellipse cx="360" cy="245" rx="106" ry="82" fill="url(#lotusCenterGlow)" />
-        <ellipse cx="604" cy="260" rx="124" ry="118" fill="url(#eastGalaxyGlow)" />
-        {/* Moonlit Crescent Reflection in Eastern Galaxy Bay (V14) */}
-        <circle cx="642" cy="242" r="24" fill="rgba(199, 210, 254, 0.22)" />
-        <path d="M 650 226 A 16 16 0 1 0 650 258 A 12 12 0 1 1 650 226 Z" fill="rgba(224, 231, 255, 0.68)" />
-
-        {/* --- V12: NW C-SHAPED MISTY BAMBOO HILLS (x:50..230, y:50..192) cradling Jade Cove --- */}
-        <path
-          d="M 54 96 Q 62 48 145 48 Q 226 50 228 84 Q 214 96 142 94 Q 112 96 112 138 Q 114 162 146 162 Q 216 160 226 176 Q 220 198 140 196 Q 58 192 52 146 Z"
-          fill="url(#bambooHillsGrad)"
-          stroke="rgba(167, 243, 208, 0.72)"
-          strokeWidth="2.2"
-        />
-        {/* Bamboo Pier projecting into Jade Cove right under Pin 12 (140, 140) */}
-        <rect x="110" y="130" width="44" height="20" rx="3.5" fill="#92400e" stroke="#a7f3d0" strokeWidth="1.4" />
-        {/* Emerald Bamboo Grove Stalks */}
-        <g stroke="#a7f3d0" strokeWidth="2" strokeLinecap="round" opacity="0.88">
-          <line x1="74" y1="96" x2="71" y2="68" />
-          <line x1="84" y1="92" x2="83" y2="64" />
-          <line x1="94" y1="98" x2="96" y2="70" />
-          <line x1="72" y1="154" x2="69" y2="128" />
-          <line x1="82" y1="158" x2="82" y2="132" />
-          <line x1="150" y1="78" x2="152" y2="56" />
-          <line x1="192" y1="78" x2="196" y2="58" />
-        </g>
-
-        {/* --- NORTH BANK VERMILION PAGODA SANCTUARY (x:300..560, y:50..160) --- */}
-        <path
-          d="M 304 114 Q 318 56 430 52 Q 542 56 558 114 Q 552 154 504 158 Q 430 162 356 158 Q 308 154 304 114 Z"
-          fill="url(#northPagodaBankGrad)"
-          stroke="rgba(254, 240, 138, 0.76)"
-          strokeWidth="2.2"
-        />
-        <ellipse cx="420" cy="120" rx="42" ry="22" fill="rgba(254, 243, 199, 0.34)" />
-        {/* Tiered Vermilion Pagoda Shrine (Cổ Tự Chùa Son) at (420, 102) */}
-        <polygon points="420,76 446,96 394,96" fill="#ef4444" stroke="#fef08a" strokeWidth="1.3" />
-        <polygon points="420,88 454,110 386,110" fill="#dc2626" stroke="#fde68a" strokeWidth="1.3" />
-        <circle cx="420" cy="73" r="3.2" fill="#fef08a" />
-        {/* Cherry blossom accents on North Bank */}
-        <circle cx="338" cy="86" r="10" fill="#f472b6" opacity="0.82" />
-        <circle cx="502" cy="86" r="10" fill="#f472b6" opacity="0.82" />
-
-        {/* --- TWO ICONIC VERMILION WOODEN BRIDGES SPANNING THE S-RIVER --- */}
-        {/* West Vermilion Bridge (x:190..210, y:180..360) */}
-        <rect x="190" y="180" width="22" height="180" rx="4" fill="#b91c1c" stroke="#fde68a" strokeWidth="1.8" />
-        <line x1="201" y1="184" x2="201" y2="356" stroke="rgba(254, 240, 138, 0.45)" strokeWidth="2" strokeDasharray="6 6" />
-        {/* East Vermilion Bridge (x:500..520, y:150..360) */}
-        <rect x="500" y="150" width="22" height="212" rx="4" fill="#b91c1c" stroke="#fde68a" strokeWidth="1.8" />
-        <line x1="511" y1="154" x2="511" y2="358" stroke="rgba(254, 240, 138, 0.45)" strokeWidth="2" strokeDasharray="6 6" />
-
-        {/* --- V14: GRAND EASTERN GALAXY LANTERN PIER (x:520..592, y:242..280) under Pin 14 (560, 260) --- */}
-        <rect x="520" y="250" width="72" height="20" rx="4" fill="#b91c1c" stroke="#fef08a" strokeWidth="1.6" />
-        <rect x="548" y="240" width="44" height="40" rx="5" fill="#991b1b" stroke="#fde68a" strokeWidth="1.6" />
-
-        {/* --- V13: CENTER RIVER LOTUS ISLAND (cx=360, cy=250) + SOUTH BRIDGE CONNECTOR --- */}
-        <rect x="350" y="280" width="20" height="72" rx="3" fill="#b91c1c" stroke="#fde68a" strokeWidth="1.5" />
-        <rect x="310" y="242" width="102" height="18" rx="3" fill="#991b1b" stroke="#fde68a" strokeWidth="1.3" />
-        <ellipse
-          cx="360"
-          cy="250"
-          rx="44"
-          ry="34"
-          fill="#059669"
-          stroke="#fde68a"
-          strokeWidth="2.2"
-        />
-        <ellipse cx="360" cy="254" rx="28" ry="20" fill="#fde68a" opacity="0.72" />
-        {/* Tea Pavilion on North Side of Lotus Island (360, 232) */}
-        <polygon points="360,218 378,232 342,232" fill="#dc2626" stroke="#fef08a" strokeWidth="1.2" />
-        <circle cx="332" cy="234" r="7" fill="#f472b6" opacity="0.86" />
-        <circle cx="388" cy="234" r="7" fill="#f472b6" opacity="0.86" />
-        {/* Pink Lotus Pads floating around Lotus Island */}
-        <g fill="#f472b6" opacity="0.82">
-          <circle cx="308" cy="226" r="4" />
-          <circle cx="336" cy="204" r="3.8" />
-          <circle cx="386" cy="204" r="3.8" />
-          <circle cx="416" cy="228" r="4" />
-          <circle cx="326" cy="286" r="3.6" />
-          <circle cx="396" cy="286" r="3.6" />
-        </g>
-
-        {/* --- SOUTH BANK OLD TOWN NIGHT MARKET (x:50..640, y:344..476) + SE WILLOW PENINSULA --- */}
-        <path
-          d="M 52 384 Q 58 354 140 350 Q 250 340 360 342 Q 468 346 520 354 Q 558 386 638 394 Q 644 442 606 466 Q 542 478 492 468 Q 360 480 220 478 Q 92 474 58 438 Z"
-          fill="rgba(251, 191, 36, 0.16)"
-        />
-        <path
-          d="M 58 388 Q 66 358 144 354 Q 254 344 360 346 Q 466 350 518 358 Q 556 392 632 398 Q 636 440 600 460 Q 540 472 490 462 Q 360 474 220 472 Q 98 468 64 434 Z"
-          fill="url(#oldTownPromenade)"
-          stroke="rgba(254, 243, 199, 0.84)"
-          strokeWidth="2.4"
-        />
-        {/* Lotus Lantern Plaza right under Pin ⚓ (240, 390) */}
-        <ellipse cx="240" cy="390" rx="46" ry="26" fill="#fef3c7" stroke="#f59e0b" strokeWidth="2" />
-        {/* South Bank Lantern Pier extending NORTH right under Pin 11 (260, 330) */}
-        <rect x="240" y="314" width="42" height="40" rx="4" fill="#991b1b" stroke="#fef08a" strokeWidth="1.6" />
-        <rect x="228" y="310" width="66" height="22" rx="4" fill="#b91c1c" stroke="#fef08a" strokeWidth="1.5" />
-        {/* West Tea Dock (110..140, 330..350) */}
-        <rect x="110" y="330" width="32" height="22" rx="3" fill="#92400e" stroke="#fde68a" strokeWidth="1.3" />
-
-        {/* Hoi An Terracotta Heritage Shophouses along South Old Town (y: 404..438) */}
-        <g fill="#7c2d12" stroke="#fde68a" strokeWidth="1.3">
-          <rect x="130" y="404" width="40" height="28" rx="4" />
-          <rect x="188" y="414" width="22" height="18" rx="3" fill="#92400e" />
-          <rect x="280" y="404" width="40" height="28" rx="4" />
-        </g>
-        {/* Warm Lantern Glow Windows on Old Town Shops */}
-        <g fill="#fef08a">
-          <rect x="142" y="416" width="16" height="8" rx="2" />
-          <rect x="292" y="416" width="16" height="8" rx="2" />
-        </g>
-        {/* SE Moonlit Willow Peninsula Accent (585, 425) */}
-        <ellipse cx="585" cy="425" rx="30" ry="20" fill="rgba(99, 102, 241, 0.45)" stroke="#a5b4fc" strokeWidth="1.5" />
-        <circle cx="585" cy="425" r="5" fill="#fde047" />
-        {/* Cherry Blossoms behind South Old Town */}
-        <g fill="#f472b6" opacity="0.78">
-          <circle cx="155" cy="462" r="9" />
-          <circle cx="258" cy="464" r="9" />
-          <circle cx="385" cy="456" r="10" />
-          <circle cx="476" cy="448" r="9" />
-        </g>
-
-        {/* Dotted Golden Lantern Boat Routes along the S-River */}
-        <g fill="none" stroke="rgba(254, 240, 138, 0.56)" strokeWidth="2.2" strokeDasharray="7 7" strokeLinecap="round">
-          <path d="M 260 326 Q 170 250 144 150" />
-          <path d="M 150 145 Q 258 178 355 245" />
-          <path d="M 366 245 Q 456 206 555 258" />
-          <path d="M 265 328 Q 410 326 555 264" />
-        </g>
-
-        {/* Drifting Golden Lantern Dots (Hoa Đăng) */}
-        {driftingLanterns.map(([lx, ly, r, col], idx) => (
-          <g key={idx}>
-            <circle cx={lx} cy={ly} r={r * 2.4} fill={col} opacity="0.22" />
-            <circle cx={lx} cy={ly} r={r} fill={col} opacity="0.92" />
-            <circle cx={lx} cy={ly} r={r * 0.42} fill="#ffffff" opacity="0.95" />
-          </g>
-        ))}
-
-        {/* Antique Gold Compass Rose (NE Open Bay — clear of all land & pins) */}
-        <g transform="translate(656 64)" opacity="0.86">
-          <circle r="24" fill="rgba(15, 23, 42, 0.64)" stroke="rgba(253, 224, 71, 0.62)" strokeWidth="1.5" />
-          <polygon points="0,-18 4.5,-3.5 0,-7 -4.5,-3.5" fill="#fde047" />
-          <polygon points="0,18 4.5,3.5 0,7 -4.5,3.5" fill="#fca5a5" opacity="0.78" />
-          <polygon points="18,0 3.5,4.5 7,0 3.5,-4.5" fill="#fde68a" opacity="0.74" />
-          <polygon points="-18,0 -3.5,4.5 -7,0 -3.5,-4.5" fill="#fde68a" opacity="0.74" />
-          <circle r="2.6" fill="#ffffff" />
-        </g>
-      </svg>
-    );
-  }
-
-  // =========================================================================
-  // 2. QUẦN ĐẢO SAN HÔ HOÀNG HÔN (`coral_island` — Bán Đảo Tiki Tây · Vòng San Hô)
-  // Pins: ⚓(130,250) · V7(230,250) · V8(350,165) · V9(565,250) · V10(390,410)
-  // =========================================================================
-  if (mapId === 'coral_island') {
-    return (
-      <svg
-        className="wmap-atlas-svg"
-        viewBox="0 0 720 520"
-        preserveAspectRatio="xMidYMid meet"
-        aria-label="Hải đồ Quần Đảo San Hô Hoàng Hôn"
-      >
-        <defs>
-          <linearGradient id="coralOceanBg" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#0891b2" />
-            <stop offset="38%" stopColor="#0e7490" />
-            <stop offset="72%" stopColor="#0c4a6e" />
-            <stop offset="100%" stopColor="#0f172a" />
-          </linearGradient>
-          <radialGradient id="sunsetWestGlow" cx="14%" cy="48%" r="54%">
-            <stop offset="0%" stopColor="rgba(251, 146, 60, 0.50)" />
-            <stop offset="48%" stopColor="rgba(244, 114, 182, 0.18)" />
-            <stop offset="100%" stopColor="rgba(251, 146, 60, 0)" />
-          </radialGradient>
-          <radialGradient id="pirateBayGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="rgba(16, 185, 129, 0.44)" />
-            <stop offset="62%" stopColor="rgba(20, 184, 166, 0.20)" />
-            <stop offset="100%" stopColor="rgba(14, 116, 144, 0)" />
-          </radialGradient>
-          <radialGradient id="pearlShrineGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="rgba(232, 121, 249, 0.46)" />
-            <stop offset="52%" stopColor="rgba(34, 211, 238, 0.26)" />
-            <stop offset="100%" stopColor="rgba(15, 23, 42, 0)" />
-          </radialGradient>
-          <radialGradient id="volcanoCalderaGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="rgba(251, 113, 133, 0.56)" />
-            <stop offset="46%" stopColor="rgba(249, 115, 22, 0.34)" />
-            <stop offset="78%" stopColor="rgba(30, 58, 138, 0.54)" />
-            <stop offset="100%" stopColor="rgba(15, 23, 42, 0)" />
-          </radialGradient>
-          <linearGradient id="sandGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#fef3c7" />
-            <stop offset="100%" stopColor="#f59e0b" />
-          </linearGradient>
-          <linearGradient id="palmLandGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#34d399" />
-            <stop offset="100%" stopColor="#059669" />
-          </linearGradient>
-          <linearGradient id="obsidianGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#64748b" />
-            <stop offset="48%" stopColor="#3b2f4a" />
-            <stop offset="100%" stopColor="#1e1b2e" />
-          </linearGradient>
-        </defs>
-
-        {/* Tropical Caribbean-Sunset Ocean Base */}
-        <rect width="720" height="520" fill="url(#coralOceanBg)" />
-        <rect width="720" height="520" fill="url(#sunsetWestGlow)" />
-
-        {/* Subtle Nautical Latitude/Longitude Grid */}
-        <g stroke="rgba(186, 230, 253, 0.1)" strokeWidth="1" strokeDasharray="4 8">
-          <line x1="180" y1="0" x2="180" y2="520" />
-          <line x1="360" y1="0" x2="360" y2="520" />
-          <line x1="540" y1="0" x2="540" y2="520" />
-          <line x1="0" y1="130" x2="720" y2="130" />
-          <line x1="0" y1="260" x2="720" y2="260" />
-          <line x1="0" y1="390" x2="720" y2="390" />
-        </g>
-
-        {/* 4 Biome Water Halos */}
-        {/* V7 Shallow Turquoise Lagoon Center-West */}
-        <ellipse cx="265" cy="250" rx="156" ry="118" fill="rgba(45, 212, 191, 0.28)" />
-        {/* V8 North Pirate Island Emerald Bay */}
-        <ellipse cx="365" cy="138" rx="145" ry="86" fill="url(#pirateBayGlow)" />
-        {/* V9 Far-East Pearl Temple Bioluminescent Lagoon */}
-        <ellipse cx="585" cy="250" rx="126" ry="112" fill="url(#pearlShrineGlow)" />
-        {/* V10 South Volcanic Hydrothermal Caldera (cx=390, cy=370) */}
-        <ellipse cx="390" cy="390" rx="158" ry="100" fill="url(#volcanoCalderaGlow)" />
-        <ellipse
-          cx="390"
-          cy="366"
-          rx="62"
-          ry="30"
-          fill="rgba(251, 113, 133, 0.24)"
-          stroke="rgba(251, 146, 60, 0.56)"
-          strokeWidth="1.8"
-          strokeDasharray="6 5"
-        />
-        <circle cx="390" cy="364" r="16" fill="rgba(249, 115, 22, 0.48)" />
-
-        {/* --- CONNECTING TIMBER BRIDGES & MID-LAGOON CAUSEWAY --- */}
-        {/* NW Curved Bridge: West Peninsula (140,145) -> Hibiscus Islet (205,130) -> Pirate Island (285,120) */}
-        <path d="M 140 144 L 205 130 L 285 120" fill="none" stroke="#b45309" strokeWidth="18" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M 140 144 L 205 130 L 285 120" fill="none" stroke="#fde68a" strokeWidth="1.5" strokeDasharray="5 5" opacity="0.7" />
-        <ellipse cx="205" cy="130" rx="26" ry="20" fill="url(#sandGrad)" stroke="#fef9c3" strokeWidth="1.6" />
-        <ellipse cx="205" cy="130" rx="15" ry="11" fill="url(#palmLandGrad)" />
-
-        {/* SW Diagonal Bridge: West Peninsula (140,356) -> Basalt Islet (215,385) -> Obsidian Ring (285,405) */}
-        <path d="M 142 358 L 215 385 L 285 405" fill="none" stroke="#b45309" strokeWidth="18" strokeLinecap="round" strokeLinejoin="round" />
-        <ellipse cx="215" cy="385" rx="26" ry="20" fill="#475569" stroke="#cbd5e1" strokeWidth="1.6" />
-
-        {/* Central Lagoon Stilt Causeway: West Peninsula (150,250) -> V7 (230,250) -> Sandbar (395,250) -> Pearl Island (530,250) */}
-        <rect x="150" y="241" width="380" height="18" rx="4" fill="#b45309" stroke="#fde68a" strokeWidth="1.6" />
-        {/* V7 Diamond Tiki Fishing Platform right under Pin 7 (230, 250) */}
-        <rect x="210" y="220" width="42" height="60" rx="8" fill="#d97706" stroke="#fef08a" strokeWidth="1.8" />
-        {/* Mid-Lagoon Coral Sandbar Oasis (395, 250) */}
-        <ellipse cx="395" cy="250" rx="36" ry="26" fill="url(#sandGrad)" stroke="#fef9c3" strokeWidth="1.8" />
-        <ellipse cx="395" cy="250" rx="22" ry="14" fill="url(#palmLandGrad)" />
-
-        {/* --- WEST TIKI HARBOR PENINSULA (x:40..162, y:140..362 — ⚓ 130,250) --- */}
-        <path
-          d="M 62 146 Q 112 132 152 152 Q 172 204 166 250 Q 172 298 152 348 Q 112 370 62 354 Q 36 308 38 250 Q 36 194 62 146 Z"
-          fill="url(#sandGrad)"
-          stroke="rgba(254, 249, 195, 0.84)"
-          strokeWidth="2.4"
-        />
-        <path
-          d="M 64 166 Q 94 156 108 184 Q 112 250 108 316 Q 94 344 64 334 Q 48 294 50 250 Q 48 206 64 166 Z"
-          fill="url(#palmLandGrad)"
-        />
-        {/* Starfish Plaza right under Pin ⚓ (130, 250) */}
-        <ellipse cx="128" cy="250" rx="26" ry="38" fill="#fef3c7" stroke="#f59e0b" strokeWidth="1.8" />
-        {/* 4 Tiki & Resort Village Buildings lined along West Promenade */}
-        <g stroke="#fef3c7" strokeWidth="1.2">
-          <rect x="64" y="176" width="34" height="28" rx="5" fill="#9a3412" />
-          <rect x="80" y="218" width="18" height="16" rx="3" fill="#b45309" />
-          <rect x="64" y="248" width="34" height="24" rx="5" fill="#7e22ce" />
-          <rect x="64" y="294" width="34" height="28" rx="5" fill="#0f766e" />
-        </g>
-
-        {/* --- V8: NORTH PIRATE ISLAND (x:270..450, y:80..172) & SUNKEN SHIPWRECK (412,152) --- */}
-        <path
-          d="M 274 126 Q 282 80 358 78 Q 436 82 448 116 Q 444 134 416 132 Q 394 132 384 154 Q 358 172 316 164 Q 272 156 274 126 Z"
-          fill="url(#sandGrad)"
-          stroke="#fef9c3"
-          strokeWidth="2.2"
-        />
-        <ellipse cx="342" cy="118" rx="52" ry="26" fill="url(#palmLandGrad)" />
-        {/* South Fishing Pier right under Pin 8 (350, 165) */}
-        <rect x="330" y="150" width="40" height="32" rx="4" fill="#b45309" stroke="#fde68a" strokeWidth="1.6" />
-        {/* Sunken Pirate Shipwreck in SE Emerald Cove at (412, 152) */}
-        <g transform="translate(412 152) rotate(18)">
-          <path d="M -22 4 Q 0 14 22 4 L 18 -6 Q 0 2 -18 -6 Z" fill="#78350f" stroke="#fde68a" strokeWidth="1.3" />
-          <line x1="-3" y1="2" x2="-3" y2="-16" stroke="#fef3c7" strokeWidth="1.6" />
-          <path d="M -3 -15 L 12 -10 L -3 -4 Z" fill="#1e293b" stroke="#f8fafc" strokeWidth="0.9" />
-          <circle cx="14" cy="4" r="3" fill="#fbbf24" />
-        </g>
-
-        {/* --- V9: FAR EAST PEARL TEMPLE ISLAND (x:520..650, y:170..330 — Pin 9 at 565,250) --- */}
-        <path
-          d="M 530 212 Q 560 166 612 174 Q 656 196 650 250 Q 656 304 612 326 Q 560 334 530 288 Q 514 250 530 212 Z"
-          fill="url(#sandGrad)"
-          stroke="rgba(245, 208, 254, 0.85)"
-          strokeWidth="2.2"
-        />
-        <ellipse cx="592" cy="250" rx="42" ry="52" fill="url(#palmLandGrad)" opacity="0.86" />
-        <ellipse cx="592" cy="250" rx="34" ry="32" fill="#f5d0fe" opacity="0.65" stroke="#e879f9" strokeWidth="1.6" />
-        {/* North & South Pearl Island Piers */}
-        <rect x="560" y="160" width="22" height="22" rx="3" fill="#b45309" stroke="#f5d0fe" strokeWidth="1.3" />
-        <rect x="560" y="318" width="22" height="22" rx="3" fill="#b45309" stroke="#f5d0fe" strokeWidth="1.3" />
-        {/* Luminous Pearl Temple Shrine Dome at (600, 250) */}
-        <circle cx="600" cy="250" r="16" fill="#a855f7" stroke="#fef08a" strokeWidth="1.6" />
-        <circle cx="600" cy="248" r="8" fill="#f0f9ff" />
-
-        {/* --- V10: SOUTH CRESCENT OBSIDIAN VOLCANO RING (x:270..510, y:380..465 — Pin 10 at 390,410) --- */}
-        <path
-          d="M 274 410 Q 288 380 318 390 Q 338 400 344 414 Q 390 426 436 414 Q 442 400 464 390 Q 496 382 510 412 Q 504 456 446 466 Q 390 472 334 466 Q 278 456 274 410 Z"
-          fill="url(#obsidianGrad)"
-          stroke="rgba(251, 146, 60, 0.72)"
-          strokeWidth="2.2"
-        />
-        {/* Glowing Magma Cracks inside Obsidian Rim */}
-        <g fill="none" stroke="#fb7185" strokeWidth="1.8" strokeLinecap="round" opacity="0.8">
-          <path d="M 304 428 Q 328 442 356 444" />
-          <path d="M 426 444 Q 456 440 482 424" />
-        </g>
-        {/* North-Pointing Volcanic Fishing Pier directly under Pin 10 (390, 410) */}
-        <rect x="374" y="382" width="32" height="42" rx="4" fill="#92400e" stroke="#fb923c" strokeWidth="1.6" />
-        <rect x="366" y="378" width="48" height="16" rx="4" fill="#b45309" stroke="#fde68a" strokeWidth="1.4" />
-        <circle cx="445" cy="432" r="5" fill="#fb923c" />
-
-        {/* Colorful Underwater Coral Clusters */}
-        <g opacity="0.72">
-          <circle cx="192" cy="212" r="8" fill="#fb7185" />
-          <circle cx="272" cy="286" r="9" fill="#fbbf24" />
-          <circle cx="316" cy="216" r="7" fill="#34d399" />
-          <circle cx="496" cy="204" r="8" fill="#e879f9" />
-          <circle cx="492" cy="292" r="9" fill="#22d3ee" />
-          <circle cx="348" cy="356" r="7" fill="#fb7185" />
-          <circle cx="432" cy="358" r="7" fill="#fb923c" />
-        </g>
-
-        {/* Dotted Golden Sailing Routes connecting V7, V8, V9, V10 */}
-        <g fill="none" stroke="rgba(254, 240, 138, 0.56)" strokeWidth="2.2" strokeDasharray="7 7" strokeLinecap="round">
-          <path d="M 232 238 Q 278 190 344 168" />
-          <path d="M 360 168 Q 478 176 558 242" />
-          <path d="M 558 260 Q 512 356 402 406" />
-          <path d="M 232 262 Q 288 352 380 406" />
-        </g>
-
-        {/* Tropical Ocean Wave Sparkles */}
-        <g fill="none" stroke="rgba(224, 242, 254, 0.36)" strokeWidth="1.8" strokeLinecap="round">
-          <path d="M 68 82 Q 86 74 104 82 Q 122 90 140 82" />
-          <path d="M 548 84 Q 566 76 584 84 Q 602 92 620 84" />
-          <path d="M 588 438 Q 606 430 624 438 Q 642 446 660 438" />
-        </g>
-
-        {/* Nautical Compass Rose (SW Open Ocean — clear of all islands & pins) */}
-        <g transform="translate(66 456)" opacity="0.84">
-          <circle r="24" fill="rgba(15, 23, 42, 0.58)" stroke="rgba(253, 224, 71, 0.56)" strokeWidth="1.5" />
-          <polygon points="0,-18 4.5,-3.5 0,-7 -4.5,-3.5" fill="#fde047" />
-          <polygon points="0,18 4.5,3.5 0,7 -4.5,3.5" fill="#bae6fd" opacity="0.72" />
-          <polygon points="18,0 3.5,4.5 7,0 3.5,-4.5" fill="#bae6fd" opacity="0.72" />
-          <polygon points="-18,0 -3.5,4.5 -7,0 -3.5,-4.5" fill="#bae6fd" opacity="0.72" />
-          <circle r="2.6" fill="#ffffff" />
-        </g>
-      </svg>
-    );
-  }
-
-  // =========================================================================
-  // 1. VỊNH THANH BÌNH (`lake` — Quần Đảo Ven Hồ · 6 Vùng V1–V6)
-  // Pins: ⚓(350,102) · V1(350,190) · V2(135,208) · V3(350,298)
-  //       V4(145,370) · V5(545,385) · V6(605,170)
-  // =========================================================================
-  return (
-    <svg
-      className="wmap-atlas-svg"
-      viewBox="0 0 720 520"
-      preserveAspectRatio="xMidYMid meet"
-      aria-label="Hải đồ Vịnh Thanh Bình"
-    >
-      <defs>
-        <linearGradient id="lakeLandBg" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#166534" />
-          <stop offset="50%" stopColor="#15803d" />
-          <stop offset="100%" stopColor="#0f2f24" />
-        </linearGradient>
-        <linearGradient id="lakeWaterGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stopColor="#38bdf8" />
-          <stop offset="46%" stopColor="#0284c7" />
-          <stop offset="100%" stopColor="#1d4ed8" />
-        </linearGradient>
-        <radialGradient id="lakeLighthouseCone" cx="100%" cy="50%" r="100%">
-          <stop offset="0%" stopColor="rgba(254, 240, 138, 0.52)" />
-          <stop offset="100%" stopColor="rgba(254, 240, 138, 0)" />
-        </radialGradient>
-      </defs>
-
-      {/* Lush Highland Perimeter */}
-      <rect width="720" height="520" fill="url(#lakeLandBg)" />
-      {/* Glacier NE Corner (V6) */}
-      <path d="M 498 0 L 720 0 L 720 262 Q 618 250 568 188 Q 508 118 498 0 Z" fill="#e0f2fe" opacity="0.82" />
-      {/* Golden Coral Sand SE Corner (V5) */}
-      <path d="M 465 266 L 720 258 L 720 520 L 452 520 Q 472 390 465 266 Z" fill="#f59e0b" opacity="0.52" />
-      {/* Twilight Mist Swamp SW Corner (V4) */}
-      <path d="M 0 315 Q 192 310 236 376 L 246 520 L 0 520 Z" fill="#581c87" opacity="0.56" />
-
-      {/* Organic Crescent Lake Basin */}
-      <path
-        d="M 72 146 Q 210 128 352 120 Q 496 130 582 96 Q 644 106 642 254 Q 596 332 622 426 Q 486 458 352 446 Q 212 456 82 434 Q 58 318 72 146 Z"
-        fill="url(#lakeWaterGrad)"
-        stroke="rgba(186, 230, 253, 0.62)"
-        strokeWidth="3"
-      />
-
-      {/* 6 Distinct Water Biome Washes */}
-      <ellipse cx="140" cy="212" rx="78" ry="56" fill="rgba(16, 185, 129, 0.34)" />
-      <ellipse cx="350" cy="318" rx="108" ry="74" fill="rgba(30, 58, 138, 0.36)" />
-      <ellipse cx="146" cy="380" rx="84" ry="58" fill="rgba(168, 85, 247, 0.36)" />
-      <ellipse cx="542" cy="378" rx="82" ry="58" fill="rgba(20, 184, 166, 0.42)" />
-      <ellipse cx="596" cy="158" rx="68" ry="62" fill="rgba(186, 230, 253, 0.42)" />
-
-      {/* --- VILLAGE CRESCENT PLAZA & 4 STUDIO COTTAGES (⚓ 350,102) --- */}
-      <path d="M 214 92 Q 350 72 486 94 Q 474 118 350 112 Q 226 118 214 92 Z" fill="#fde68a" opacity="0.92" />
-      <circle cx="350" cy="98" r="14" fill="rgba(56, 189, 248, 0.35)" stroke="#d97706" strokeWidth="1.4" />
-      <g stroke="#fef3c7" strokeWidth="1.2">
-        <rect x="232" y="58" width="36" height="24" rx="4" fill="#b45309" />
-        <rect x="340" y="56" width="20" height="18" rx="3" fill="#d97706" />
-        <rect x="422" y="58" width="36" height="24" rx="4" fill="#be185d" />
-      </g>
-
-      {/* --- V1: CENTRAL T-PIER & TWIN VILLAGE PIERS (Pin 1 at 350, 190) --- */}
-      <rect x="218" y="120" width="22" height="42" rx="3" fill="#b45309" stroke="#fde68a" strokeWidth="1.2" />
-      <rect x="460" y="120" width="22" height="42" rx="3" fill="#b45309" stroke="#fde68a" strokeWidth="1.2" />
-      <rect x="334" y="112" width="32" height="78" rx="4" fill="#b45309" stroke="#fef08a" strokeWidth="1.6" />
-      <rect x="294" y="178" width="112" height="22" rx="4" fill="#d97706" stroke="#fef08a" strokeWidth="1.6" />
-
-      {/* --- V2: LOTUS TEA ISLAND + WEST STONE ARCH BRIDGE (Pin 2 at 135, 208) --- */}
-      <rect x="42" y="200" width="62" height="20" rx="4" fill="#cbd5e1" stroke="#f8fafc" strokeWidth="1.5" />
-      <ellipse cx="130" cy="215" rx="38" ry="30" fill="#10b981" stroke="#fbcfe8" strokeWidth="2" />
-      <rect x="150" y="200" width="36" height="20" rx="3" fill="#b45309" stroke="#fde68a" strokeWidth="1.3" />
-      <polygon points="130,220 144,234 116,234" fill="#ec4899" stroke="#fef08a" strokeWidth="1.2" />
-      <g fill="#f472b6" opacity="0.85">
-        <circle cx="102" cy="172" r="4" />
-        <circle cx="168" cy="176" r="4" />
-        <circle cx="192" cy="242" r="4.2" />
-        <circle cx="108" cy="264" r="4" />
-      </g>
-
-      {/* --- V3: CENTRAL JADE ISLAND + SOUTH STONE ARCH BRIDGE (Pin 3 at 350, 298) --- */}
-      <rect x="340" y="372" width="20" height="72" rx="4" fill="#cbd5e1" stroke="#f8fafc" strokeWidth="1.5" />
-      <rect x="336" y="246" width="28" height="42" rx="3" fill="#b45309" stroke="#fde68a" strokeWidth="1.4" />
-      <rect x="322" y="240" width="56" height="16" rx="3" fill="#d97706" stroke="#fef08a" strokeWidth="1.4" />
-      <rect x="406" y="310" width="26" height="20" rx="3" fill="#b45309" stroke="#fde68a" strokeWidth="1.3" />
-      <ellipse cx="350" cy="324" rx="60" ry="44" fill="#10b981" stroke="#a7f3d0" strokeWidth="2.4" />
-      <ellipse cx="350" cy="324" rx="26" ry="18" fill="#fde68a" opacity="0.72" />
-      <circle cx="350" cy="322" r="5" fill="#f97316" />
-      <circle cx="306" cy="304" r="9" fill="#f472b6" opacity="0.86" />
-      <circle cx="394" cy="304" r="9" fill="#f472b6" opacity="0.86" />
-
-      {/* --- V4: SW FIREFLIES MIST BOARDWALK (Pin 4 at 145, 370) --- */}
-      <path
-        d="M 54 386 L 110 386 L 128 370 L 172 368"
-        fill="none"
-        stroke="#92400e"
-        strokeWidth="16"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <g fill="#fde047" opacity="0.9">
-        <circle cx="102" cy="356" r="2.6" />
-        <circle cx="164" cy="346" r="3" />
-        <circle cx="144" cy="404" r="2.6" />
-        <circle cx="188" cy="392" r="2.2" />
-      </g>
-
-      {/* --- V5: SE CORAL PIER & LIGHTHOUSE ON SAND CAPE (Pin 5 at 545, 385) --- */}
-      <rect x="522" y="372" width="72" height="24" rx="4" fill="#d97706" stroke="#fef08a" strokeWidth="1.5" />
-      {/* Coral Reef Dots */}
-      <g opacity="0.78">
-        <circle cx="496" cy="336" r="6" fill="#fb7185" />
-        <circle cx="510" cy="410" r="6" fill="#fbbf24" />
-        <circle cx="560" cy="348" r="5.5" fill="#2dd4bf" />
-      </g>
-      {/* Lighthouse at (625, 350) + Beacon Light */}
-      <polygon points="622,334 548,308 548,360" fill="url(#lakeLighthouseCone)" opacity="0.65" />
-      <rect x="617" y="330" width="14" height="28" rx="3" fill="#f8fafc" stroke="#ef4444" strokeWidth="1.6" />
-      <circle cx="624" cy="328" r="5" fill="#fde047" />
-
-      {/* --- V6: NE ICE WATERFALL (610, 90) & GLACIER PIER (Pin 6 at 605, 170) --- */}
-      <rect x="580" y="152" width="72" height="26" rx="4" fill="#92674a" stroke="#e0f2fe" strokeWidth="1.5" />
-      <rect x="584" y="48" width="52" height="44" rx="6" fill="#64748b" stroke="#e0f2fe" strokeWidth="1.4" />
-      <path d="M 598 60 L 622 60 L 626 100 L 594 100 Z" fill="#7dd3fc" opacity="0.9" />
-      <ellipse cx="610" cy="102" rx="22" ry="9" fill="#e0f2fe" opacity="0.86" />
-      <polygon points="560,82 568,62 576,82" fill="#38bdf8" stroke="#f0f9ff" strokeWidth="1" />
-      <polygon points="640,114 648,94 656,114" fill="#67e8f9" stroke="#f0f9ff" strokeWidth="1" />
-
-      {/* Dotted Boat Lanes connecting V1–V6 */}
-      <g fill="none" stroke="rgba(224, 242, 254, 0.52)" strokeWidth="2.2" strokeDasharray="6 6" strokeLinecap="round">
-        <path d="M 350 190 Q 245 198 140 208" />
-        <path d="M 350 190 L 350 294" />
-        <path d="M 350 300 Q 242 340 150 370" />
-        <path d="M 350 300 Q 452 346 542 384" />
-        <path d="M 350 190 Q 480 175 602 170" />
-      </g>
-
-      {/* Compass Rose (SE Corner — clear of all pins) */}
-      <g transform="translate(658 464)" opacity="0.84">
-        <circle r="24" fill="rgba(15, 23, 42, 0.62)" stroke="rgba(125, 211, 252, 0.56)" strokeWidth="1.5" />
-        <polygon points="0,-18 4.5,-3.5 0,-7 -4.5,-3.5" fill="#fde047" />
-        <polygon points="0,18 4.5,3.5 0,7 -4.5,3.5" fill="#bae6fd" opacity="0.74" />
-        <polygon points="18,0 3.5,4.5 7,0 3.5,-4.5" fill="#bae6fd" opacity="0.74" />
-        <polygon points="-18,0 -3.5,4.5 -7,0 -3.5,-4.5" fill="#bae6fd" opacity="0.74" />
-        <circle r="2.6" fill="#ffffff" />
-      </g>
-    </svg>
-  );
-}
-
 const WORLD_MAP_ATLAS_CSS = `
-.wmap-switcher {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  padding: 6px;
-  border-radius: 18px;
-  background: rgba(15, 23, 42, 0.68);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+.atlas-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: #f1f5f9;
 }
 
-.wmap-dest-btn {
+/* ==================== 1. SINGLE-ROW 6-WORLD SELECTOR ==================== */
+.atlas-worldbar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) 1px repeat(2, minmax(0, 1.12fr));
+  gap: 6px;
+  align-items: stretch;
+  padding: 5px;
+  border-radius: 15px;
+  background: rgba(10, 18, 36, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.atlas-worldbar-sep {
+  width: 1px;
+  margin: 6px 0;
+  background: linear-gradient(180deg, transparent, rgba(251, 191, 36, 0.48), transparent);
+}
+
+.atlas-wtab {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 9px;
-  border-radius: 14px;
-  border: 1px solid transparent;
-  background: rgba(30, 41, 59, 0.36);
+  gap: 7px;
+  padding: 6px 8px 8px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(24, 34, 54, 0.48);
   color: #cbd5e1;
   text-align: left;
   cursor: pointer;
   min-width: 0;
-  transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+  overflow: hidden;
+  transition: transform 0.14s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
 
-.wmap-dest-btn:hover:not(.on) {
-  background: rgba(51, 65, 85, 0.52);
-  border-color: rgba(255, 255, 255, 0.16);
+.atlas-wtab:hover:not(.on) {
+  background: rgba(41, 55, 82, 0.65);
+  border-color: rgba(255, 255, 255, 0.18);
   color: #ffffff;
 }
 
-.wmap-dest-btn.lake.on {
-  background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(20, 184, 166, 0.24));
-  border-color: rgba(56, 189, 248, 0.62);
+.atlas-wtab.lake.on {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(20, 184, 166, 0.22));
+  border-color: rgba(56, 189, 248, 0.72);
   color: #ffffff;
-  box-shadow: 0 10px 26px rgba(14, 165, 233, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  box-shadow: 0 6px 18px rgba(14, 165, 233, 0.22);
+}
+.atlas-wtab.coral.on {
+  background: linear-gradient(135deg, rgba(249, 115, 22, 0.28), rgba(236, 72, 153, 0.22));
+  border-color: rgba(251, 146, 60, 0.74);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(249, 115, 22, 0.22);
+}
+.atlas-wtab.lantern.on {
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.28), rgba(245, 158, 11, 0.24));
+  border-color: rgba(251, 191, 36, 0.76);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(245, 158, 11, 0.22);
+}
+.atlas-wtab.aurora.on {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(139, 92, 246, 0.28));
+  border-color: rgba(52, 211, 153, 0.76);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(16, 185, 129, 0.22);
+}
+.atlas-wtab.sunset.on {
+  background: linear-gradient(135deg, rgba(251, 146, 60, 0.30), rgba(244, 114, 182, 0.26));
+  border-color: rgba(253, 186, 116, 0.82);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(251, 146, 60, 0.24);
+}
+.atlas-wtab.starfall.on {
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.34), rgba(6, 182, 212, 0.26));
+  border-color: rgba(165, 243, 252, 0.80);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(99, 102, 241, 0.26);
 }
 
-.wmap-dest-btn.coral.on {
-  background: linear-gradient(135deg, rgba(249, 115, 22, 0.28), rgba(236, 72, 153, 0.22), rgba(20, 184, 166, 0.22));
-  border-color: rgba(251, 146, 60, 0.68);
-  color: #ffffff;
-  box-shadow: 0 10px 26px rgba(249, 115, 22, 0.22), inset 0 1px 0 rgba(254, 215, 170, 0.28);
-}
-
-.wmap-dest-btn.lantern.on {
-  background: linear-gradient(135deg, rgba(220, 38, 38, 0.28), rgba(245, 158, 11, 0.26), rgba(13, 148, 136, 0.24));
-  border-color: rgba(251, 191, 36, 0.72);
-  color: #ffffff;
-  box-shadow: 0 10px 26px rgba(245, 158, 11, 0.24), inset 0 1px 0 rgba(254, 240, 138, 0.32);
-}
-
-.wmap-dest-btn.aurora.on {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(6, 182, 212, 0.24), rgba(139, 92, 246, 0.3));
-  border-color: rgba(52, 211, 153, 0.72);
-  color: #ffffff;
-  box-shadow: 0 10px 26px rgba(16, 185, 129, 0.24), 0 0 18px rgba(139, 92, 246, 0.2), inset 0 1px 0 rgba(167, 243, 208, 0.34);
-}
-
-.wmap-dest-ico {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+.atlas-wtab-ico {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
-  font-size: 19px;
-  background: rgba(15, 23, 42, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 16px;
+  background: rgba(6, 12, 26, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   flex-shrink: 0;
 }
 
-.wmap-dest-copy {
+.atlas-wtab-body {
   min-width: 0;
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.wmap-dest-head {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.wmap-dest-head b {
-  font-size: 12.2px;
-  font-weight: 800;
-  color: #f8fafc;
-  line-height: 1.2;
-}
-
-.wmap-dest-subrow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  min-width: 0;
-}
-
-.wmap-dest-copy small {
-  font-size: 10px;
-  color: #94a3b8;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.wmap-dest-btn.on .wmap-dest-copy small {
-  color: #e2e8f0;
-}
-
-.wmap-dest-dex {
-  font-size: 9.8px;
-  font-weight: 800;
-  color: #7dd3fc;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.wmap-dest-prog {
-  display: block;
-  width: 100%;
-  height: 3px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.54);
-  overflow: hidden;
-}
-
-.wmap-dest-prog i {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #38bdf8, #2dd4bf);
-}
-.wmap-dest-btn.coral .wmap-dest-prog i { background: linear-gradient(90deg, #fb923c, #f472b6); }
-.wmap-dest-btn.lantern .wmap-dest-prog i { background: linear-gradient(90deg, #ef4444, #fbbf24); }
-.wmap-dest-btn.aurora .wmap-dest-prog i { background: linear-gradient(90deg, #34d399, #22d3ee, #a78bfa); }
-
-/* --- ⏳ HÀNG THẾ GIỚI KHUNG GIỜ ĐẶC BIỆT (V19–V22) --- */
-.wmap-timed-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 8px;
-  padding: 7px 9px;
-  border-radius: 16px;
-  background: linear-gradient(135deg, rgba(46, 18, 42, 0.72), rgba(15, 23, 52, 0.78));
-  border: 1px solid rgba(251, 191, 36, 0.28);
-  box-shadow: 0 8px 24px rgba(2, 6, 23, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.10);
-}
-.wmap-timed-label {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  flex-shrink: 0;
-  padding-right: 8px;
-  border-right: 1px solid rgba(255, 255, 255, 0.12);
 }
-.wmap-timed-label span {
-  font-size: 11px;
-  font-weight: 900;
-  color: #fde68a;
-  white-space: nowrap;
-}
-.wmap-timed-label small {
-  font-size: 9.5px;
-  color: #cbd5e1;
-  white-space: nowrap;
-}
-.wmap-timed-row {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-.wmap-timed-btn {
+
+.atlas-wtab-top {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: 13px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(15, 23, 42, 0.56);
-  color: #cbd5e1;
-  text-align: left;
-  cursor: pointer;
+  gap: 3px;
   min-width: 0;
-  transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
 }
-.wmap-timed-btn:hover:not(.on) {
-  border-color: rgba(255, 255, 255, 0.24);
-  background: rgba(30, 41, 59, 0.66);
-  color: #ffffff;
-}
-.wmap-timed-btn.sunset.on {
-  background: linear-gradient(135deg, rgba(251, 146, 60, 0.30), rgba(244, 114, 182, 0.26), rgba(168, 85, 247, 0.22));
-  border-color: rgba(253, 186, 116, 0.78);
-  color: #ffffff;
-  box-shadow: 0 8px 24px rgba(249, 115, 22, 0.26), inset 0 1px 0 rgba(254, 243, 199, 0.34);
-}
-.wmap-timed-btn.starfall.on {
-  background: linear-gradient(135deg, rgba(99, 102, 241, 0.34), rgba(168, 85, 247, 0.28), rgba(6, 182, 212, 0.26));
-  border-color: rgba(165, 243, 252, 0.78);
-  color: #ffffff;
-  box-shadow: 0 8px 24px rgba(99, 102, 241, 0.30), inset 0 1px 0 rgba(207, 250, 254, 0.34);
-}
-.wmap-timed-btn.sunset .wmap-dest-prog i { background: linear-gradient(90deg, #fbbf24, #fb7185, #c084fc); }
-.wmap-timed-btn.starfall .wmap-dest-prog i { background: linear-gradient(90deg, #22d3ee, #818cf8, #e879f9); }
-.wmap-timed-range {
-  font-size: 9.5px;
+
+.atlas-wtab-top b {
+  font-size: 11.8px;
   font-weight: 800;
-  padding: 1px 5.5px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.10);
-  color: #e2e8f0;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.wmap-timed-status-row {
+
+.atlas-dot {
+  font-style: normal;
+  font-size: 9.5px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.atlas-dot.frenzy {
+  color: #fde047;
+  filter: drop-shadow(0 0 4px rgba(250, 204, 21, 0.7));
+}
+.atlas-dot.peer {
+  font-size: 8.8px;
+  font-weight: 800;
+  color: #86efac;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.22);
+}
+
+.atlas-wtab-sub {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
-.wmap-time-pill {
+.atlas-wtab-sub small {
+  font-size: 9.5px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+.atlas-wtab.on .atlas-wtab-sub small {
+  color: #e2e8f0;
+}
+.atlas-wtab-sub em {
+  font-style: normal;
   font-size: 9.6px;
   font-weight: 800;
-  padding: 1.5px 6px;
-  border-radius: 999px;
+  color: #7dd3fc;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.atlas-timed-chip {
+  font-size: 9.4px;
+  font-weight: 800;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
 }
-.wmap-time-pill.open {
-  background: rgba(16, 185, 129, 0.22);
-  border: 1px solid rgba(52, 211, 153, 0.56);
-  color: #6ee7b7;
+.atlas-timed-chip.open { color: #6ee7b7; }
+.atlas-timed-chip.pass { color: #fde68a; }
+.atlas-timed-chip.locked { color: #cbd5e1; }
+
+.atlas-wtab-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: rgba(2, 6, 23, 0.56);
 }
-.wmap-time-pill.pass {
-  background: rgba(245, 158, 11, 0.24);
-  border: 1px solid rgba(251, 191, 36, 0.62);
-  color: #fde68a;
+.atlas-wtab-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #2dd4bf);
 }
-.wmap-time-pill.locked {
-  background: rgba(15, 23, 42, 0.68);
-  border: 1px solid rgba(148, 163, 184, 0.34);
-  color: #cbd5e1;
+.atlas-wtab.coral .atlas-wtab-bar i { background: linear-gradient(90deg, #fb923c, #f472b6); }
+.atlas-wtab.lantern .atlas-wtab-bar i { background: linear-gradient(90deg, #ef4444, #fbbf24); }
+.atlas-wtab.aurora .atlas-wtab-bar i { background: linear-gradient(90deg, #34d399, #a78bfa); }
+.atlas-wtab.sunset .atlas-wtab-bar i { background: linear-gradient(90deg, #fbbf24, #fb7185); }
+.atlas-wtab.starfall .atlas-wtab-bar i { background: linear-gradient(90deg, #22d3ee, #c084fc); }
+
+/* ==================== 2. MAIN 2-COLUMN ATLAS STAGE ==================== */
+.atlas-main {
+  display: grid;
+  grid-template-columns: minmax(0, 568px) minmax(340px, 1fr);
+  gap: 11px;
+  align-items: start;
 }
 
-.wmap-dest-pill {
-  font-size: 9px;
-  font-weight: 800;
-  padding: 1.5px 5.5px;
-  border-radius: 999px;
-  line-height: 1.25;
-}
-
-.wmap-dest-pill.here {
-  background: rgba(16, 185, 129, 0.22);
-  border: 1px solid rgba(52, 211, 153, 0.52);
-  color: #6ee7b7;
-}
-
-.wmap-dest-pill.new {
-  background: linear-gradient(135deg, #34d399, #22d3ee, #a78bfa);
-  color: #041524;
-  box-shadow: 0 0 14px rgba(52, 211, 153, 0.58), 0 0 10px rgba(167, 139, 250, 0.44);
-  animation: wmapNewGlow 1.9s ease-in-out infinite;
-}
-
-.wmap-dest-pill.frenzy {
-  background: rgba(251, 191, 36, 0.22);
-  border: 1px solid rgba(251, 191, 36, 0.58);
-  color: #fde68a;
-}
-
-@keyframes wmapNewGlow {
-  0%, 100% { filter: brightness(1); transform: scale(1); }
-  50% { filter: brightness(1.14); transform: scale(1.05); }
-}
-
-.wmap-info-card.is-coral {
-  background:
-    radial-gradient(ellipse at 90% 0%, rgba(251, 146, 60, 0.16), transparent 58%),
-    var(--glass-card, rgba(30, 41, 59, 0.56));
-  border-color: rgba(251, 146, 60, 0.34);
-}
-
-.wmap-info-card.is-lantern {
-  background:
-    radial-gradient(ellipse at 90% 0%, rgba(245, 158, 11, 0.18), transparent 56%),
-    radial-gradient(ellipse at 10% 100%, rgba(220, 38, 38, 0.14), transparent 56%),
-    var(--glass-card, rgba(30, 41, 59, 0.58));
-  border-color: rgba(251, 191, 36, 0.42);
-}
-
-.wmap-info-card.is-aurora {
-  background:
-    radial-gradient(ellipse at 88% 0%, rgba(52, 211, 153, 0.2), transparent 56%),
-    radial-gradient(ellipse at 12% 100%, rgba(139, 92, 246, 0.18), transparent 56%),
-    var(--glass-card, rgba(15, 23, 42, 0.66));
-  border-color: rgba(52, 211, 153, 0.44);
-}
-.wmap-info-card.is-sunset {
-  background:
-    radial-gradient(ellipse at 90% 0%, rgba(251, 191, 36, 0.22), transparent 56%),
-    radial-gradient(ellipse at 10% 100%, rgba(244, 114, 182, 0.20), transparent 58%),
-    var(--glass-card, rgba(34, 16, 36, 0.70));
-  border-color: rgba(251, 146, 60, 0.52);
-}
-.wmap-info-card.is-starfall {
-  background:
-    radial-gradient(ellipse at 90% 0%, rgba(34, 211, 238, 0.22), transparent 56%),
-    radial-gradient(ellipse at 10% 100%, rgba(192, 132, 252, 0.22), transparent 58%),
-    var(--glass-card, rgba(10, 12, 40, 0.76));
-  border-color: rgba(129, 140, 248, 0.56);
-}
-
-.wmap-tag-pill.coral {
-  background: rgba(249, 115, 22, 0.18);
-  border-color: rgba(251, 146, 60, 0.45);
-  color: #fed7aa;
-}
-
-.wmap-tag-pill.lantern {
-  background: linear-gradient(135deg, rgba(220, 38, 38, 0.24), rgba(245, 158, 11, 0.22));
-  border-color: rgba(251, 191, 36, 0.52);
-  color: #fef08a;
-}
-
-.wmap-tag-pill.aurora {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(139, 92, 246, 0.26));
-  border-color: rgba(52, 211, 153, 0.54);
-  color: #a7f3d0;
-}
-.wmap-tag-pill.sunset {
-  background: linear-gradient(135deg, rgba(249, 115, 22, 0.26), rgba(236, 72, 153, 0.24));
-  border-color: rgba(253, 186, 116, 0.62);
-  color: #fef08a;
-}
-.wmap-tag-pill.starfall {
-  background: linear-gradient(135deg, rgba(99, 102, 241, 0.30), rgba(34, 211, 238, 0.24));
-  border-color: rgba(165, 243, 252, 0.58);
-  color: #c7d2fe;
-}
-
-.wmap-portal-box {
-  padding: 9px 10px;
-  border-radius: 13px;
-  background: rgba(15, 23, 42, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+/* --- LEFT: ILLUSTRATED MAP FRAME --- */
+.atlas-stage-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  border-radius: 18px;
+  background: rgba(11, 20, 38, 0.88);
+  border: 1px solid rgba(125, 211, 252, 0.28);
+  box-shadow: 0 14px 36px rgba(2, 6, 23, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  overflow: hidden;
 }
-.wmap-portal-box.is-sunset {
-  border-color: rgba(251, 146, 60, 0.44);
-  background: linear-gradient(135deg, rgba(67, 20, 44, 0.52), rgba(15, 23, 42, 0.68));
-}
-.wmap-portal-box.is-starfall {
-  border-color: rgba(129, 140, 248, 0.48);
-  background: linear-gradient(135deg, rgba(30, 27, 75, 0.62), rgba(12, 18, 46, 0.72));
-}
-.wmap-portal-head {
+.atlas-stage-card.theme-coral { border-color: rgba(251, 146, 60, 0.42); }
+.atlas-stage-card.theme-lantern { border-color: rgba(251, 191, 36, 0.44); }
+.atlas-stage-card.theme-aurora { border-color: rgba(52, 211, 153, 0.44); }
+.atlas-stage-card.theme-sunset { border-color: rgba(253, 186, 116, 0.50); }
+.atlas-stage-card.theme-starfall { border-color: rgba(165, 243, 252, 0.46); }
+
+.atlas-stage-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
+  padding: 8px 12px;
+  background: rgba(15, 23, 42, 0.84);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   flex-wrap: wrap;
-}
-.wmap-portal-head em {
-  font-style: normal;
-  font-size: 10.5px;
-  font-weight: 800;
-  color: #fef08a;
-}
-.wmap-portal-badge {
-  font-size: 10px;
-  font-weight: 900;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-variant-numeric: tabular-nums;
-}
-.wmap-portal-badge.open {
-  background: rgba(16, 185, 129, 0.24);
-  border: 1px solid rgba(52, 211, 153, 0.62);
-  color: #6ee7b7;
-}
-.wmap-portal-badge.pass {
-  background: rgba(245, 158, 11, 0.24);
-  border: 1px solid rgba(251, 191, 36, 0.65);
-  color: #fde68a;
-}
-.wmap-portal-badge.locked {
-  background: rgba(15, 23, 42, 0.76);
-  border: 1px solid rgba(148, 163, 184, 0.42);
-  color: #e2e8f0;
-}
-.wmap-portal-sched {
-  font-size: 10.5px;
-  color: #cbd5e1;
-  line-height: 1.35;
-}
-.wmap-portal-sched b {
-  color: #f8fafc;
-}
-.wmap-portal-buffs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-.wmap-portal-buffs span {
-  font-size: 9.8px;
-  font-weight: 800;
-  padding: 2px 6.5px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #fef3c7;
-}
-.wmap-pass-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  margin-top: 2px;
-}
-.wmap-pass-buy-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-.wmap-pass-btn {
-  font-weight: 800;
-  font-size: 11px;
-  border-radius: 10px;
-}
-.wmap-pass-btn.free {
-  background: linear-gradient(135deg, #10b981, #06b6d4);
-  border: 1px solid rgba(167, 243, 208, 0.72);
-  color: #022c22;
-}
-.wmap-pass-btn.gold {
-  background: rgba(245, 158, 11, 0.22);
-  border: 1px solid rgba(251, 191, 36, 0.56);
-  color: #fef08a;
-}
-.wmap-pass-btn.shell {
-  background: rgba(56, 189, 248, 0.20);
-  border: 1px solid rgba(125, 211, 252, 0.54);
-  color: #bae6fd;
-}
-.wmap-pass-btn:disabled,
-.wmap-sail-btn:disabled {
-  opacity: 0.46;
-  cursor: not-allowed;
-  filter: grayscale(0.25);
-  box-shadow: none;
-  transform: none;
 }
 
-.wmap-frenzy-actions {
+.atlas-stage-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.atlas-stage-ico {
+  font-size: 16px;
+  line-height: 1;
+}
+.atlas-stage-title h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+  color: #f8fafc;
+  white-space: nowrap;
+}
+.atlas-season-chip,
+.atlas-timed-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  white-space: nowrap;
+}
+.atlas-timed-tag {
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.34);
+  background: rgba(120, 53, 15, 0.32);
+}
+
+.atlas-stage-controls {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 4px;
+  flex-shrink: 0;
 }
-.wmap-frenzy-mini-btn {
-  flex: 1;
-  border-radius: 8px;
-  padding: 4.5px 8px;
+
+.atlas-ctrl-pill {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(30, 41, 59, 0.56);
+  color: #94a3b8;
   font: inherit;
   font-size: 10.5px;
-  font-weight: 800;
-  cursor: pointer;
-  border: 1px solid transparent;
-  transition: filter 0.14s ease, transform 0.12s ease;
-}
-.wmap-frenzy-mini-btn.ghost {
-  background: rgba(15, 23, 42, 0.72);
-  border-color: rgba(251, 191, 36, 0.42);
-  color: #fde68a;
-}
-.wmap-frenzy-mini-btn.go {
-  background: linear-gradient(135deg, #fde047, #f59e0b);
-  color: #1c1004;
-}
-.wmap-frenzy-mini-btn:hover {
-  filter: brightness(1.08);
-  transform: translateY(-1px);
-}
-
-.wmap-frenzy-note {
-  width: 100%;
-  text-align: left;
-  padding: 8px 10px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, rgba(251, 191, 36, 0.18), rgba(249, 115, 22, 0.14));
-  border: 1px solid rgba(251, 191, 36, 0.48);
-  font-size: 11px;
-  color: #fef3c7;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  cursor: pointer;
-  transition: transform 0.14s ease, border-color 0.15s ease, background 0.15s ease;
-}
-
-.wmap-frenzy-note.is-remote {
-  background: linear-gradient(135deg, rgba(15, 23, 42, 0.66), rgba(251, 191, 36, 0.14));
-  border-color: rgba(251, 191, 36, 0.36);
-}
-
-.wmap-frenzy-note:hover {
-  transform: translateY(-1px);
-  border-color: rgba(253, 224, 71, 0.8);
-  background: linear-gradient(135deg, rgba(251, 191, 36, 0.26), rgba(249, 115, 22, 0.2));
-}
-
-.wmap-frenzy-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.wmap-frenzy-cd {
-  font-style: normal;
-  font-size: 10px;
-  font-weight: 800;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.48);
-  color: #fde68a;
-  font-variant-numeric: tabular-nums;
-}
-
-.wmap-frenzy-note b {
-  color: #fde047;
-  font-size: 11.8px;
-}
-
-.wmap-rod-hint {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 9px;
-  border-radius: 10px;
-  background: rgba(15, 23, 42, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 10.8px;
-  color: #94a3b8;
-  min-width: 0;
-}
-
-.wmap-rod-hint b {
-  color: #f1f5f9;
   font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex: 1;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
-
-.wmap-rarity-tag {
-  font-style: normal;
-  font-size: 9px;
-  font-weight: 900;
-  padding: 1.5px 5.5px;
-  border-radius: 6px;
-  flex-shrink: 0;
-  background: rgba(148, 163, 184, 0.2);
-  color: #e2e8f0;
+.atlas-ctrl-pill.on {
+  background: rgba(14, 165, 233, 0.22);
+  border-color: rgba(56, 189, 248, 0.56);
+  color: #e0f2fe;
 }
-.wmap-rarity-tag.r-r { background: rgba(59, 130, 246, 0.25); color: #93c5fd; }
-.wmap-rarity-tag.r-sr { background: rgba(168, 85, 247, 0.28); color: #d8b4fe; }
-.wmap-rarity-tag.r-ssr { background: rgba(245, 158, 11, 0.28); color: #fde68a; }
-.wmap-rarity-tag.r-ur { background: rgba(239, 68, 68, 0.28); color: #fca5a5; }
-.wmap-rarity-tag.r-mythic { background: linear-gradient(135deg, #ec4899, #8b5cf6); color: #ffffff; }
-
-.wmap-sail-btn {
-  margin-top: 2px;
-  padding: 10px 14px;
-  border-radius: 13px;
-  border: 1px solid rgba(254, 240, 138, 0.62);
-  background: linear-gradient(135deg, #fbbf24 0%, #f97316 55%, #ec4899 100%);
+.atlas-ctrl-pill:hover {
   color: #ffffff;
-  font-weight: 900;
-  font-size: 13.5px;
-  text-shadow: 0 1px 2px rgba(2, 6, 23, 0.45);
-  box-shadow: 0 10px 26px rgba(249, 115, 22, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.42);
-  transition: transform 0.14s ease, filter 0.15s ease, box-shadow 0.16s ease;
+  border-color: rgba(255, 255, 255, 0.34);
 }
 
-.wmap-sail-btn:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.07);
-  box-shadow: 0 14px 30px rgba(249, 115, 22, 0.48);
-}
-
-.wmap-sail-btn.lantern-sail {
-  border-color: rgba(254, 240, 138, 0.72);
-  background: linear-gradient(135deg, #dc2626 0%, #f59e0b 55%, #fbbf24 100%);
-  box-shadow: 0 10px 26px rgba(220, 38, 38, 0.36), inset 0 1px 0 rgba(254, 249, 195, 0.48);
-}
-
-.wmap-sail-btn.lantern-sail:hover {
-  box-shadow: 0 14px 30px rgba(245, 158, 11, 0.48);
-}
-
-.wmap-sail-btn.aurora-sail {
-  border-color: rgba(167, 243, 208, 0.74);
-  background: linear-gradient(135deg, #10b981 0%, #06b6d4 48%, #8b5cf6 100%);
-  box-shadow: 0 10px 26px rgba(16, 185, 129, 0.34), 0 0 22px rgba(139, 92, 246, 0.28), inset 0 1px 0 rgba(209, 250, 229, 0.48);
-}
-
-.wmap-sail-btn.aurora-sail:hover {
-  box-shadow: 0 14px 32px rgba(16, 185, 129, 0.44), 0 0 26px rgba(139, 92, 246, 0.36);
-}
-.wmap-sail-btn.sunset-sail {
-  border-color: rgba(254, 240, 138, 0.78);
-  background: linear-gradient(135deg, #f59e0b 0%, #fb7185 52%, #a855f7 100%);
-  box-shadow: 0 10px 26px rgba(244, 114, 182, 0.38), inset 0 1px 0 rgba(255, 250, 220, 0.48);
-}
-.wmap-sail-btn.starfall-sail {
-  border-color: rgba(165, 243, 252, 0.78);
-  background: linear-gradient(135deg, #06b6d4 0%, #6366f1 50%, #c026d3 100%);
-  box-shadow: 0 10px 26px rgba(99, 102, 241, 0.42), inset 0 1px 0 rgba(207, 250, 254, 0.48);
-}
-.wmap-sail-btn.locked-sail {
-  border-color: rgba(167, 243, 208, 0.58);
-  background: linear-gradient(135deg, #0f766e 0%, #0284c7 100%);
-  box-shadow: 0 8px 22px rgba(14, 116, 144, 0.32);
-}
-
-.wmap-mode-badge.locked {
-  background: rgba(15, 23, 42, 0.84);
-  border: 1px solid rgba(251, 191, 36, 0.56);
-  color: #fde68a;
-}
-
-.wmap-pin.sunset-pin {
-  background: linear-gradient(135deg, #f59e0b, #fb7185);
-  border-color: #fef3c7;
-  box-shadow: 0 4px 12px rgba(2, 8, 23, 0.52), 0 0 16px rgba(251, 146, 60, 0.72);
-}
-.wmap-pin.starfall-pin {
-  background: linear-gradient(135deg, #06b6d4, #6366f1, #d946ef);
-  border-color: #cffafe;
-  box-shadow: 0 4px 12px rgba(2, 8, 23, 0.58), 0 0 16px rgba(34, 211, 238, 0.68), 0 0 12px rgba(217, 70, 239, 0.48);
-}
-.wmap-pin.is-locked-pin {
-  opacity: 0.84;
-}
-.wmap-pin-tip em.locked-tip {
-  background: rgba(248, 113, 113, 0.25);
-  color: #fecaca;
-}
-.wmap-timed-zone-pill {
-  font-size: 9.8px;
-  font-weight: 800;
-  padding: 2px 7px;
+.atlas-mode-seg {
+  display: inline-flex;
+  padding: 2px;
   border-radius: 999px;
-  background: rgba(168, 85, 247, 0.22);
-  border: 1px solid rgba(192, 132, 252, 0.52);
-  color: #e9d5ff;
+  background: rgba(2, 6, 23, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.atlas-mode-seg button {
+  padding: 3px 8px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #94a3b8;
+  font: inherit;
+  font-size: 10.4px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.atlas-mode-seg button.on {
+  background: linear-gradient(135deg, #0284c7, #0d9488);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(14, 165, 233, 0.35);
 }
 
-.wmap-atlas-svg {
+/* Full-Bleed Map Viewport */
+.atlas-canvas {
+  position: relative;
+  width: 100%;
+  background: #081224;
+  overflow: hidden;
+  user-select: none;
+}
+
+.atlas-canvas::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 26px rgba(2, 6, 23, 0.36);
+  z-index: 2;
+}
+
+.atlas-canvas .wmap-atlas-svg,
+.atlas-canvas .atlas-radar-img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
 }
+.atlas-canvas .atlas-radar-img {
+  object-fit: fill;
+  image-rendering: auto;
+}
 
-.wmap-mode-badge {
+/* Physical Shop Pins (compact & tasteful) */
+.atlas-shop-pin {
   position: absolute;
-  top: 10px;
-  left: 10px;
+  transform: translate(-50%, -50%);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1.5px solid rgba(255, 255, 255, 0.94);
+  background: rgba(15, 23, 42, 0.9);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
   z-index: 5;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 800;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  pointer-events: none;
+  box-shadow: 0 3px 10px rgba(2, 6, 23, 0.72), 0 0 8px rgba(255, 255, 255, 0.18);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+.atlas-shop-pin.fishing {
+  border-color: #fde047;
+  background: linear-gradient(135deg, rgba(180, 83, 9, 0.92), rgba(120, 53, 15, 0.94));
+}
+.atlas-shop-pin.fishmarket {
+  border-color: #67e8f9;
+  background: linear-gradient(135deg, rgba(8, 145, 178, 0.94), rgba(14, 116, 144, 0.96));
+}
+.atlas-shop-pin.gachashop {
+  border-color: #fcd34d;
+  background: linear-gradient(135deg, rgba(147, 51, 234, 0.92), rgba(126, 34, 206, 0.96));
+}
+.atlas-shop-pin.enchantshop {
+  border-color: #d8b4fe;
+  background: linear-gradient(135deg, rgba(79, 70, 229, 0.94), rgba(67, 56, 202, 0.96));
+}
+.atlas-shop-pin.rodshop {
+  border-color: #fdba74;
+  background: linear-gradient(135deg, rgba(194, 65, 12, 0.92), rgba(154, 52, 18, 0.96));
+}
+.atlas-shop-pin.wardrobe {
+  border-color: #f9a8d4;
+  background: linear-gradient(135deg, rgba(190, 24, 93, 0.92), rgba(131, 24, 67, 0.94));
+}
+.atlas-shop-pin:hover,
+.atlas-shop-pin.hovered {
+  transform: translate(-50%, -50%) scale(1.18);
+  z-index: 20;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.28), 0 6px 14px rgba(0, 0, 0, 0.65);
 }
 
-.wmap-mode-badge.live {
-  background: rgba(15, 23, 42, 0.74);
-  border: 1px solid rgba(56, 189, 248, 0.48);
-  color: #bae6fd;
+/* Zone & Harbor Pins */
+.atlas-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.atlas-pin.is-selected { z-index: 12; }
+.atlas-pin.hovered { z-index: 22; }
+
+.atlas-pin-node {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: radial-gradient(circle at 32% 28%, color-mix(in srgb, var(--pin-c, #38bdf8) 78%, #ffffff), var(--pin-c, #0284c7));
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 900;
+  display: grid;
+  place-items: center;
+  text-shadow: 0 1px 2px rgba(2, 6, 23, 0.72);
+  box-shadow: 0 4px 12px rgba(2, 6, 23, 0.58), 0 0 12px color-mix(in srgb, var(--pin-c, #38bdf8) 55%, transparent);
+  transition: transform 0.14s ease, box-shadow 0.16s ease;
+}
+.atlas-pin-node.two-digit {
+  font-size: 10.6px;
 }
 
-.wmap-mode-badge.atlas {
-  background: rgba(15, 23, 42, 0.78);
-  border: 1px solid rgba(251, 191, 36, 0.52);
-  color: #fde68a;
+.atlas-pin.is-pier .atlas-pin-node {
+  width: 26px;
+  height: 26px;
+  font-size: 12.5px;
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  border-color: #fef3c7;
+  box-shadow: 0 4px 12px rgba(2, 6, 23, 0.62), 0 0 12px rgba(251, 191, 36, 0.52);
 }
 
-.wmap-pin.coral-pin {
-  background: linear-gradient(135deg, #f97316, #ec4899);
-  box-shadow: 0 4px 12px rgba(2, 8, 23, 0.48), 0 0 14px rgba(249, 115, 22, 0.62);
-}
-
-.wmap-pin.lantern-pin {
-  background: linear-gradient(135deg, #dc2626, #f59e0b);
+.atlas-pin.is-selected .atlas-pin-node {
+  transform: scale(1.16);
   border-color: #fef08a;
-  box-shadow: 0 4px 12px rgba(2, 8, 23, 0.52), 0 0 16px rgba(245, 158, 11, 0.68);
+  box-shadow:
+    0 0 0 4px rgba(254, 240, 138, 0.36),
+    0 0 20px rgba(250, 204, 21, 0.75),
+    0 6px 14px rgba(2, 6, 23, 0.7);
 }
 
-.wmap-pin.aurora-pin {
-  background: linear-gradient(135deg, #10b981, #06b6d4, #8b5cf6);
-  border-color: #a7f3d0;
-  box-shadow: 0 4px 12px rgba(2, 8, 23, 0.56), 0 0 16px rgba(52, 211, 153, 0.65), 0 0 10px rgba(139, 92, 246, 0.45);
+.atlas-pin.hovered .atlas-pin-node {
+  transform: scale(1.18);
 }
 
-.wmap-pin-num.two-digit {
-  font-size: 11px;
-  letter-spacing: -0.04em;
+.atlas-pin.is-here .atlas-pin-node {
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.5), 0 4px 14px rgba(16, 185, 129, 0.55);
 }
 
-.wmap-pin.frenzy {
-  background: linear-gradient(135deg, #fde047, #f59e0b);
-  color: #1c1004;
-  border-color: #fef9c3;
-  box-shadow: 0 0 0 5px rgba(251, 191, 36, 0.42), 0 0 18px rgba(245, 158, 11, 0.88);
-  animation: wmapPinPulse 1.7s ease-in-out infinite;
+.atlas-pin.is-frenzy .atlas-pin-node {
+  border-color: #fef08a;
+  animation: atlasFrenzyPulse 1.5s ease-in-out infinite;
 }
 
-@keyframes wmapPinPulse {
-  0%, 100% { box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.42), 0 0 16px rgba(245, 158, 11, 0.85); }
-  50% { box-shadow: 0 0 0 8px rgba(251, 191, 36, 0.16), 0 0 24px rgba(253, 224, 71, 0.96); }
+.atlas-pin.is-locked .atlas-pin-node {
+  filter: saturate(0.6) brightness(0.86);
 }
 
-.wmap-pin.hovered {
-  z-index: 12;
+@keyframes atlasFrenzyPulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.4), 0 0 14px rgba(250, 204, 21, 0.75); }
+  50% { box-shadow: 0 0 0 7px rgba(250, 204, 21, 0.14), 0 0 24px rgba(253, 224, 71, 0.95); }
 }
 
-.wmap-pin-tip {
+/* Crisp Readable Zone Name Tag under/over Pin */
+.atlas-pin-label {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  width: max-content;
-  max-width: min(228px, 68vw);
-  white-space: normal;
-  text-align: left;
-  line-height: 1.25;
-  padding: 5px 9px;
-  border-radius: 10px;
-  background: rgba(8, 15, 34, 0.94);
-  border: 1px solid rgba(125, 211, 252, 0.48);
-  box-shadow: 0 10px 26px rgba(2, 6, 23, 0.72);
-  color: #f8fafc;
-  font-size: 11px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  pointer-events: none;
-  z-index: 20;
-}
-.wmap-pin-tip.above {
-  bottom: calc(100% + 8px);
-}
-.wmap-pin-tip.below {
-  top: calc(100% + 8px);
-}
-.wmap-pin-tip.align-left {
-  left: -4px;
-  transform: none;
-}
-.wmap-pin-tip.align-right {
-  left: auto;
-  right: -4px;
-  transform: none;
-}
-.wmap-pin-tip em {
-  font-style: normal;
-  font-size: 9.5px;
-  font-weight: 900;
-  padding: 1px 5.5px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, #fde047, #f59e0b);
-  color: #1c1004;
-}
-.wmap-pin-tip em.apex-tip {
-  background: linear-gradient(135deg, #fb7185, #f59e0b);
-  color: #fffbeb;
-}
-
-/* Live Overlay Pins: 🗺️ Kho Báu & 🐋 Xoáy Thủy Quái */
-.wmap-live-pin {
-  width: 26px;
-  height: 26px;
-  z-index: 8;
-  font-size: 13px;
-}
-.wmap-live-pin.treasure-pin {
-  background: linear-gradient(135deg, #fde047, #d97706);
-  border: 2px dashed #fef9c3;
-  box-shadow: 0 0 0 4px rgba(250, 204, 21, 0.34), 0 0 16px rgba(245, 158, 11, 0.85);
-  animation: wmapTreasurePulse 1.8s ease-in-out infinite;
-}
-.wmap-live-pin.apex-pin {
-  background: linear-gradient(135deg, #e11d48, #f59e0b);
-  border: 2px solid #fef08a;
-  box-shadow: 0 0 0 5px rgba(244, 63, 94, 0.42), 0 0 20px rgba(251, 191, 36, 0.85);
-  animation: wmapApexPulse 1.35s ease-in-out infinite;
-}
-@keyframes wmapTreasurePulse {
-  0%, 100% { box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.36), 0 0 14px rgba(245, 158, 11, 0.78); }
-  50% { box-shadow: 0 0 0 7px rgba(250, 204, 21, 0.14), 0 0 22px rgba(253, 224, 71, 0.96); }
-}
-@keyframes wmapApexPulse {
-  0%, 100% { box-shadow: 0 0 0 4px rgba(244, 63, 94, 0.48), 0 0 18px rgba(251, 191, 36, 0.82); }
-  50% { box-shadow: 0 0 0 9px rgba(244, 63, 94, 0.18), 0 0 28px rgba(244, 63, 94, 0.98); }
-}
-
-/* World Intel Strips: ⭐ Thông Thạo Thế Giới & 🔥 Cá Hot 2 Giờ */
-.wmap-world-intel {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 10px;
-}
-.wmap-mastery-strip,
-.wmap-hot-strip {
-  padding: 10px 12px;
-  border-radius: 15px;
-  background: linear-gradient(155deg, rgba(14, 23, 44, 0.86), rgba(8, 13, 28, 0.92));
-  border: 1px solid rgba(251, 191, 36, 0.24);
-  box-shadow: 0 8px 22px rgba(2, 6, 23, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-width: 0;
-}
-.wmap-hot-strip {
-  border-color: rgba(251, 146, 60, 0.32);
-  background:
-    radial-gradient(ellipse at 92% 0%, rgba(249, 115, 22, 0.15), transparent 55%),
-    linear-gradient(155deg, rgba(18, 22, 42, 0.88), rgba(10, 13, 28, 0.94));
-}
-.wmap-intel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.wmap-intel-title {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-.wmap-intel-title span {
-  font-size: 12px;
-  font-weight: 900;
-  color: #fef3c7;
-}
-.wmap-intel-title b {
-  font-size: 11.5px;
-  font-weight: 900;
-  color: #fde047;
-  font-variant-numeric: tabular-nums;
-}
-.wmap-hot-sub {
-  font-size: 10.2px;
-  color: #fdba74;
-  font-weight: 700;
-}
-.wmap-hot-timer {
-  font-size: 10.2px;
-  font-weight: 900;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.62);
-  border: 1px solid rgba(251, 146, 60, 0.44);
-  color: #fed7aa;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.wmap-bottles-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
-  border-radius: 999px;
-  background: rgba(56, 189, 248, 0.16);
-  border: 1px solid rgba(125, 211, 252, 0.44);
-  color: #e0f2fe;
-  font: inherit;
-  font-size: 10.5px;
-  font-weight: 800;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.14s ease, transform 0.12s ease;
-}
-.wmap-bottles-btn:hover {
-  background: rgba(56, 189, 248, 0.28);
-  transform: translateY(-1px);
-}
-.wmap-bottles-btn.has-claim {
-  background: linear-gradient(135deg, rgba(251, 191, 36, 0.28), rgba(245, 158, 11, 0.24));
-  border-color: rgba(253, 224, 71, 0.76);
-  color: #fef08a;
-}
-.wmap-bottles-btn em {
-  font-style: normal;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: #f59e0b;
-  color: #1c1004;
-  font-size: 9.5px;
-  font-weight: 900;
-}
-.wmap-mastery-bar-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.wmap-mastery-bar {
-  flex: 1;
-  height: 7px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  overflow: hidden;
-}
-.wmap-mastery-bar > div {
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #38bdf8, #34d399, #fbbf24);
-  transition: width 0.3s ease;
-}
-.wmap-mastery-tiers {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-.wmap-m-tier {
-  font-size: 9.5px;
-  font-weight: 800;
   padding: 1.5px 6px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.75);
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  color: #94a3b8;
-  font-variant-numeric: tabular-nums;
-}
-.wmap-m-tier.ready {
-  background: rgba(251, 191, 36, 0.24);
-  border-color: rgba(253, 224, 71, 0.72);
-  color: #fef08a;
-}
-.wmap-m-tier.claimed {
-  background: rgba(16, 185, 129, 0.2);
-  border-color: rgba(52, 211, 153, 0.5);
-  color: #6ee7b7;
-}
-.wmap-mastery-perk {
-  font-size: 10.4px;
-  color: #cbd5e1;
-  line-height: 1.3;
-}
-
-.wmap-hot-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.wmap-hot-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
-  border-radius: 10px;
-  background: rgba(2, 6, 23, 0.58);
-  border: 1px solid rgba(251, 146, 60, 0.28);
+  background: rgba(6, 12, 26, 0.80);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   color: #f8fafc;
-  cursor: pointer;
-  text-align: left;
-  transition: border-color 0.14s ease, transform 0.12s ease, background 0.14s ease;
-}
-.wmap-hot-chip:hover {
-  border-color: rgba(253, 224, 71, 0.76);
-  background: rgba(30, 27, 46, 0.84);
-  transform: translateY(-1px);
-}
-.wmap-hot-chip.is-local {
-  border-color: rgba(251, 191, 36, 0.56);
-  background: linear-gradient(135deg, rgba(180, 83, 9, 0.26), rgba(15, 23, 42, 0.76));
-}
-.wmap-hot-art {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-}
-.wmap-hot-copy {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.15;
-}
-.wmap-hot-copy b {
-  font-size: 10.6px;
+  font-size: 9.6px;
   font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.atlas-pin-label.below { top: calc(100% + 3px); }
+.atlas-pin-label.above { bottom: calc(100% + 3px); }
+.atlas-pin-label.on {
+  background: rgba(180, 83, 9, 0.94);
+  border-color: #fde047;
   color: #fffbeb;
 }
-.wmap-hot-copy small {
-  font-size: 9.5px;
-  color: #cbd5e1;
-}
-.wmap-hot-copy em {
-  font-style: normal;
-  font-weight: 900;
-  color: #fde047;
-}
 
-/* Zone Card inline Hot Fish + Treasure / Apex Badges */
-.wmap-treasure-pill {
-  font-size: 10px;
-  font-weight: 800;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(250, 204, 21, 0.22);
-  border: 1px solid rgba(253, 224, 71, 0.62);
-  color: #fef08a;
-}
-.wmap-apex-pill {
-  font-size: 10px;
-  font-weight: 800;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(244, 63, 94, 0.24);
-  border: 1px solid rgba(251, 113, 133, 0.68);
-  color: #fecdd3;
-}
-.wmap-zone-hot-strip {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 6px 8px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, rgba(194, 65, 12, 0.24), rgba(15, 23, 42, 0.68));
-  border: 1px solid rgba(251, 146, 60, 0.48);
-}
-.wmap-zhot-badge {
-  font-size: 9.8px;
-  font-weight: 900;
-  color: #fed7aa;
-  letter-spacing: 0.02em;
-}
-.wmap-zhot-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-.wmap-zhot-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(2, 6, 23, 0.62);
-  border: 1px solid rgba(251, 191, 36, 0.36);
-  font-size: 10.2px;
-  color: #f8fafc;
-}
-.wmap-zhot-item b {
-  font-weight: 800;
-  color: #fffbeb;
-}
-.wmap-zhot-item em {
-  font-style: normal;
-  font-weight: 900;
-  color: #fde047;
-}
-
-.wmap-zone-card.frenzy {
-  border-color: rgba(251, 191, 36, 0.66);
-  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.28), 0 10px 26px rgba(245, 158, 11, 0.18);
-}
-
-.wmap-zone-card.complete {
-  border-color: rgba(52, 211, 153, 0.5);
-}
-
-.wmap-rod-badge {
-  font-size: 10px;
-  font-weight: 800;
-  padding: 2px 7px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  font-variant-numeric: tabular-nums;
-}
-.wmap-rod-badge.ready {
-  background: rgba(16, 185, 129, 0.16);
-  border-color: rgba(52, 211, 153, 0.38);
-  color: #6ee7b7;
-}
-.wmap-rod-badge.challenge {
-  background: rgba(245, 158, 11, 0.16);
-  border-color: rgba(251, 191, 36, 0.42);
-  color: #fde68a;
-}
-
-.wmap-frenzy-pill {
-  font-size: 10px;
-  font-weight: 800;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(251, 191, 36, 0.2);
-  border: 1px solid rgba(251, 191, 36, 0.55);
-  color: #fde68a;
-}
-
-.wmap-species-pill.done {
-  color: #6ee7b7;
-}
-
-.wmap-zone-bar > div {
-  background: linear-gradient(90deg, var(--zc, #38bdf8), color-mix(in srgb, var(--zc, #38bdf8) 55%, #ffffff));
-}
-
-.wmap-boss-teaser {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, rgba(15, 23, 42, 0.68), rgba(30, 27, 75, 0.44));
-  border: 1px solid rgba(251, 191, 36, 0.22);
-}
-
-.wmap-boss-teaser.caught {
-  border-color: rgba(52, 211, 153, 0.36);
-  background: linear-gradient(135deg, rgba(6, 78, 59, 0.32), rgba(15, 23, 42, 0.62));
-}
-
-.wmap-boss-art {
-  width: 56px;
-  height: 34px;
-  border-radius: 8px;
-  background: radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--zc, #38bdf8) 28%, transparent), rgba(2, 6, 23, 0.54));
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  overflow: hidden;
-}
-
-.wmap-boss-copy {
-  min-width: 0;
-  flex: 1;
+/* Floating Hover Tooltip */
+.atlas-pin-tip {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: rgba(7, 13, 28, 0.95);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.65);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 30;
 }
+.atlas-pin-tip.above { bottom: calc(100% + 10px); }
+.atlas-pin-tip.below { top: calc(100% + 22px); }
+.atlas-pin-tip.align-left { left: 0; transform: translateX(-10%); }
+.atlas-pin-tip.align-right { left: auto; right: 0; transform: translateX(10%); }
 
-.wmap-boss-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+.atlas-pin-tip b {
+  font-size: 11px;
+  font-weight: 800;
+  color: #ffffff;
 }
-
-.wmap-boss-row span {
-  font-size: 9.8px;
-  font-weight: 700;
-  color: #94a3b8;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-}
-
-.wmap-boss-state {
+.atlas-pin-tip em {
   font-style: normal;
   font-size: 9.8px;
-  font-weight: 800;
-  color: #fde68a;
-  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: #7dd3fc;
+}
+.atlas-pin-tip em.frenzy-tip { color: #fde047; }
+.atlas-pin-tip em.locked-tip { color: #fda4af; }
+.atlas-pin-tip em.apex-tip { color: #fda4af; }
+
+/* Live Treasure / Apex Pins */
+.atlas-live-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  cursor: pointer;
+  z-index: 10;
+  transition: transform 0.14s ease;
+}
+.atlas-live-pin.treasure {
+  background: radial-gradient(circle, #fef08a, #d97706);
+  border: 2px solid #fffbeb;
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.85);
+}
+.atlas-live-pin.apex {
+  background: radial-gradient(circle, #fda4af, #e11d48);
+  border: 2px solid #fff1f2;
+  box-shadow: 0 0 14px rgba(244, 63, 94, 0.85);
+}
+.atlas-live-pin:hover,
+.atlas-live-pin.hovered {
+  transform: translate(-50%, -50%) scale(1.18);
+  z-index: 24;
 }
 
-.wmap-boss-state.done {
-  color: #6ee7b7;
-}
-
-.wmap-boss-copy b {
-  font-size: 11.6px;
-  font-weight: 800;
-  color: #fbbf24;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.wmap-grid.cols-2 {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-@media (max-width: 960px) {
-  .wmap-switcher {
-    grid-template-columns: repeat(2, 1fr);
-  }
-  .wmap-world-intel {
-    grid-template-columns: 1fr;
-  }
-  .wmap-timed-bar {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .wmap-timed-label {
-    flex-direction: row;
-    justify-content: space-between;
-    border-right: none;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
-    padding-right: 0;
-    padding-bottom: 5px;
-  }
-}
-
-@media (max-width: 720px) {
-  .wmap-timed-row,
-  .wmap-grid.cols-2 {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 520px) {
-  .wmap-switcher {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-    padding: 5px;
-  }
-  .wmap-dest-btn {
-    padding: 7px 8px;
-    gap: 7px;
-    min-height: 48px;
-    border-radius: 12px;
-  }
-  .wmap-dest-ico {
-    width: 28px;
-    height: 28px;
-    font-size: 15px;
-    border-radius: 8px;
-  }
-  .wmap-dest-head {
-    gap: 3px;
-  }
-  .wmap-dest-head b {
-    font-size: 11px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .wmap-dest-pill {
-    font-size: 8px;
-    padding: 1px 4.5px;
-  }
-  .wmap-dest-copy small,
-  .wmap-dest-dex {
-    font-size: 9px;
-  }
-  .wmap-timed-bar {
-    padding: 6px;
-    gap: 6px;
-  }
-  .wmap-timed-btn {
-    padding: 7px 8px;
-    gap: 7px;
-    min-height: 48px;
-  }
-  .wmap-time-pill {
-    font-size: 8.8px;
-    padding: 1.5px 5px;
-  }
-  .wmap-pin {
-    width: 30px;
-    height: 30px;
-    font-size: 11.5px;
-  }
-  .wmap-live-pin {
-    width: 28px;
-    height: 28px;
-    font-size: 13px;
-  }
-  .wmap-peer-pin {
-    width: 30px;
-    height: 30px;
-  }
-  .wmap-info-card {
-    padding: 11px 12px;
-  }
-  .wmap-zone-card {
-    padding: 10px 11px;
-  }
-  .wmap-frenzy-mini-btn,
-  .wmap-bottles-btn,
-  .wmap-hot-chip {
-    min-height: 32px;
-    padding: 5px 9px;
-  }
-  .wmap-pin-tip {
-    max-width: 170px;
-    font-size: 10px;
-    padding: 4px 7px;
-  }
-  .wmap-mode-badge {
-    font-size: 9.2px;
-    padding: 3px 8px;
-  }
-  .wmap-mastery-bar-wrap {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 5px;
-  }
-  .wmap-mastery-tiers {
-    justify-content: space-between;
-  }
-  .wmap-pass-buy-row {
-    gap: 5px;
-  }
-  .wmap-pass-btn {
-    font-size: 10.2px;
-    padding: 7px 6px;
-    min-height: 36px;
-  }
-}
-@media (max-height: 500px) {
-  .wmap-canvas {
-    max-height: min(240px, 58dvh);
-    width: auto;
-    max-width: 100%;
-    margin: 0 auto;
-  }
-}
-
-.wmap-dest-pill.peer-online {
-  background: rgba(16, 185, 129, 0.24);
-  border: 1px solid rgba(52, 211, 153, 0.65);
-  color: #a7f3d0;
-}
-
-.wmap-peer-pin {
+/* Online Peer Dot */
+.atlas-peer-pin {
   position: absolute;
   transform: translate(-50%, -50%);
   width: 22px;
@@ -3896,35 +1956,1017 @@ const WORLD_MAP_ATLAS_CSS = `
   display: grid;
   place-items: center;
   cursor: pointer;
-  z-index: 6;
+  z-index: 9;
 }
-.wmap-peer-pin.hovered {
-  z-index: 16;
-}
-.wmap-peer-dot {
-  width: 11px;
-  height: 11px;
+.atlas-peer-pin.hovered { z-index: 23; }
+.atlas-peer-dot {
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   background: #34d399;
   border: 2px solid #022c22;
-  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.32), 0 0 12px rgba(16, 185, 129, 0.9);
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.34), 0 0 10px rgba(16, 185, 129, 0.9);
   transition: transform 0.14s ease;
 }
-.wmap-peer-pin:hover .wmap-peer-dot {
-  transform: scale(1.25);
+.atlas-peer-pin:hover .atlas-peer-dot { transform: scale(1.25); }
+
+/* Player Live Beacon */
+.atlas-player-dot {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #38bdf8;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.36), 0 0 16px rgba(56, 189, 248, 0.95);
+  z-index: 15;
+  pointer-events: none;
+  animation: atlasPlayerPing 2s ease-in-out infinite;
 }
-@media (max-width: 520px), (pointer: coarse) {
-  .wmap-peer-pin {
-    width: 32px;
-    height: 32px;
+@keyframes atlasPlayerPing {
+  0%, 100% { box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.45), 0 0 14px rgba(56, 189, 248, 0.9); }
+  50% { box-shadow: 0 0 0 9px rgba(56, 189, 248, 0.08), 0 0 22px rgba(56, 189, 248, 1); }
+}
+
+/* Map Footer Bar (Legend + Harbor/Sail CTA) */
+.atlas-stage-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  background: rgba(15, 23, 42, 0.88);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  flex-wrap: wrap;
+}
+
+.atlas-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 10.6px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+.atlas-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.leg-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid #ffffff;
+}
+.leg-dot.me { background: #38bdf8; }
+.leg-dot.peer { background: #34d399; border-color: #064e3b; }
+.atlas-legend .leg-frenzy { color: #fde047; }
+.atlas-legend .leg-gold { color: #fef08a; }
+.atlas-legend .leg-apex { color: #fda4af; }
+
+.atlas-harbor-btn {
+  padding: 5px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(251, 191, 36, 0.56);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.24), rgba(217, 119, 6, 0.22));
+  color: #fef08a;
+  font: inherit;
+  font-size: 11.2px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s ease, filter 0.14s ease;
+}
+.atlas-harbor-btn:hover {
+  filter: brightness(1.12);
+  transform: translateY(-1px);
+}
+.atlas-harbor-btn.sail {
+  background: linear-gradient(135deg, #0284c7, #0d9488);
+  border-color: rgba(125, 211, 252, 0.65);
+  color: #ffffff;
+}
+.atlas-harbor-btn.sail.coral { background: linear-gradient(135deg, #ea580c, #db2777); border-color: #fed7aa; }
+.atlas-harbor-btn.sail.lantern { background: linear-gradient(135deg, #dc2626, #d97706); border-color: #fef08a; }
+.atlas-harbor-btn.sail.aurora { background: linear-gradient(135deg, #059669, #7c3aed); border-color: #a7f3d0; }
+.atlas-harbor-btn.sail.sunset { background: linear-gradient(135deg, #f97316, #ec4899); border-color: #fde68a; }
+.atlas-harbor-btn.sail.starfall { background: linear-gradient(135deg, #4f46e5, #0891b2); border-color: #a5f3fc; }
+
+.atlas-locked-note {
+  font-size: 10.8px;
+  font-weight: 800;
+  color: #cbd5e1;
+}
+
+/* ==================== RIGHT COLUMN: ZONE INSPECTOR ==================== */
+.atlas-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+/* A. Timed Portal Card */
+.atlas-portal-card {
+  padding: 9px 11px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(67, 20, 44, 0.65), rgba(15, 23, 42, 0.85));
+  border: 1px solid rgba(251, 146, 60, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.atlas-portal-card.is-starfall {
+  background: linear-gradient(135deg, rgba(30, 27, 75, 0.72), rgba(12, 18, 46, 0.88));
+  border-color: rgba(129, 140, 248, 0.52);
+}
+.atlas-portal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.atlas-portal-state {
+  font-size: 10.6px;
+  font-weight: 900;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.atlas-portal-state.open {
+  background: rgba(16, 185, 129, 0.22);
+  border: 1px solid rgba(52, 211, 153, 0.6);
+  color: #6ee7b7;
+}
+.atlas-portal-state.pass {
+  background: rgba(245, 158, 11, 0.24);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+}
+.atlas-portal-state.locked {
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  color: #e2e8f0;
+}
+.atlas-portal-buffs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.atlas-portal-buffs span {
+  font-size: 9.8px;
+  font-weight: 800;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fef3c7;
+}
+.atlas-portal-sched {
+  font-size: 10.4px;
+  color: #cbd5e1;
+}
+.atlas-pass-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.atlas-pass-btn {
+  flex: 1;
+  min-width: 74px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 10.8px;
+  font-weight: 800;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: filter 0.14s ease, transform 0.12s ease;
+}
+.atlas-pass-btn:hover:not(:disabled) { filter: brightness(1.1); transform: translateY(-1px); }
+.atlas-pass-btn:disabled { opacity: 0.44; cursor: not-allowed; }
+.atlas-pass-btn.free {
+  background: linear-gradient(135deg, #10b981, #06b6d4);
+  color: #022c22;
+}
+.atlas-pass-btn.gold {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(251, 191, 36, 0.56);
+  color: #fef08a;
+}
+.atlas-pass-btn.shell {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(125, 211, 252, 0.54);
+  color: #bae6fd;
+}
+
+/* B. Live Frenzy Single-Line Strip */
+.atlas-frenzy-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px 5px 9px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.18), rgba(249, 115, 22, 0.14));
+  border: 1px solid rgba(251, 191, 36, 0.5);
+}
+.atlas-frenzy-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #fef3c7;
+  text-align: left;
+  cursor: pointer;
+}
+.atlas-frenzy-ico { font-size: 14px; flex-shrink: 0; }
+.atlas-frenzy-txt {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.atlas-frenzy-txt b {
+  font-size: 11px;
+  font-weight: 800;
+  color: #fde047;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.atlas-frenzy-txt small {
+  font-size: 9.6px;
+  color: #fed7aa;
+}
+.atlas-frenzy-cd {
+  font-style: normal;
+  font-size: 10.2px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.55);
+  color: #fde68a;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.atlas-frenzy-go {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: none;
+  background: linear-gradient(135deg, #fde047, #f59e0b);
+  color: #1c1004;
+  font: inherit;
+  font-size: 10.8px;
+  font-weight: 900;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.atlas-frenzy-go:hover { filter: brightness(1.08); }
+
+/* C. Selected Zone Spotlight Card */
+.atlas-spotlight {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 13px;
+  border-radius: 16px;
+  background:
+    radial-gradient(ellipse 90% 55% at 100% 0%, color-mix(in srgb, var(--zc, #38bdf8) 16%, transparent), transparent 68%),
+    rgba(15, 23, 42, 0.84);
+  border: 1px solid color-mix(in srgb, var(--zc, #38bdf8) 42%, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 10px 26px rgba(2, 6, 23, 0.36);
+}
+.atlas-spotlight.is-frenzy {
+  border-color: rgba(251, 191, 36, 0.72);
+}
+
+.atlas-spot-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.atlas-spot-badge {
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--zc, #38bdf8) 24%, rgba(15, 23, 42, 0.8));
+  border: 1px solid color-mix(in srgb, var(--zc, #38bdf8) 65%, #ffffff);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 900;
+  flex-shrink: 0;
+}
+.atlas-spot-title {
+  flex: 1;
+  min-width: 0;
+}
+.atlas-spot-title h5 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+  color: #ffffff;
+  line-height: 1.2;
+}
+.atlas-spot-title p {
+  margin: 2px 0 0;
+  font-size: 10.8px;
+  color: #94a3b8;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.atlas-rod-pill {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2.5px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.atlas-rod-pill.ready {
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.44);
+  color: #6ee7b7;
+}
+.atlas-rod-pill.warn {
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  color: #fde68a;
+}
+
+.atlas-spot-prog {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.8px;
+  font-weight: 800;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+.atlas-spot-prog-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.68);
+  overflow: hidden;
+}
+.atlas-spot-prog-bar > div {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--zc, #38bdf8), color-mix(in srgb, var(--zc, #38bdf8) 55%, #ffffff));
+}
+
+.atlas-spot-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.atlas-boss-box {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.78), rgba(30, 27, 75, 0.54));
+  border: 1px solid rgba(251, 191, 36, 0.26);
+}
+.atlas-boss-box.caught {
+  border-color: rgba(52, 211, 153, 0.42);
+  background: linear-gradient(135deg, rgba(6, 78, 59, 0.34), rgba(15, 23, 42, 0.72));
+}
+.atlas-boss-art {
+  width: 60px;
+  height: 36px;
+  border-radius: 9px;
+  background: radial-gradient(circle, color-mix(in srgb, var(--zc, #38bdf8) 28%, transparent), rgba(2, 6, 23, 0.62));
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.atlas-boss-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.atlas-boss-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.atlas-boss-meta span {
+  font-size: 9.8px;
+  font-weight: 700;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.atlas-boss-meta em {
+  font-style: normal;
+  font-size: 10.2px;
+  font-weight: 800;
+  color: #fde68a;
+  font-variant-numeric: tabular-nums;
+}
+.atlas-boss-meta em.done { color: #6ee7b7; }
+.atlas-boss-info b {
+  font-size: 12.2px;
+  font-weight: 800;
+  color: #fbbf24;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.atlas-spot-hot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: rgba(194, 65, 12, 0.22);
+  border: 1px solid rgba(251, 146, 60, 0.45);
+  font-size: 10px;
+  font-weight: 800;
+  color: #fed7aa;
+}
+.atlas-spot-hot-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.58);
+  color: #fffbeb;
+}
+.atlas-spot-hot-pill em {
+  font-style: normal;
+  color: #fde047;
+  font-weight: 900;
+}
+
+.atlas-warp-cta {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 11px;
+  border: 1px solid rgba(254, 240, 138, 0.55);
+  background: linear-gradient(135deg, #facc15, #f59e0b);
+  color: #1c1004;
+  font: inherit;
+  font-size: 12.2px;
+  font-weight: 900;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(245, 158, 11, 0.30);
+  transition: transform 0.12s ease, filter 0.14s ease;
+}
+.atlas-warp-cta:hover {
+  filter: brightness(1.07);
+  transform: translateY(-1px);
+}
+.atlas-warp-cta.is-here {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(14, 165, 233, 0.24));
+  border-color: rgba(52, 211, 153, 0.56);
+  color: #d1fae5;
+  box-shadow: none;
+}
+.atlas-warp-cta.is-locked {
+  background: rgba(30, 41, 59, 0.72);
+  border-color: rgba(148, 163, 184, 0.36);
+  color: #cbd5e1;
+  box-shadow: none;
+}
+
+/* D. Compact 2-Column Zone Picker Grid */
+.atlas-zones-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.atlas-zones-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 2px;
+}
+.atlas-zones-head span {
+  font-size: 11.4px;
+  font-weight: 800;
+  color: #e2e8f0;
+}
+.atlas-zones-head small {
+  font-size: 10px;
+  color: #64748b;
+}
+
+.atlas-zone-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.atlas-zrow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 6px 9px 8px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  cursor: pointer;
+  min-width: 0;
+  overflow: hidden;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+.atlas-zrow:hover,
+.atlas-zrow.hovered {
+  border-color: color-mix(in srgb, var(--zc, #38bdf8) 65%, rgba(255, 255, 255, 0.25));
+  background: rgba(30, 41, 59, 0.78);
+}
+.atlas-zrow.on {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--zc, #38bdf8) 22%, rgba(15, 23, 42, 0.9)), rgba(15, 23, 42, 0.88));
+  border-color: color-mix(in srgb, var(--zc, #38bdf8) 80%, #ffffff);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--zc, #38bdf8) 24%, transparent);
+}
+.atlas-zrow.frenzy {
+  border-color: rgba(251, 191, 36, 0.65);
+}
+
+.atlas-zrow-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--zc, #38bdf8) 24%, rgba(2, 6, 23, 0.7));
+  border: 1px solid color-mix(in srgb, var(--zc, #38bdf8) 55%, transparent);
+  color: #ffffff;
+  font-size: 10.2px;
+  font-weight: 900;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.atlas-zrow-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.atlas-zrow-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.atlas-zrow-name em {
+  font-style: normal;
+  font-size: 12px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.atlas-zrow-name b {
+  font-size: 11.4px;
+  font-weight: 800;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.atlas-zrow-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.atlas-zrow-meta small {
+  font-size: 9.8px;
+  font-weight: 700;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+.atlas-zrow-meta i {
+  font-style: normal;
+  font-size: 9.5px;
+  line-height: 1;
+}
+.atlas-zrow-meta i.m-frenzy { color: #fde047; }
+
+.atlas-zrow-go {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(2, 6, 23, 0.56);
+  color: #e2e8f0;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 900;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.atlas-zrow-go:hover {
+  background: #f59e0b;
+  border-color: #fef08a;
+  color: #1c1004;
+}
+
+.atlas-zrow-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: rgba(2, 6, 23, 0.62);
+}
+.atlas-zrow-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--zc, #38bdf8), color-mix(in srgb, var(--zc, #38bdf8) 55%, #ffffff));
+}
+
+/* ==================== 3. SLIM BOTTOM INTEL FOOTER ==================== */
+.atlas-intel-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.35fr);
+  gap: 10px;
+}
+
+.atlas-mastery-box,
+.atlas-hot-box {
+  padding: 8px 11px;
+  border-radius: 13px;
+  background: rgba(15, 23, 42, 0.76);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.atlas-intel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.atlas-intel-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 11.4px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+.atlas-intel-title b {
+  color: #fde68a;
+  font-variant-numeric: tabular-nums;
+}
+.atlas-hot-scope {
+  font-size: 10.2px;
+  font-weight: 700;
+  color: #fb923c;
+}
+.atlas-global-dex {
+  font-size: 10.2px;
+  font-weight: 700;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.atlas-bottles-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3.5px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  background: rgba(14, 165, 233, 0.16);
+  color: #bae6fd;
+  font: inherit;
+  font-size: 10.6px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.atlas-bottles-btn:hover {
+  background: rgba(14, 165, 233, 0.28);
+  color: #ffffff;
+}
+.atlas-bottles-btn.has-claim {
+  border-color: rgba(251, 191, 36, 0.72);
+  background: rgba(245, 158, 11, 0.24);
+  color: #fef08a;
+}
+.atlas-bottles-btn em {
+  font-style: normal;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #1c1004;
+  font-size: 9.6px;
+  font-weight: 900;
+}
+
+.atlas-mastery-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.atlas-mastery-bar {
+  flex: 1;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.68);
+  overflow: hidden;
+}
+.atlas-mastery-bar > div {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #fbbf24);
+}
+.atlas-mastery-tiers {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.atlas-mtier {
+  font-size: 9.8px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #94a3b8;
+}
+.atlas-mtier.ready {
+  background: rgba(251, 191, 36, 0.22);
+  border-color: rgba(253, 224, 71, 0.6);
+  color: #fef08a;
+}
+.atlas-mtier.claimed {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(52, 211, 153, 0.5);
+  color: #6ee7b7;
+}
+
+.atlas-hot-cd {
+  font-size: 10.2px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.58);
+  color: #fed7aa;
+  font-variant-numeric: tabular-nums;
+}
+
+.atlas-hot-chips {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
+  gap: 6px;
+}
+.atlas-hot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3.5px 7px;
+  border-radius: 9px;
+  background: rgba(2, 6, 23, 0.60);
+  border: 1px solid rgba(251, 146, 60, 0.28);
+  color: #f8fafc;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  transition: border-color 0.14s ease, transform 0.12s ease;
+}
+.atlas-hot-chip:hover {
+  border-color: rgba(253, 224, 71, 0.78);
+  transform: translateY(-1px);
+}
+.atlas-hot-chip.is-local {
+  border-color: rgba(251, 191, 36, 0.56);
+  background: linear-gradient(135deg, rgba(180, 83, 9, 0.26), rgba(15, 23, 42, 0.78));
+}
+.atlas-hot-copy {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+  min-width: 0;
+  flex: 1;
+}
+.atlas-hot-copy b {
+  font-size: 10.3px;
+  font-weight: 800;
+  color: #fffbeb;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.atlas-hot-copy small {
+  font-size: 9.4px;
+  color: #cbd5e1;
+}
+.atlas-hot-copy em {
+  font-style: normal;
+  font-weight: 900;
+  color: #fde047;
+}
+
+/* ==================== RESPONSIVE BREAKPOINTS ==================== */
+@media (max-width: 1020px) {
+  .atlas-worldbar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .atlas-worldbar-sep {
+    display: none;
+  }
+  .atlas-main {
+    grid-template-columns: minmax(0, 1.15fr) minmax(290px, 1fr);
   }
 }
 
+@media (max-width: 820px) {
+  .atlas-main {
+    grid-template-columns: 1fr;
+  }
+  .atlas-intel-bar {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 540px) {
+  .atlas-worldbar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+    padding: 4px;
+  }
+  .atlas-wtab {
+    padding: 6px 7px 7px;
+    gap: 6px;
+  }
+  .atlas-wtab-ico {
+    width: 24px;
+    height: 24px;
+    font-size: 14px;
+  }
+  .atlas-wtab-top b {
+    font-size: 11px;
+  }
+  .atlas-stage-head {
+    padding: 7px 9px;
+  }
+  .atlas-stage-title h4 {
+    font-size: 12.8px;
+  }
+  .atlas-pin-node {
+    width: 24px;
+    height: 24px;
+    font-size: 10.8px;
+  }
+  .atlas-pin-label {
+    font-size: 8.4px;
+    padding: 1px 4.5px;
+  }
+  .atlas-shop-pin {
+    width: 20px;
+    height: 20px;
+    font-size: 10.5px;
+  }
+  .atlas-zone-grid {
+    grid-template-columns: 1fr;
+  }
+  .atlas-mastery-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .atlas-mastery-tiers {
+    justify-content: space-between;
+  }
+}
+
+.atlas-weather-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--wc, #38bdf8) 45%, rgba(255, 255, 255, 0.14));
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.85), color-mix(in srgb, var(--wc, #38bdf8) 16%, rgba(15, 23, 42, 0.9)));
+}
+.atlas-weather-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.atlas-weather-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #f8fafc;
+}
+.atlas-weather-now b {
+  color: var(--wc, #7dd3fc);
+}
+.atlas-weather-now em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: #cbd5e1;
+  background: rgba(15, 23, 42, 0.6);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.atlas-weather-next {
+  font-size: 10.5px;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+.atlas-weather-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: #e2e8f0;
+}
+.atlas-weather-sub em {
+  font-style: normal;
+  font-size: 9.8px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+.atlas-spot-weather-fish {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 10.5px;
+  color: #cbd5e1;
+}
+.atlas-swf-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.atlas-swf-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(30, 41, 59, 0.72);
+  color: #e2e8f0;
+}
+.atlas-swf-pill.ready {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.16);
+  color: #a7f3d0;
+}
+.atlas-swf-pill.wait {
+  border-color: rgba(251, 191, 36, 0.35);
+  color: #fde68a;
+}
+.atlas-swf-pill em {
+  font-style: normal;
+  opacity: 0.85;
+  font-size: 9.5px;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .wmap-dest-pill.new,
-  .wmap-pin.frenzy,
-  .wmap-live-pin.treasure-pin,
-  .wmap-live-pin.apex-pin {
+  .atlas-pin.is-frenzy .atlas-pin-node,
+  .atlas-player-dot {
     animation: none !important;
   }
 }

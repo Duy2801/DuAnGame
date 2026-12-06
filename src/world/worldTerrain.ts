@@ -11,8 +11,24 @@ import { TILE, isWaterTile } from './textures';
 // - Cầu gỗ tuyết tùng mật ong vẽ tay có bóng nước, cọc gỗ, vòng bọt & đinh đồng!
 // ============================================================
 
-const TILE_HD = 32; // 2× độ nét so với T = 16 logic
-const SUB = 4; // Lưới trường độ cao mịn 4× mỗi ô (1 ô trường = 8px trên canvas HD)
+const IS_COMPACT_TERRAIN =
+  typeof window !== 'undefined' &&
+  (window.innerWidth <= 900 ||
+    (typeof navigator !== 'undefined' &&
+      (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+        (typeof (navigator as any).deviceMemory === 'number' && (navigator as any).deviceMemory <= 4))));
+
+// Mobile dùng 20px/tile (1440×1040 = ~5.7MB, giảm >62% VRAM so với 2304×1664 = 15.3MB)
+const TILE_HD = IS_COMPACT_TERRAIN ? 20 : 32;
+const SUB = 4; // Lưới trường độ cao mịn 4× mỗi ô
+
+/** Theo dõi mọi canvas tạm trong quá trình dựng địa hình để giải phóng bộ nhớ (width=0, height=0) ngay khi xong! */
+let activeTempCanvases: HTMLCanvasElement[] | null = null;
+function makeTempCanvas(): HTMLCanvasElement {
+  const cv = document.createElement('canvas');
+  if (activeTempCanvases) activeTempCanvases.push(cv);
+  return cv;
+}
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -93,7 +109,7 @@ function buildMaskCanvas(
   tileW = fw / SUB,
   tileH = fh / SUB,
 ): HTMLCanvasElement {
-  const cv = document.createElement('canvas');
+  const cv = makeTempCanvas();
   cv.width = mw;
   cv.height = mh;
   const ctx = cv.getContext('2d')!;
@@ -321,6 +337,22 @@ function drawIslandHearthRing(c: Ctx, cx: number, cy: number, radius: number) {
  * Tỷ lệ chuẩn: 32px / tile (WorldScene hiển thị với setScale(T / 32) = 0.5).
  */
 export function renderOrganicTerrainCanvas(m: MapData): HTMLCanvasElement {
+  const prevBag = activeTempCanvases;
+  const bag: HTMLCanvasElement[] = [];
+  activeTempCanvases = bag;
+  try {
+    return renderOrganicTerrainCanvasInner(m);
+  } finally {
+    activeTempCanvases = prevBag;
+    for (const cv of bag) {
+      cv.width = 0;
+      cv.height = 0;
+    }
+    bag.length = 0;
+  }
+}
+
+function renderOrganicTerrainCanvasInner(m: MapData): HTMLCanvasElement {
   if (m.info.id === 'coral_island') {
     return renderCoralIslandTerrainCanvas(m);
   }
@@ -647,7 +679,7 @@ export function renderOrganicTerrainCanvas(m: MapData): HTMLCanvasElement {
   c.drawImage(dropShadowMask, 0, 9, W, H);
 
   // Gờ bờ đất 2.5D tô màu theo sinh thái từng vịnh (lệch +5.5px về phía Nam)
-  const bankCv = document.createElement('canvas');
+  const bankCv = makeTempCanvas();
   bankCv.width = maskW;
   bankCv.height = maskH;
   const bCtx = bankCv.getContext('2d')!;
@@ -676,7 +708,7 @@ export function renderOrganicTerrainCanvas(m: MapData): HTMLCanvasElement {
   // =========================================================================
   // LỚP 4: BỀ MẶT ĐẤT LIỀN VẼ TAY HÒA SẮC SINH THÁI (KHÔNG RĂNG CƯA Ô VUÔNG!)
   // =========================================================================
-  const landCv = document.createElement('canvas');
+  const landCv = makeTempCanvas();
   landCv.width = W;
   landCv.height = H;
   const lc = landCv.getContext('2d')!;
@@ -930,7 +962,7 @@ export function renderOrganicTerrainCanvas(m: MapData): HTMLCanvasElement {
   // =========================================================================
   const rimW = w * 16; // 1152px (1px = 2px trên canvas HD = 1px logic cực sắc nét!)
   const rimH = h * 16; // 832px
-  const rimCv = document.createElement('canvas');
+  const rimCv = makeTempCanvas();
   rimCv.width = rimW;
   rimCv.height = rimH;
   const rCtx = rimCv.getContext('2d')!;
@@ -967,7 +999,7 @@ export function renderOrganicTerrainCanvas(m: MapData): HTMLCanvasElement {
   // LỚP 6: ĐƯỜNG MÒN CÁT VÀNG UỐN LƯỢN, QUẢNG TRƯỜNG ĐÁ SA THẠCH & LA BÀN NẮNG
   // =========================================================================
   // 6A. Đường mòn cát vàng nắng ấm bo tròn hữu cơ (cắt gọn bên trong landMask để không bao giờ tràn ra nước!)
-  const pathCv = document.createElement('canvas');
+  const pathCv = makeTempCanvas();
   pathCv.width = W;
   pathCv.height = H;
   const pc = pathCv.getContext('2d')!;
@@ -1032,7 +1064,7 @@ export function renderOrganicTerrainCanvas(m: MapData): HTMLCanvasElement {
   c.drawImage(pathRimMask, 0, 0, W, H);
 
   // 6B. Quảng trường đá sa thạch Trăng Khuyết & phiến đá vườn bo tròn hữu cơ
-  const plazaCv = document.createElement('canvas');
+  const plazaCv = makeTempCanvas();
   plazaCv.width = W;
   plazaCv.height = H;
   const plc = plazaCv.getContext('2d')!;
@@ -2018,7 +2050,7 @@ function renderCoralIslandTerrainCanvas(m: MapData): HTMLCanvasElement {
   );
   c.drawImage(dropShadowMask, 0, 9, W, H);
 
-  const bankCv = document.createElement('canvas');
+  const bankCv = makeTempCanvas();
   bankCv.width = maskW;
   bankCv.height = maskH;
   const bCtx = bankCv.getContext('2d')!;
@@ -2047,7 +2079,7 @@ function renderCoralIslandTerrainCanvas(m: MapData): HTMLCanvasElement {
   // =========================================================================
   // LỚP 4: BỀ MẶT CÁC ĐẢO CÁT VÀNG SAN HÔ, ĐỒI CỎ RESORT, NGỌC TRAI & ĐÁ NÚI LỬA
   // =========================================================================
-  const landCv = document.createElement('canvas');
+  const landCv = makeTempCanvas();
   landCv.width = W;
   landCv.height = H;
   const lc = landCv.getContext('2d')!;
@@ -2328,7 +2360,7 @@ function renderCoralIslandTerrainCanvas(m: MapData): HTMLCanvasElement {
   // =========================================================================
   const rimW = w * 16;
   const rimH = h * 16;
-  const rimCv = document.createElement('canvas');
+  const rimCv = makeTempCanvas();
   rimCv.width = rimW;
   rimCv.height = rimH;
   const rCtx = rimCv.getContext('2d')!;
@@ -2362,7 +2394,7 @@ function renderCoralIslandTerrainCanvas(m: MapData): HTMLCanvasElement {
   // =========================================================================
   // LỚP 6: ĐƯỜNG DẠO CÁT SAN HÔ, QUẢNG TRƯỜNG ĐÁ & LA BÀN SAO BIỂN (12.8, 25.0)
   // =========================================================================
-  const pathCv = document.createElement('canvas');
+  const pathCv = makeTempCanvas();
   pathCv.width = W;
   pathCv.height = H;
   const pc = pathCv.getContext('2d')!;
@@ -2431,7 +2463,7 @@ function renderCoralIslandTerrainCanvas(m: MapData): HTMLCanvasElement {
   c.drawImage(pathRimMask, 0, 0, W, H);
 
   // 6B. Phiến đá quảng trường cát vàng / xà cừ / đá bazan núi lửa bo tròn hữu cơ
-  const plazaCv = document.createElement('canvas');
+  const plazaCv = makeTempCanvas();
   plazaCv.width = W;
   plazaCv.height = H;
   const plc = plazaCv.getContext('2d')!;
@@ -3400,7 +3432,7 @@ function renderLanternTownTerrainCanvas(m: MapData): HTMLCanvasElement {
   );
   c.drawImage(dropShadowMask, 0, 9.5, W, H);
 
-  const bankCv = document.createElement('canvas');
+  const bankCv = makeTempCanvas();
   bankCv.width = maskW;
   bankCv.height = maskH;
   const bCtx = bankCv.getContext('2d')!;
@@ -3429,7 +3461,7 @@ function renderLanternTownTerrainCanvas(m: MapData): HTMLCanvasElement {
   // =========================================================================
   // LỚP 4: BỀ MẶT PHỐ CỔ SA THẠCH VÀNG, RỪNG TRÚC RÊU XANH, CHÙA SON & ĐỘNG TRĂNG BẠC
   // =========================================================================
-  const landCv = document.createElement('canvas');
+  const landCv = makeTempCanvas();
   landCv.width = W;
   landCv.height = H;
   const lc = landCv.getContext('2d')!;
@@ -3633,7 +3665,7 @@ function renderLanternTownTerrainCanvas(m: MapData): HTMLCanvasElement {
   // =========================================================================
   const rimW = w * 16;
   const rimH = h * 16;
-  const rimCv = document.createElement('canvas');
+  const rimCv = makeTempCanvas();
   rimCv.width = rimW;
   rimCv.height = rimH;
   const rCtx = rimCv.getContext('2d')!;
@@ -3668,7 +3700,7 @@ function renderLanternTownTerrainCanvas(m: MapData): HTMLCanvasElement {
   // LỚP 6: ĐƯỜNG DẠO ĐÁ CỔ HỘI AN, QUẢNG TRƯỜNG ĐÁ & CÁC VÒNG HOA SEN TRĂNG BẠC
   // =========================================================================
   // 6A. Đường đi lát sỏi sa thạch vàng / đá rêu / đá chùa (phủ sẵn màu nền theo vùng!)
-  const pathCv = document.createElement('canvas');
+  const pathCv = makeTempCanvas();
   pathCv.width = W;
   pathCv.height = H;
   const pc = pathCv.getContext('2d')!;
@@ -3765,7 +3797,7 @@ function renderLanternTownTerrainCanvas(m: MapData): HTMLCanvasElement {
 
   // 6B. Quảng trường đá cổ Hội An / đá rêu ngọc Rừng Trúc & Nguyệt Hồ / đá Chùa Son
   // Phủ sẵn màu nền chuẩn từng vùng trên plazaCv để TUYỆT ĐỐI không bao giờ lọt góc vuông lệch màu!
-  const plazaCv = document.createElement('canvas');
+  const plazaCv = makeTempCanvas();
   plazaCv.width = W;
   plazaCv.height = H;
   const plc = plazaCv.getContext('2d')!;
@@ -4941,7 +4973,7 @@ function renderAuroraFjordTerrainCanvas(m: MapData): HTMLCanvasElement {
   );
   c.drawImage(dropShadowMask, 0, 9.5, W, H);
 
-  const bankCv = document.createElement('canvas');
+  const bankCv = makeTempCanvas();
   bankCv.width = maskW;
   bankCv.height = maskH;
   const bCtx = bankCv.getContext('2d')!;
@@ -4970,7 +5002,7 @@ function renderAuroraFjordTerrainCanvas(m: MapData): HTMLCanvasElement {
   // =========================================================================
   // LỚP 4: BỀ MẶT CÁC ĐẢO TUYẾT NẮNG SÁNG, SUỐI NÓNG ONSEN & THỀM BĂNG PHA LÊ
   // =========================================================================
-  const landCv = document.createElement('canvas');
+  const landCv = makeTempCanvas();
   landCv.width = W;
   landCv.height = H;
   const lc = landCv.getContext('2d')!;
@@ -5173,7 +5205,7 @@ function renderAuroraFjordTerrainCanvas(m: MapData): HTMLCanvasElement {
   // =========================================================================
   const rimW = w * 16;
   const rimH = h * 16;
-  const rimCv = document.createElement('canvas');
+  const rimCv = makeTempCanvas();
   rimCv.width = rimW;
   rimCv.height = rimH;
   const rCtx = rimCv.getContext('2d')!;
@@ -5208,7 +5240,7 @@ function renderAuroraFjordTerrainCanvas(m: MapData): HTMLCanvasElement {
   // LỚP 6: LỐI ĐÁ PHIẾN TUYẾT, QUẢNG TRƯỜNG ĐÁ ĐỒNG BỘ TỪNG VÙNG & LA BÀN HOA TUYẾT
   // =========================================================================
   // 6A. Đường đi lát đá phiến lạnh / đá khoáng Onsen / đá pha lê băng (phủ sẵn màu nền theo vùng!)
-  const pathCv = document.createElement('canvas');
+  const pathCv = makeTempCanvas();
   pathCv.width = W;
   pathCv.height = H;
   const pc = pathCv.getContext('2d')!;
@@ -5295,7 +5327,7 @@ function renderAuroraFjordTerrainCanvas(m: MapData): HTMLCanvasElement {
 
   // 6B. Quảng trường đá phiến tuyết Bắc Âu / đá khoáng Onsen / đá pha lê sông băng
   // Phủ sẵn màu nền chuẩn xác từng vùng trên plazaCv để TUYỆT ĐỐI không bao giờ lọt góc vuông lệch màu!
-  const plazaCv = document.createElement('canvas');
+  const plazaCv = makeTempCanvas();
   plazaCv.width = W;
   plazaCv.height = H;
   const plc = plazaCv.getContext('2d')!;
@@ -6080,7 +6112,7 @@ export function renderSunsetMirageTerrainCanvas(m: MapData): HTMLCanvasElement {
   // =========================================================================
   // LỚP 4: BÃI CÁT VÀNG HỒNG – KEM ĐÀO HỮU CƠ & CÁNH HOA HOÀNG HÔN
   // =========================================================================
-  const landCv = document.createElement('canvas');
+  const landCv = makeTempCanvas();
   landCv.width = W;
   landCv.height = H;
   const lc = landCv.getContext('2d')!;
@@ -6157,7 +6189,7 @@ export function renderSunsetMirageTerrainCanvas(m: MapData): HTMLCanvasElement {
   // =========================================================================
   const rimW = w * 16;
   const rimH = h * 16;
-  const rimCv = document.createElement('canvas');
+  const rimCv = makeTempCanvas();
   rimCv.width = rimW;
   rimCv.height = rimH;
   const rCtx = rimCv.getContext('2d')!;
@@ -6191,7 +6223,7 @@ export function renderSunsetMirageTerrainCanvas(m: MapData): HTMLCanvasElement {
   // =========================================================================
   // LỚP 6: LỐI ĐÁ SA THẠCH NGÀ, QUẢNG TRƯỜNG & LA BÀN MẶT TRỜI
   // =========================================================================
-  const pathCv = document.createElement('canvas');
+  const pathCv = makeTempCanvas();
   pathCv.width = W;
   pathCv.height = H;
   const pc = pathCv.getContext('2d')!;
@@ -6228,7 +6260,7 @@ export function renderSunsetMirageTerrainCanvas(m: MapData): HTMLCanvasElement {
   pc.globalCompositeOperation = 'source-over';
   c.drawImage(pathCv, 0, 0);
 
-  const plazaCv = document.createElement('canvas');
+  const plazaCv = makeTempCanvas();
   plazaCv.width = W;
   plazaCv.height = H;
   const plc = plazaCv.getContext('2d')!;
@@ -6918,7 +6950,7 @@ export function renderStarfallAbyssTerrainCanvas(m: MapData): HTMLCanvasElement 
   // =========================================================================
   // LỚP 4: ĐẢO ĐÁ OBSIDIAN XÁM-CHÀM VIỀN PHA LÊ TINH TÚ
   // =========================================================================
-  const landCv = document.createElement('canvas');
+  const landCv = makeTempCanvas();
   landCv.width = W;
   landCv.height = H;
   const lc = landCv.getContext('2d')!;
@@ -6987,7 +7019,7 @@ export function renderStarfallAbyssTerrainCanvas(m: MapData): HTMLCanvasElement 
   // =========================================================================
   const rimW = w * 16;
   const rimH = h * 16;
-  const rimCv = document.createElement('canvas');
+  const rimCv = makeTempCanvas();
   rimCv.width = rimW;
   rimCv.height = rimH;
   const rCtx = rimCv.getContext('2d')!;
@@ -7021,7 +7053,7 @@ export function renderStarfallAbyssTerrainCanvas(m: MapData): HTMLCanvasElement 
   // =========================================================================
   // LỚP 6: LỐI ĐÁ MẶT TRĂNG PHÁT SÁNG, SÂN THIÊN VĂN & LA BÀN TINH TÚ
   // =========================================================================
-  const pathCv = document.createElement('canvas');
+  const pathCv = makeTempCanvas();
   pathCv.width = W;
   pathCv.height = H;
   const pc = pathCv.getContext('2d')!;
@@ -7058,7 +7090,7 @@ export function renderStarfallAbyssTerrainCanvas(m: MapData): HTMLCanvasElement 
   pc.globalCompositeOperation = 'source-over';
   c.drawImage(pathCv, 0, 0);
 
-  const plazaCv = document.createElement('canvas');
+  const plazaCv = makeTempCanvas();
   plazaCv.width = W;
   plazaCv.height = H;
   const plc = plazaCv.getContext('2d')!;

@@ -8,6 +8,7 @@ import {
   bakeChibiPhaserSheet,
   bakePlayerSpritesheet,
   paperDollSignature,
+  sheetFrameRect,
 } from '../art/chibiRig';
 import {
   ALL_CHIBI_IDS,
@@ -23,7 +24,8 @@ import {
 import { heroLook } from '../art/heroLook';
 import { BASE_DOLL_ANCHORS } from '../art/paperDoll';
 import { ROD_STYLE } from '../art/rodArt';
-import { darkness, gameHour, isNight, isRaining } from '../game/clock';
+import { darkness, gameHour, isNight } from '../game/clock';
+import { getEffectiveWeather, type WeatherId } from '../game/config/weather';
 import {
   EVENT_ZONE_TELEPORT,
   MAP_DISPLAY_NAME,
@@ -37,17 +39,17 @@ import { CUSTOM_BOAT_BY_ID } from '../game/config/phase8Features';
 import { ZONE_BY_ID, detectFishingZone } from '../game/config/fishingZones';
 import { getCurrentSeason } from '../game/config/seasons';
 import { BOBBER_BY_ID, REEL_BY_ID } from '../game/config/tackle';
-import { TIER_COLOR, TITLE_BY_ID } from '../game/config/titles';
+import { TITLE_BY_ID, TITLE_STYLES, getTitleStyle, type TitleStyleId } from '../game/config/titles';
 import { getActiveMicroEvent, getApexVortexStatus } from '../game/config/fishingFeatures';
 import { heldItem } from '../game/logic/hotbar';
 import { collectBoatTrawlScoop, getBoatStats } from '../game/logic/fishingFeatures';
-import { collectSonarChest, getActiveTotem, harvestCrabTrap } from '../game/logic/life';
+import { harvestCrabTrap } from '../game/logic/life';
 import { collectDriftingSalvage, getActiveGoldenSpotBuff } from '../game/logic/phase7Events';
 import { getActivePetFishingBonuses, getEquippedBoat } from '../game/logic/phase8Features';
 import { playerStats, resolveProfileChibiId } from '../game/logic/player';
 import { npcQuestState } from '../game/logic/story';
 import { hashStr } from '../game/utils';
-import type { CrabTrapSlot, CustomBoatId, GameState, RoomBlessingKind, WeatherTotemId } from '../game/types';
+import type { CrabTrapSlot, CustomBoatId, GameState, RoomBlessingKind } from '../game/types';
 import {
   broadcastCampfire,
   broadcastChumHotspot,
@@ -68,6 +70,27 @@ import { useGame } from '../store';
 import { bus, controls, worldInfo, type FishFxEvent, type PanelId, type PhotoModeEvent } from './bus';
 import { FolkActor, StoryNpcActor, buildMapFolk } from './folk';
 import { isMapId, loadMap, type MapData, type TownMapId } from './map';
+import {
+  BOAT_HULL_PAD_X,
+  BOAT_HULL_PAD_Y,
+  BOAT_NAV_PAD_X,
+  BOAT_NAV_PAD_Y,
+  LAND_NAV_PAD_X,
+  LAND_NAV_PAD_Y,
+  SpatialObstacleIndex,
+  buildFineNavGrid,
+  collectMapBoatObstacles,
+  collectMapLandObstacles,
+  createBoatClearChecker,
+  createBoatSegmentChecker,
+  createLandClearChecker,
+  createLandSegmentChecker,
+  findShortestPath,
+  hasThickLineOfSight,
+  type ObstacleRect,
+  type PathfindGrid,
+  type Point2D,
+} from './pathfinding';
 import { sfx } from './sfx';
 import {
   T,
@@ -78,7 +101,13 @@ import {
   renderHero,
   waterBaseTile,
 } from './textures';
-import { BOAT_TEXTURE_KEYS, PHASE8_FX_KEYS } from './boatFxTextures';
+import {
+  BOAT_BACK_TEXTURE_KEYS,
+  BOAT_FRONT_TEXTURE_KEYS,
+  BOAT_OAR_TEXTURE_KEYS,
+  BOAT_TEXTURE_KEYS,
+  PHASE8_FX_KEYS,
+} from './boatFxTextures';
 import { renderOrganicTerrainCanvas } from './worldTerrain';
 
 const RARITY_HEX: Record<string, number> = {
@@ -92,7 +121,7 @@ const RARITY_HEX: Record<string, number> = {
 
 const CHUNK = 16 * T;
 type Dir = 'down' | 'up' | 'left' | 'right';
-type ChibiAnimSuffix = 'idle' | 'walk' | 'walk_side' | 'reel' | 'idle_up' | 'walk_up';
+type ChibiAnimSuffix = 'idle' | 'walk' | 'walk_side' | 'reel' | 'idle_up' | 'walk_up' | 'boat' | 'boat_up';
 type Body = Phaser.Types.Physics.Arcade.SpriteWithDynamicBody;
 
 /** Bộ đếm khóa texture động (tránh đụng độ & dọn dẹp sạch GPU/Canvas qua mọi lần chuyển bản đồ) */
@@ -142,6 +171,7 @@ interface RemotePlayerActor {
   titleTag: Phaser.GameObjects.Text;
   titleId: string | null;
   tagMythic: boolean;
+  tagStyle: TitleStyleId | null;
   wingsImg: Phaser.GameObjects.Image;
   heldImg: Phaser.GameObjects.Image;
   pet: Phaser.GameObjects.Sprite;
@@ -155,7 +185,10 @@ interface RemotePlayerActor {
   inBoat: boolean;
   boatId: CustomBoatId;
   boatSprite?: Phaser.GameObjects.Image;
+  boatFrontSprite?: Phaser.GameObjects.Image;
+  boatOarSprite?: Phaser.GameObjects.Image;
   boatShadow?: Phaser.GameObjects.Image;
+  boatRowPhase: number;
   partyId: string | null;
   fishing: RemoteFishingState | null;
   fishLine: Phaser.GameObjects.Graphics;
@@ -184,6 +217,8 @@ interface PlayerCampfire {
   particles: Phaser.GameObjects.Particles.ParticleEmitter;
   ringGfx: Phaser.GameObjects.Graphics;
   label: Phaser.GameObjects.Text;
+  /** true nếu lửa trại vừa nhóm đè sát chân người chơi — tạm hoãn collider tới khi nhân vật bước ra */
+  colliderDeferred?: boolean;
 }
 
 interface CrabBuoyActor {
@@ -196,24 +231,6 @@ interface CrabBuoyActor {
   ripple: Phaser.GameObjects.Image;
   badge: Phaser.GameObjects.Text;
   phase: number;
-}
-
-interface SonarWave {
-  x: number;
-  y: number;
-  born: number;
-  dur: number;
-  maxR: number;
-}
-
-interface SunkenChestActor {
-  id: number;
-  x: number;
-  y: number;
-  expiresAt: number;
-  phase: number;
-  sprite: Phaser.GameObjects.Image;
-  glint: Phaser.GameObjects.Text;
 }
 
 const DIR_VEC: Record<Dir, [number, number]> = { down: [0, 1], up: [0, -1], left: [-1, 0], right: [1, 0] };
@@ -337,6 +354,8 @@ interface WaterHotspot {
   x: number;
   y: number;
   zoneId: number;
+  /** 'shore' = gần bờ, 'deep' = vùng nước cá hiếm ngoài khơi cho thuyền (+38% hiếm), 'chum' = xô thính */
+  kind?: 'shore' | 'deep' | 'chum';
   phase: number;
   born: number;
   expiresAt: number;
@@ -407,12 +426,29 @@ const lerpColor = (a: number, b: number, t: number): number => {
 export class WorldScene extends Phaser.Scene {
   player!: Body;
   playerShadow!: Phaser.GameObjects.Image;
+  collideMap?: Phaser.Tilemaps.Tilemap;
   collideLayer!: Phaser.Tilemaps.TilemapLayer;
   playerCollider!: Phaser.Physics.Arcade.Collider;
+  private propColliders: Phaser.Physics.Arcade.StaticGroup | null = null;
+  private playerPropCollider: Phaser.Physics.Arcade.Collider | null = null;
+  private landObstacleRects: ObstacleRect[] = [];
+  private landObstacleIndex: SpatialObstacleIndex | null = null;
+  private boatObstacleRects: ObstacleRect[] = [];
+  private boatObstacleIndex: SpatialObstacleIndex | null = null;
+  private boatHullClearFn: ((px: number, py: number) => boolean) | null = null;
+  private boardedMooredIndex = -1;
+  private mooredBoatVisuals: { img: Phaser.GameObjects.Image; sh: Phaser.GameObjects.Image }[] = [];
 
   inBoat = false;
   boatSprite: Phaser.GameObjects.Image | null = null;
+  private boatFrontSprite: Phaser.GameObjects.Image | null = null;
+  private boatOarSprite: Phaser.GameObjects.Image | null = null;
   private boatShadow: Phaser.GameObjects.Image | null = null;
+  private boatRowPhase = 0;
+  private readonly BOAT_DISPLAY_W = 56;
+  private readonly BOAT_ORIGIN_Y = 0.72;
+  private readonly BOAT_HERO_ORIGIN_Y = 0.76;
+  private readonly BOAT_HERO_SCALE_MULT = 0.94;
 
   private currentMapId: TownMapId = 'lake';
   private pendingSpawn: [number, number] | null = null;
@@ -448,20 +484,39 @@ export class WorldScene extends Phaser.Scene {
   private pendingDressSparkle = false;
   private sceneAlive = false;
   private remotePlayers = new Map<string, RemotePlayerActor>();
-  private readonly CHIBI_SCALE = 0.146;
+  private readonly CHIBI_SCALE = 0.146 * (192 / SHEET_FRAME_W);
   private readonly STATIC_CHIBI_SCALE = 0.073;
+  private readonly MAX_REMOTE_DYNAMIC_SHEETS = 10;
   private lookKey = '';
   private paused = false;
   private stats = playerStats(game());
 
-  // Click / giữ chuột để di chuyển mượt mà kèm vòng tròn đánh dấu aqua-cyan
-  private walkTarget: { x: number; y: number } | null = null;
+  // Tìm đường ngắn nhất (A* 8 hướng + làm mượt LOS) khi click/chạm, click tương tác & nhấn giữ kéo lái mượt mà
+  private walkTarget: Point2D | null = null;
+  private walkPath: Point2D[] = [];
+  private walkPathIdx = 0;
+  private walkGoalRaw: Point2D | null = null;
+  private walkReachedExact = true;
+  private walkPathSprint = false;
+  private walkRepathCount = 0;
+  private pendingInteract: Interactable | null = null;
+  private pendingInteractDist = 26;
+  private pendingFaceTarget: Point2D | null = null;
+  private lastClickWalkAt = 0;
+  private lastClickWalkPos: Point2D = { x: 0, y: 0 };
+  private lastHoldPathAt = 0;
+  private landNavGrid: PathfindGrid | null = null;
+  private boatNavGrid: PathfindGrid | null = null;
   private pointerHeld = false;
   private walkPointerId: number | null = null;
+  private holdPointer: Phaser.Input.Pointer | null = null;
+  private pointerDownAt = 0;
+  private pointerDownScreen = { x: 0, y: 0 };
+  private pointerDragged = false;
   private walkBlockedMs = 0;
   private walkLastPos = { x: 0, y: 0 };
   private walkMarkerGfx!: Phaser.GameObjects.Graphics;
-  private walkMarkerRings: { x: number; y: number; born: number }[] = [];
+  private walkMarkerRings: { x: number; y: number; born: number; color?: number }[] = [];
   private lastHoldRingAt = 0;
 
   private interactables: Interactable[] = [];
@@ -505,9 +560,10 @@ export class WorldScene extends Phaser.Scene {
   private timedExpiredPending = false;
   private lastTimedCheckAt = 0;
 
-  // Điểm Sủi Bọt Cá Hiếm động trên mặt nước (live Water Hotspots)
+  // Điểm Sủi Bọt Cá Hiếm ven bờ & Vùng Cá Hiếm Ngoài Khơi dành cho thuyền (live Water Hotspots)
   private hotspotGfx!: Phaser.GameObjects.Graphics;
   private hotspotCandidates: { tx: number; ty: number; x: number; y: number; zoneId: number }[] = [];
+  private deepHotspotCandidates: { tx: number; ty: number; x: number; y: number; zoneId: number }[] = [];
   private hotspots: WaterHotspot[] = [];
   private hotspotSeq = 0;
   private activeCastHotspotId: number | null = null;
@@ -539,7 +595,13 @@ export class WorldScene extends Phaser.Scene {
   private groundLightPool: Phaser.GameObjects.Image[] = [];
   private nightNow = false;
   private rainNow = false;
+  private weatherNow: WeatherId = 'clear';
+  private lastAnnouncedWeatherKey = '';
+  private nextStormFlashAt = 0;
   private rain!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private weatherWindFx: Phaser.GameObjects.Particles.ParticleEmitter | null = null;
+  private weatherFogRect: Phaser.GameObjects.Rectangle | null = null;
+  private stormFlashRect: Phaser.GameObjects.Rectangle | null = null;
   private fireflies!: Phaser.GameObjects.Particles.ParticleEmitter;
   private zonePetals!: Phaser.GameObjects.Particles.ParticleEmitter;
   private zoneSnow!: Phaser.GameObjects.Particles.ParticleEmitter;
@@ -562,22 +624,14 @@ export class WorldScene extends Phaser.Scene {
   private sunsetSparkles: Phaser.GameObjects.Particles.ParticleEmitter | null = null;
   private starfallMotes: Phaser.GameObjects.Particles.ParticleEmitter | null = null;
   private starfallWisps: Phaser.GameObjects.Particles.ParticleEmitter | null = null;
-  private totemStarMotes: Phaser.GameObjects.Particles.ParticleEmitter | null = null;
-  private totemMutationMotes: Phaser.GameObjects.Particles.ParticleEmitter | null = null;
-  private activeTotemId: WeatherTotemId | null = null;
   private seasonFx: Record<'petal' | 'sparkle' | 'leaf' | 'snow', Phaser.GameObjects.Particles.ParticleEmitter> = {} as never;
 
-  // Phase 4: Biểu cảm/Chat nổi, Lửa Trại tự nhóm, Phao Lồng Cua, Radar Thuyền & Rương Chìm, Chế Độ Chụp Ảnh Live
+  // Phase 4: Biểu cảm/Chat nổi, Lửa Trại tự nhóm, Phao Lồng Cua, Lưới Kéo Thuyền, Chế Độ Chụp Ảnh Live
   private heroEmoteBubble: Phaser.GameObjects.Text | null = null;
   private lastRealtimeBroadcastAt = 0;
   private lastBroadcastPos = { x: 0, y: 0, dir: 'down' as Dir };
   private playerCampfires: PlayerCampfire[] = [];
   private crabBuoys = new Map<string, CrabBuoyActor>();
-  private sonarGfx!: Phaser.GameObjects.Graphics;
-  private sonarWaves: SonarWave[] = [];
-  private sunkenChests: SunkenChestActor[] = [];
-  private sunkenChestSeq = 0;
-  private lastSonarAt = -9999;
   private lastTrawlAt = 0;
   private photoModeActive = false;
   private photoModeZoom = 1.0;
@@ -616,6 +670,7 @@ export class WorldScene extends Phaser.Scene {
   private nameTag!: Phaser.GameObjects.Text;
   private titleTag!: Phaser.GameObjects.Text;
   private tagMythic = false;
+  private tagStyle: TitleStyleId | null = null;
   private tagHueAt = 0;
   private tagKey = '';
 
@@ -665,7 +720,10 @@ export class WorldScene extends Phaser.Scene {
     // Đặt lại sạch toàn bộ tham chiếu cũ khi khởi động lại Scene sang bản đồ mới
     this.inBoat = false;
     this.boatSprite = null;
+    this.boatFrontSprite = null;
+    this.boatOarSprite = null;
     this.boatShadow = null;
+    this.boatRowPhase = 0;
     this.solid = [];
     this.boatSolid = [];
     this.waterTiles = [];
@@ -696,7 +754,37 @@ export class WorldScene extends Phaser.Scene {
     this.tagKey = '';
     this.paused = false;
     this.walkTarget = null;
+    this.walkPath = [];
+    this.walkPathIdx = 0;
+    this.walkGoalRaw = null;
+    this.walkReachedExact = true;
+    this.walkPathSprint = false;
+    this.walkRepathCount = 0;
+    this.pendingInteract = null;
+    this.pendingInteractDist = 26;
+    this.pendingFaceTarget = null;
+    this.lastClickWalkAt = 0;
+    this.lastClickWalkPos = { x: 0, y: 0 };
+    this.lastHoldPathAt = 0;
+    this.landNavGrid = null;
+    this.boatNavGrid = null;
+    this.propColliders = null;
+    this.playerPropCollider = null;
+    this.landObstacleRects = [];
+    this.landObstacleIndex = null;
+    this.boatObstacleRects = [];
+    this.boatObstacleIndex = null;
+    this.boatHullClearFn = null;
+    this.boardedMooredIndex = -1;
+    this.mooredBoatVisuals = [];
+    worldInfo.walkPath = undefined;
+    worldInfo.walkPathExact = true;
     this.pointerHeld = false;
+    this.walkPointerId = null;
+    this.holdPointer = null;
+    this.pointerDownAt = 0;
+    this.pointerDownScreen = { x: 0, y: 0 };
+    this.pointerDragged = false;
     this.walkBlockedMs = 0;
     this.walkLastPos = { x: 0, y: 0 };
     this.walkMarkerRings = [];
@@ -741,6 +829,7 @@ export class WorldScene extends Phaser.Scene {
     this.timedExpiredPending = false;
     this.lastTimedCheckAt = 0;
     this.hotspotCandidates = [];
+    this.deepHotspotCandidates = [];
     this.hotspots = [];
     this.activeCastHotspotId = null;
     this.shootingStars = [];
@@ -750,16 +839,12 @@ export class WorldScene extends Phaser.Scene {
     this.lastBroadcastPos = { x: 0, y: 0, dir: 'down' };
     this.playerCampfires = [];
     this.crabBuoys.clear();
-    this.sonarWaves = [];
-    this.sunkenChests = [];
-    this.lastSonarAt = -9999;
     this.lastTrawlAt = 0;
     this.photoModeActive = false;
     this.photoModeZoom = 1.0;
     this.photoModePose = 'idle';
     this.photoModeHideUi = false;
     this.savedPrePhotoZoom = null;
-    this.activeTotemId = null;
     this.seaBossCycleId = '';
     this.seaBossSpot = null;
     this.seaBossSilhouette = null;
@@ -777,6 +862,7 @@ export class WorldScene extends Phaser.Scene {
     this.lastWakeSparkAt = 0;
     this.blessingTimers = [];
     worldInfo.hotspot = false;
+    worldInfo.deepHotspot = false;
     worldInfo.nearCampfire = false;
     worldInfo.onBoat = false;
     worldInfo.nearbyPeers = 0;
@@ -813,8 +899,11 @@ export class WorldScene extends Phaser.Scene {
     this.sunsetSparkles = null;
     this.starfallMotes = null;
     this.starfallWisps = null;
-    this.totemStarMotes = null;
-    this.totemMutationMotes = null;
+    this.weatherWindFx = null;
+    this.weatherFogRect = null;
+    this.stormFlashRect = null;
+    this.lastAnnouncedWeatherKey = '';
+    this.nextStormFlashAt = 0;
     this.seasonFx = {} as never;
     this.nightNow = false;
     this.rainNow = false;
@@ -930,6 +1019,8 @@ export class WorldScene extends Phaser.Scene {
     reg('cast', ['cast_back', 'cast_fwd'], 5, 0);
     reg('idle_up', ['idle_up_0', 'idle_up_1'], 2.4, -1);
     reg('walk_up', ['walk_up_0', 'walk_up_1', 'walk_up_2', 'walk_up_3', 'walk_up_4', 'walk_up_5'], 9, -1);
+    reg('boat', ['boat_0', 'boat_1'], 2.2, -1);
+    reg('boat_up', ['boat_up_0', 'boat_up_1'], 2.2, -1);
     return created;
   }
 
@@ -1007,7 +1098,8 @@ export class WorldScene extends Phaser.Scene {
     }
     trackedDynamicDollTextures.add(texKey);
     SHEET_FRAME_NAMES.forEach((name, i) => {
-      tex.add(name, 0, i * SHEET_FRAME_W, 0, SHEET_FRAME_W, SHEET_FRAME_H);
+      const r = sheetFrameRect(i);
+      tex.add(name, 0, r.x, r.y, r.w, r.h);
     });
     tex.setFilter(Phaser.Textures.FilterMode.LINEAR);
     tex.refresh();
@@ -1015,7 +1107,7 @@ export class WorldScene extends Phaser.Scene {
     return { texKey, animPrefix, animKeys, sig };
   }
 
-  /** Nướng spritesheet 26 khung 4 hướng (192×240, gồm walk mặt trước, walk_side ngang & idle_up/walk_up sau lưng) cho NPC & dân làng */
+  /** Nướng spritesheet 26 khung 4 hướng dạng lưới 2D (576×600px — giảm 71% VRAM & an toàn GPU <1024px) cho NPC & dân làng */
   private buildChibiSheets() {
     for (const id of ALL_CHIBI_IDS) {
       const rawKey = `chibi_${id}`;
@@ -1033,7 +1125,8 @@ export class WorldScene extends Phaser.Scene {
         const tex = this.textures.addCanvas(sheetKey, cv);
         if (tex) {
           SHEET_FRAME_NAMES.forEach((name, i) => {
-            tex.add(name, 0, i * SHEET_FRAME_W, 0, SHEET_FRAME_W, SHEET_FRAME_H);
+            const r = sheetFrameRect(i);
+            tex.add(name, 0, r.x, r.y, r.w, r.h);
           });
           tex.setFilter(Phaser.Textures.FilterMode.LINEAR);
           tex.refresh();
@@ -1132,6 +1225,7 @@ export class WorldScene extends Phaser.Scene {
       this.waterSet.add(y * MAP_W + x);
       this.waterTiles.push({ x, y, base: waterBaseTile(w.ground[y][x]) });
     }
+    this.rebuildNavGrids();
 
     // Khởi tạo ánh sáng & danh sách điểm phát sáng theo bảng màu từng thế giới + dò mặt nước 4 hướng để phản chiếu đèn!
     const mapIdNow = this.currentMapId;
@@ -1173,9 +1267,14 @@ export class WorldScene extends Phaser.Scene {
     this.cottageLights = [];
     this.glows = [...w.glows];
 
-    // 1. Nền địa hình vẽ tay hữu cơ liền mạch 2× HD (đường bờ uốn cong mềm mại, không chia ô gạch vuông!)
+    // 1. Nền địa hình vẽ tay hữu cơ liền mạch (zero canvas cũ trước khi xóa texture để giải phóng ngay VRAM/RAM!)
     if (this.textures.exists('organic_terrain')) {
+      const oldSrc = this.textures.get('organic_terrain')?.getSourceImage() as HTMLCanvasElement | undefined;
       this.textures.remove('organic_terrain');
+      if (oldSrc && typeof (oldSrc as HTMLCanvasElement).getContext === 'function') {
+        oldSrc.width = 0;
+        oldSrc.height = 0;
+      }
     }
     const terrainCanvas = renderOrganicTerrainCanvas(w);
     const terrainTex = this.textures.addCanvas('organic_terrain', terrainCanvas);
@@ -1187,7 +1286,9 @@ export class WorldScene extends Phaser.Scene {
       .setDepth(-1000);
 
     // 2. Tilemap va chạm vật lý 16×16 (ẩn hoàn toàn, chỉ dùng cho Arcade Physics)
+    this.collideMap?.destroy();
     const cmap = this.make.tilemap({ data: w.solid.map((r) => r.map((s) => (s ? 0 : -1))), tileWidth: T, tileHeight: T });
+    this.collideMap = cmap;
     this.collideLayer = cmap.createLayer(0, cmap.addTilesetImage('solid_tile', 'solid_tile', T, T, 0, 0)!, 0, 0)!.setVisible(false);
     this.collideLayer.setCollision(0);
     this.physics.world.setBounds(0, 0, MAP_W * T, MAP_H * T);
@@ -1202,7 +1303,6 @@ export class WorldScene extends Phaser.Scene {
     this.fishShadowGfx = this.add.graphics().setDepth(-640);
     this.hotspotGfx = this.add.graphics().setDepth(-628);
     this.phase7Gfx = this.add.graphics().setDepth(-624);
-    this.sonarGfx = this.add.graphics().setDepth(-622).setBlendMode(Phaser.BlendModes.ADD);
     this.boatWakeGfx = this.add.graphics().setDepth(-610);
     this.walkMarkerGfx = this.add.graphics().setDepth(-480);
     this.createFishShadows();
@@ -1847,41 +1947,6 @@ export class WorldScene extends Phaser.Scene {
         this.addWindSway(rd, 2.0, 1900, 3000);
         continue;
       }
-      if (p.tex === 'waystone') {
-        this.addContactShadow(p.x, p.y + 1, 18, 6, -540, 0.56, true);
-        const ws = this.add.image(p.x, p.y, 'waystone').setOrigin(0.5, 1).setDepth(p.y);
-        const runeCol = isStarfallMap
-          ? 0xa78bfa
-          : isSunsetMap
-            ? 0xfdba74
-            : isAuroraMap
-              ? 0x34d399
-              : isLanternMap
-                ? 0xfbbf24
-                : isCoralMap
-                  ? 0x2dd4bf
-                  : 0x38bdf8;
-        const wsHalo = this.add
-          .image(p.x, p.y - 14, 'light')
-          .setBlendMode(Phaser.BlendModes.ADD)
-          .setTint(runeCol)
-          .setDisplaySize(28, 28)
-          .setAlpha(0.22)
-          .setDepth(p.y + 0.4);
-        this.addToChunk(ws);
-        this.addToChunk(wsHalo);
-        this.tweens.add({
-          targets: wsHalo,
-          alpha: { from: 0.14, to: 0.34 },
-          scaleX: { from: wsHalo.scaleX * 0.92, to: wsHalo.scaleX * 1.12 },
-          scaleY: { from: wsHalo.scaleY * 0.92, to: wsHalo.scaleY * 1.12 },
-          duration: 1850 + Math.random() * 500,
-          yoyo: true,
-          repeat: -1,
-          ease: 'Sine.easeInOut',
-        });
-        continue;
-      }
       if (p.tex === 'sun_gate_arch') {
         const arch = this.add.image(p.x, p.y, 'sun_gate_arch').setOrigin(0.5, 0.92).setDepth(p.y);
         const halo = this.add
@@ -2075,29 +2140,19 @@ export class WorldScene extends Phaser.Scene {
       sfx.open();
       bus.emit('panel', id);
     };
-    on(['C'], openPanel('wardrobe'));
     on(['F'], () => {
-      if (this.paused || this.photoModeActive) return;
-      if (!this.fishGear) {
-        const nearSalvage = this.findNearestDriftingSalvage(this.player.x, this.footY(), 3.8 * T);
-        if (nearSalvage) {
-          this.collectDriftingSalvageNode(nearSalvage);
-          return;
-        }
+      if (this.paused || this.photoModeActive || this.fishGear) return;
+      const nearSalvage = this.findNearestDriftingSalvage(this.player.x, this.footY(), 3.8 * T);
+      if (nearSalvage) {
+        this.collectDriftingSalvageNode(nearSalvage);
       }
-      sfx.open();
-      bus.emit('panel', 'fishing');
     });
     on(['B'], openPanel('fishbag'));
     on(['M'], openPanel('map'));
     on(['R'], () => {
       if (this.paused || this.fishGear || this.photoModeActive) return;
-      if (this.inBoat) {
-        this.triggerBoatSonar();
-      } else {
-        sfx.open();
-        bus.emit('panel', 'fishrank');
-      }
+      sfx.open();
+      bus.emit('panel', 'fishrank');
     });
     on(['N'], openPanel('quests'));
     on(['G'], openPanel('giftcode'));
@@ -2112,6 +2167,7 @@ export class WorldScene extends Phaser.Scene {
     this.input.on('pointerdown', this.onWorldPointerDown, this);
     this.input.on('pointermove', this.onWorldPointerMove, this);
     this.input.on('pointerup', this.onWorldPointerUp, this);
+    this.input.on('pointerupoutside', this.onWorldPointerUp, this);
     this.input.on('gameout', this.onWorldPointerUp, this);
     const fadeRgb: [number, number, number] = isStarfallMap
       ? [10, 8, 30]
@@ -2194,7 +2250,6 @@ export class WorldScene extends Phaser.Scene {
           s.game.titles !== prev.game.titles ||
           s.game.hotbar !== prev.game.hotbar ||
           s.game.crabTraps !== prev.game.crabTraps ||
-          s.game.activeTotem !== prev.game.activeTotem ||
           s.game.seaBoss !== prev.game.seaBoss ||
           s.game.goldenSpotBuff !== prev.game.goldenSpotBuff ||
           s.game.boats !== prev.game.boats ||
@@ -2206,9 +2261,13 @@ export class WorldScene extends Phaser.Scene {
       useOnline.subscribe((s, prev) => {
         if (!this.sceneAlive) return;
         if (s.peers !== prev.peers || s.party !== prev.party) {
-          this.syncRemotePlayers(s.peers);
-          if (s.party !== prev.party) {
-            this.pushRealtimeStateNow(true, true);
+          try {
+            this.syncRemotePlayers(s.peers);
+            if (s.party !== prev.party) {
+              this.pushRealtimeStateNow(true, true);
+            }
+          } catch (e) {
+            if (import.meta.env.DEV) console.warn('[WorldScene] Lỗi đồng bộ người chơi trực tuyến:', e);
           }
         }
       }),
@@ -2293,10 +2352,6 @@ export class WorldScene extends Phaser.Scene {
           ease: 'Cubic.easeOut',
           onComplete: () => pop.destroy(),
         });
-      }),
-      bus.on('sonar', () => {
-        if (!this.sceneAlive || this.paused || this.fishGear || this.photoModeActive) return;
-        this.triggerBoatSonar();
       }),
       bus.on('boat_toggle', () => {
         if (!this.sceneAlive || this.paused || this.fishGear || this.photoModeActive) return;
@@ -2470,6 +2525,14 @@ export class WorldScene extends Phaser.Scene {
         if (!this.sceneAlive) return;
         this.handleWorldEventTeleport(payload);
       }),
+      bus.on('walk_to', ({ tx, ty, sprint }) => {
+        if (!this.sceneAlive || this.paused || this.fishGear || this.photoModeActive || this.switchingMap) return;
+        this.navigateToWorldPoint(tx * T + T * 0.5, ty * T + T * 0.5, {
+          spawnRing: true,
+          sprint: Boolean(sprint),
+        });
+        sfx.click();
+      }),
       bus.on('room_blessing_fx', (payload) => {
         if (!this.sceneAlive) return;
         this.playRoomBlessingFx(payload.kind, payload.hostName, payload.mapId);
@@ -2491,13 +2554,13 @@ export class WorldScene extends Phaser.Scene {
       this.input.off('pointerdown', this.onWorldPointerDown, this);
       this.input.off('pointermove', this.onWorldPointerMove, this);
       this.input.off('pointerup', this.onWorldPointerUp, this);
+      this.input.off('pointerupoutside', this.onWorldPointerUp, this);
       this.input.off('gameout', this.onWorldPointerUp, this);
       this.fishJumpTimer?.remove(false);
       this.fishJumpTimer = null;
       this.clearAllRemotePlayers();
       this.clearAllPlayerCampfires();
       this.clearAllCrabBuoys();
-      this.clearAllSunkenChests();
       this.clearPhase7WorldEntities();
       for (const tm of this.blessingTimers) tm.remove(false);
       this.blessingTimers = [];
@@ -2530,6 +2593,24 @@ export class WorldScene extends Phaser.Scene {
         this.heroDollAnimPrefix = '';
         this.heroDollAnims = [];
         this.heroDollSig = '';
+      }
+      this.destroyPropColliders();
+      this.landObstacleRects = [];
+      this.landObstacleIndex = null;
+      this.boatObstacleRects = [];
+      this.boatObstacleIndex = null;
+      this.boatHullClearFn = null;
+      this.boardedMooredIndex = -1;
+      this.mooredBoatVisuals = [];
+      this.collideMap?.destroy();
+      this.collideMap = undefined;
+      if (this.textures.exists('organic_terrain')) {
+        const oldTerrain = this.textures.get('organic_terrain')?.getSourceImage() as HTMLCanvasElement | undefined;
+        this.textures.remove('organic_terrain');
+        if (oldTerrain && typeof (oldTerrain as HTMLCanvasElement).getContext === 'function') {
+          oldTerrain.width = 0;
+          oldTerrain.height = 0;
+        }
       }
     };
     this.events.once('shutdown', cleanup);
@@ -3812,6 +3893,36 @@ export class WorldScene extends Phaser.Scene {
         this.addContactShadow(cx, by + 1, 38, 12, -540, 0.68);
         this.scaleToWidth(this.add.image(cx, by, 'w_board'), 42).setOrigin(0.5, 0.94).setDepth(by);
         usedStudioCottage = true;
+      } else if (s.tex === 'b_market' || s.tex === 'b_gacha' || s.tex === 'b_enchant' || s.tex === 'b_workshop') {
+        const targetW = s.tex === 'b_workshop' ? 70 : s.tex === 'b_market' ? 68 : 66;
+        this.addContactShadow(cx, by + 2, targetW * 1.06, 18, -540, 0.75);
+        this.scaleToWidth(this.add.image(cx, by, s.tex), targetW).setOrigin(0.5, 0.94).setDepth(by);
+        const glowTint =
+          s.tex === 'b_enchant'
+            ? 0xc084fc
+            : s.tex === 'b_gacha'
+              ? 0xfde047
+              : s.tex === 'b_workshop'
+                ? 0xfb923c
+                : 0x67e8f9;
+        const shopGlow = this.add
+          .image(cx, by - 18, 'light')
+          .setBlendMode(Phaser.BlendModes.ADD)
+          .setTint(glowTint)
+          .setDisplaySize(54, 32)
+          .setAlpha(s.tex === 'b_enchant' ? 0.22 : 0.14)
+          .setDepth(by + 0.4);
+        this.tweens.add({
+          targets: shopGlow,
+          alpha: { from: s.tex === 'b_enchant' ? 0.15 : 0.09, to: s.tex === 'b_enchant' ? 0.28 : 0.19 },
+          duration: 2100 + Math.round(cx % 500),
+          yoyo: true,
+          repeat: -1,
+          ease: 'Sine.easeInOut',
+        });
+        this.cottageLights.push([cx, by - 14]);
+        this.glows.push({ x: cx, y: by - 18, color: glowTint, radius: 38 });
+        usedStudioCottage = true;
       } else {
         this.addContactShadow(cx, by + 1, s.tw * T * 1.05, 16, -540, 0.7);
         this.add.image(cx, by, s.tex).setOrigin(0.5, 1).setDepth(by);
@@ -3825,6 +3936,34 @@ export class WorldScene extends Phaser.Scene {
             .setDepth(90002);
           this.nightWindows.push(r);
         }
+      }
+      // Biển tên siêu gọn phía trên cửa hàng để người chơi nhìn 1 giây biết ngay từng tiệm bán gì
+      const SHOP_SIGN_LABEL: Partial<Record<string, { text: string; color: string }>> = {
+        fishmarket: { text: '🐟 Chợ Cá', color: '#67e8f9' },
+        fishing: { text: '🪱 Tiệm Mồi', color: '#fde68a' },
+        gachashop: { text: '🎁 Hộp Báu & Sò', color: '#fcd34d' },
+        enchantshop: { text: '🔮 Phù Phép', color: '#d8b4fe' },
+        wardrobe: { text: '👗 Thời Trang', color: '#fbcfe8' },
+        rodshop: { text: '⚒️ Luyện Cần', color: '#fdba74' },
+        quests: { text: '📜 Nhiệm Vụ', color: '#93c5fd' },
+        fishrank: { text: '🏆 Vinh Danh', color: '#fde047' },
+      };
+      const signMeta = SHOP_SIGN_LABEL[s.panel];
+      if (signMeta) {
+        const extraLift = s.tex === 'b_fish' || s.tex === 'b_fashion' ? 14 : 4;
+        const signY = by - (s.th * T + extraLift);
+        this.add
+          .text(cx, signY, signMeta.text, {
+            fontFamily: 'system-ui, "Segoe UI", sans-serif',
+            fontSize: '4.4px',
+            fontStyle: 'bold',
+            color: signMeta.color,
+            backgroundColor: '#071728d6',
+            padding: { x: 3.2, y: 1.4 },
+            resolution: 4,
+          })
+          .setOrigin(0.5, 1)
+          .setDepth(by + 2);
       }
       this.interactables.push({
         x: s.door[0] * T,
@@ -3858,44 +3997,7 @@ export class WorldScene extends Phaser.Scene {
   }
 
   private createWaypoints() {
-    const isHarbor = (id: string) =>
-      id === 'wp_village' ||
-      id === 'wp_coral_harbor' ||
-      id === 'wp_lantern_harbor' ||
-      id === 'wp_aurora_harbor' ||
-      id === 'wp_sunset_harbor' ||
-      id === 'wp_starfall_harbor';
-    for (const w of this.m.waypoints) {
-      const wx = w.x * T;
-      const wy = w.y * T;
-      this.interactables.push({
-        x: wx,
-        y: wy,
-        r: 15,
-        label: () => (this.castTarget && !this.inBoat ? null : `🔮 Dịch chuyển · ${w.name}`),
-        run: () => {
-          sfx.open();
-          bus.emit('panel', 'map');
-        },
-      });
-      // Nhãn địa danh tinh tế hiện mượt khi ngư thủ bước gần tới điểm dịch chuyển
-      const zoneDef = ZONE_BY_ID[w.zoneId];
-      const badgeTitle = isHarbor(w.id) ? `${w.icon} ${w.name}` : `${w.icon} V${w.zoneId} · ${w.name}`;
-      const txt = this.add
-        .text(wx, wy - 20, badgeTitle, {
-          fontFamily: TEXT_FONT,
-          fontSize: '4.4px',
-          fontStyle: 'bold',
-          color: zoneDef?.color ?? '#e0faff',
-          backgroundColor: '#071728cc',
-          padding: { x: 3.2, y: 1.4 },
-          resolution: 4,
-        })
-        .setOrigin(0.5, 1)
-        .setDepth(98800)
-        .setAlpha(0);
-      this.waystoneBadges.push({ x: wx, y: wy, text: txt });
-    }
+    // Đã gỡ bỏ hoàn toàn các Tháp / Đá Dịch Chuyển trên bản đồ theo yêu cầu (bản đồ [M] vẫn hoạt động bình thường).
   }
 
   private createNpcs() {
@@ -4060,6 +4162,9 @@ export class WorldScene extends Phaser.Scene {
         }
         const nearHotspot = this.findHotspotNearCast(this.castTarget);
         if (nearHotspot) {
+          if (nearHotspot.kind === 'deep') {
+            return '✨🐟 Quăng vào Vùng Cá Hiếm Ngoài Khơi (+38%)!';
+          }
           return this.inBoat && this.findAdjacentLandTile()
             ? '✨ Quăng vào Điểm Cá Hiếm! · [V] Lên bờ'
             : '✨ Quăng vào Điểm Sủi Bọt Cá Hiếm!';
@@ -4077,6 +4182,7 @@ export class WorldScene extends Phaser.Scene {
   private createLakeLife() {
     const life = this.m.lakeLife;
     const hasStudioBoat = this.textures.exists('w_boat');
+    this.mooredBoatVisuals = [];
     for (const b of life.moored) {
       const bx = b.x * T;
       const by = b.y * T;
@@ -4084,6 +4190,7 @@ export class WorldScene extends Phaser.Scene {
       const img = hasStudioBoat
         ? this.scaleToWidth(this.add.image(bx, by, 'w_boat'), 40).setOrigin(0.5, 0.72).setDepth(by).setFlipX(!!b.flip)
         : this.add.image(bx, by, 'boat_moored').setOrigin(0.5, 0.8).setDepth(by).setFlipX(!!b.flip);
+      this.mooredBoatVisuals.push({ img, sh });
       const dur = 1650 + Math.random() * 650;
       const delay = Math.floor(Math.random() * dur);
       this.tweens.add({
@@ -4109,8 +4216,12 @@ export class WorldScene extends Phaser.Scene {
       this.interactables.push({
         x: bx,
         y: by,
-        r: 34,
-        label: () => (this.inBoat || this.fishGear ? null : '⛵ Lên thuyền chèo ra hồ'),
+        r: 36,
+        label: () => {
+          if (this.inBoat || this.fishGear) return null;
+          const eq = getEquippedBoat(game());
+          return `${eq.emoji} Hạ thủy ${eq.shortName} [V]`;
+        },
         run: () => this.boardBoat(bx, by),
       });
     }
@@ -4181,84 +4292,264 @@ export class WorldScene extends Phaser.Scene {
   }
 
   private scheduleNextFishJump() {
-    this.fishJumpTimer = this.time.delayedCall(Phaser.Math.Between(3000, 6000), () => {
+    this.fishJumpTimer = this.time.delayedCall(Phaser.Math.Between(1600, 3400), () => {
       this.fishJump();
       this.scheduleNextFishJump();
     });
   }
 
-  private fishJump() {
-    if (this.paused) return;
-    const v = this.cameras.main.worldView;
-    for (let i = 0; i < 24; i++) {
-      const tx = Math.floor((v.x + Math.random() * v.width) / T);
-      const ty = Math.floor((v.y + Math.random() * v.height) / T);
-      if (!this.isOpenBoatWater(tx, ty) || !this.isWater(tx + 1, ty) || !this.isWater(tx, ty + 1)) continue;
-      const x = tx * T + 8;
-      const y = ty * T + 10;
-      const jumpZone = detectFishingZone(this.m.info.id, tx, ty).id;
-      const isFrenzyJump = this.frenzyZoneId > 0 && jumpZone === this.frenzyZoneId;
-      const dir = Math.random() < 0.5 ? -1 : 1;
-      const span = 14 + Math.random() * 6;
-      const arcH = (isFrenzyJump ? 17 : 14) + Math.random() * 5;
-      const fishTint = isFrenzyJump
-        ? 0xfde047
-        : jumpZone === 9
-          ? 0xf0abfc
-          : jumpZone === 10
-            ? 0xfb7185
-            : jumpZone === 12
-              ? 0x6ee7b7
-              : jumpZone >= 15
-                ? 0x67e8f9
-                : 0xffffff;
-      const f = this.add.image(x, y, 'jumpfish').setDepth(y + 10).setFlipX(dir < 0).setScale(isFrenzyJump ? 1.1 : 0.95);
-      if (fishTint !== 0xffffff) f.setTint(fishTint);
+  private pickAmbientJumpFish(
+    mapId: TownMapId,
+    zoneId: number,
+    isFrenzy: boolean,
+  ): { tex: string; dropTint: number; rippleTint: number; glowTint?: number; giantChance: number } {
+    if (isFrenzy) {
+      return { tex: 'jumpfish_koi', dropTint: 0xfde047, rippleTint: 0xfef08a, glowTint: 0xfde047, giantChance: 0.75 };
+    }
+    if (mapId === 'starfall_abyss') {
+      const tex = Math.random() < 0.72 ? 'jumpfish_starfall' : 'jumpfish_frost';
+      return { tex, dropTint: 0xc4b5fd, rippleTint: 0x67e8f9, glowTint: 0xa855f7, giantChance: 0.2 };
+    }
+    if (mapId === 'sunset_mirage') {
+      const tex = Math.random() < 0.7 ? 'jumpfish_sunset' : 'jumpfish_marlin';
+      return { tex, dropTint: 0xfdba74, rippleTint: 0xfef08a, glowTint: 0xfb923c, giantChance: 0.18 };
+    }
+    if (mapId === 'aurora_fjord') {
+      const tex = Math.random() < 0.75 ? 'jumpfish_frost' : 'jumpfish_marlin';
+      return { tex, dropTint: 0x6ee7b7, rippleTint: 0x67e8f9, glowTint: 0x34d399, giantChance: 0.18 };
+    }
+    if (mapId === 'lantern_town') {
+      const tex = Math.random() < 0.65 ? 'jumpfish_koi' : 'jumpfish_carp';
+      return { tex, dropTint: 0xfde047, rippleTint: 0xfcd34d, glowTint: 0xfbbf24, giantChance: 0.16 };
+    }
+    if (mapId === 'coral_island') {
+      if (zoneId === 10) {
+        return { tex: 'jumpfish_lava', dropTint: 0xfb923c, rippleTint: 0xfda4af, glowTint: 0xf97316, giantChance: 0.22 };
+      }
+      const tex = Math.random() < 0.45 ? 'jumpfish_marlin' : 'jumpfish_reef';
+      return { tex, dropTint: 0xa5f3fc, rippleTint: 0x5eead4, giantChance: 0.16 };
+    }
+    // Map #1: lake (Vịnh Thanh Bình) — đổi loài theo từng vịnh sinh thái
+    if (zoneId === 6) {
+      return { tex: 'jumpfish_frost', dropTint: 0xbae6fd, rippleTint: 0x67e8f9, glowTint: 0x7dd3fc, giantChance: 0.15 };
+    }
+    if (zoneId === 5) {
+      return { tex: 'jumpfish_reef', dropTint: 0xa5f3fc, rippleTint: 0x5eead4, giantChance: 0.14 };
+    }
+    if (zoneId === 4) {
+      return { tex: 'jumpfish_starfall', dropTint: 0x99f6e4, rippleTint: 0x5eead4, glowTint: 0x5eead4, giantChance: 0.15 };
+    }
+    const tex = zoneId === 2 || Math.random() < 0.45 ? 'jumpfish_koi' : zoneId === 3 && Math.random() < 0.35 ? 'jumpfish_marlin' : 'jumpfish_carp';
+    return { tex, dropTint: 0xe0f7ff, rippleTint: 0x7dd3fc, giantChance: 0.14 };
+  }
+
+  private spawnSingleFishBreach(
+    x: number,
+    y: number,
+    dir: number,
+    spec: { tex: string; dropTint: number; rippleTint: number; glowTint?: number },
+    isGiant: boolean,
+  ) {
+    const texKey = this.textures.exists(spec.tex) ? spec.tex : 'jumpfish';
+    const span = (isGiant ? 36 : 26) + Math.random() * 14;
+    const arcH = (isGiant ? 31 : 22) + Math.random() * 10;
+    const airMs = (isGiant ? 920 : 760) + Math.random() * 160;
+    const baseScale = texKey === 'jumpfish' ? (isGiant ? 1.5 : 1.15) : isGiant ? 1.24 : 0.92;
+
+    // Pha 1: Gợn sóng báo hiệu + bóng tối cá trồi từ đáy nước trước khi phóng lên!
+    const preRing = this.add
+      .image(x, y + 2, 'ripple')
+      .setTint(spec.rippleTint)
+      .setDepth(y - 2)
+      .setAlpha(0.55)
+      .setScale(0.22);
+    this.tweens.add({
+      targets: preRing,
+      scale: isGiant ? 1.25 : 0.95,
+      alpha: 0,
+      duration: 340,
+      onComplete: () => preRing.destroy(),
+    });
+
+    const shadow = this.add
+      .ellipse(x, y + 3, isGiant ? 16 : 11, isGiant ? 5 : 3.5, 0x062030, 0.38)
+      .setDepth(y - 1);
+
+    this.time.delayedCall(210, () => {
+      if (!this.scene?.isActive()) {
+        shadow.destroy();
+        return;
+      }
+
+      // Pha 2: Bọt nước & tia nước tung tóe khi cá phóng vọt khỏi mặt nước!
+      this.splash(x, y + 1, isGiant ? 7 : 5);
+      this.spawnArcWaterDroplets(x, y, dir, isGiant ? 6 : 4, spec.dropTint);
+      for (let r = 0; r < 2; r++) {
+        const rp = this.add
+          .image(x, y + 2, 'ripple')
+          .setTint(r === 0 ? spec.rippleTint : 0xffffff)
+          .setDepth(y - 1)
+          .setAlpha(0)
+          .setScale(0.28);
+        this.tweens.add({
+          targets: rp,
+          alpha: { from: 0.85 - r * 0.22, to: 0 },
+          scale: (isGiant ? 1.85 : 1.4) + r * 0.48,
+          duration: 760 + r * 200,
+          delay: r * 110,
+          onComplete: () => rp.destroy(),
+        });
+      }
+
+      // Pha 3: Đường bay parabol thực tế, đầu cá xoay theo đúng vector vận tốc + đuôi quẫy sống động
+      const f = this.add
+        .image(x, y, texKey)
+        .setDepth(y + 16)
+        .setScale(baseScale)
+        .setFlipY(dir < 0);
+      const aura =
+        isGiant || spec.glowTint
+          ? this.add
+              .image(x, y, 'light')
+              .setBlendMode(Phaser.BlendModes.ADD)
+              .setTint(spec.glowTint ?? 0xfde047)
+              .setDisplaySize(isGiant ? 34 : 22, isGiant ? 22 : 16)
+              .setAlpha(isGiant ? 0.42 : 0.22)
+              .setDepth(y + 15)
+          : null;
+
       let step = 0;
       this.tweens.addCounter({
         from: 0,
         to: 1,
-        duration: 680,
-        ease: 'Sine.easeInOut',
+        duration: airMs,
+        ease: 'Linear',
         onUpdate: (tw) => {
           const k = tw.getValue() ?? 0;
           const fx = x + span * dir * k;
-          const fy = y - Math.sin(k * Math.PI) * arcH;
-          f.setPosition(fx, fy).setAngle((-52 + k * 104) * dir);
-          if (++step % 5 === 0 && k > 0.1 && k < 0.9) {
+          const h = Math.sin(k * Math.PI);
+          const fy = y - h * arcH;
+          // Vector vận tốc tiếp tuyến thực tế của quỹ đạo parabol
+          const vx = span * dir;
+          const vy = -Math.cos(k * Math.PI) * Math.PI * arcH;
+          const angleDeg = Phaser.Math.RadToDeg(Math.atan2(vy, vx));
+          const wiggle = 1 + Math.sin(k * Math.PI * 5) * 0.06;
+
+          f.setPosition(fx, fy)
+            .setAngle(angleDeg)
+            .setScale(baseScale * wiggle, baseScale * (2 - wiggle))
+            .setAlpha(k < 0.08 ? k / 0.08 : k > 0.92 ? (1 - k) / 0.08 : 1);
+
+          // Bóng cá lướt song song trên mặt nước tạo chiều sâu 3D thật mắt
+          const shScale = Math.max(0.45, 1 - h * 0.48);
+          shadow.setPosition(fx, y + 3).setScale(shScale).setAlpha(0.38 * shScale);
+
+          if (aura) {
+            aura.setPosition(fx, fy).setAlpha((isGiant ? 0.44 : 0.24) * h);
+          }
+
+          // Giọt nước lấp lánh văng ra từ đuôi cá giữa không trung
+          if (++step % 4 === 0 && k > 0.1 && k < 0.88) {
             const dr = this.add
-              .image(fx, fy + 2, 'spark')
-              .setTint(isFrenzyJump ? 0xfde047 : 0xa5f3fc)
-              .setScale(isFrenzyJump ? 0.42 : 0.32)
-              .setAlpha(0.75)
-              .setDepth(y + 9);
-            this.tweens.add({ targets: dr, y: dr.y + 5, alpha: 0, scale: 0.08, duration: 280, onComplete: () => dr.destroy() });
+              .image(fx - dir * 3, fy + 2, 'spark')
+              .setTint(isGiant ? 0xfde047 : spec.dropTint)
+              .setScale(isGiant ? 0.46 : 0.34)
+              .setAlpha(0.82)
+              .setDepth(y + 14);
+            this.tweens.add({
+              targets: dr,
+              x: dr.x - dir * (3 + Math.random() * 4),
+              y: dr.y + 8 + Math.random() * 6,
+              alpha: 0,
+              scale: 0.06,
+              duration: 320,
+              ease: 'Quad.easeIn',
+              onComplete: () => dr.destroy(),
+            });
           }
         },
         onComplete: () => {
           f.destroy();
-          this.splash(x + span * dir, y + 1, 4);
+          aura?.destroy();
+          shadow.destroy();
+          // Pha 4: Lao xuống mặt nước bắn cột bọt & sóng đồng tâm lớn!
+          const landX = x + span * dir;
+          this.splash(landX, y + 1, isGiant ? 9 : 6);
+          this.spawnArcWaterDroplets(landX, y, -dir, isGiant ? 7 : 4, spec.dropTint);
+          for (let r = 0; r < 2; r++) {
+            const rp = this.add
+              .image(landX, y + 2, 'ripple')
+              .setTint(r === 0 ? 0xffffff : spec.rippleTint)
+              .setDepth(y - 1)
+              .setAlpha(0)
+              .setScale(0.32);
+            this.tweens.add({
+              targets: rp,
+              alpha: { from: 0.88 - r * 0.24, to: 0 },
+              scale: (isGiant ? 2.1 : 1.55) + r * 0.55,
+              duration: 840 + r * 220,
+              delay: r * 120,
+              onComplete: () => rp.destroy(),
+            });
+          }
         },
       });
-      this.splash(x, y + 1, 3);
-      for (const [at, delay] of [
-        [x, 0],
-        [x + span * dir, 640],
-      ] as const) {
-        for (let r = 0; r < 2; r++) {
-          const rp = this.add
-            .image(at, y + 2, 'ripple')
-            .setTint(isFrenzyJump ? 0xfde047 : r === 0 ? 0x67e8f9 : 0xe0f7ff)
-            .setDepth(y - 1)
-            .setAlpha(0)
-            .setScale(0.3);
-          this.tweens.add({
-            targets: rp,
-            alpha: { from: 0.82 - r * 0.2, to: 0 },
-            scale: 1.35 + r * 0.45,
-            duration: 720 + r * 180,
-            delay: delay + r * 110,
-            onComplete: () => rp.destroy(),
+    });
+  }
+
+  private spawnArcWaterDroplets(x: number, y: number, dir: number, count: number, tint: number) {
+    for (let i = 0; i < count; i++) {
+      const spX = (Math.random() - 0.5) * 20 + dir * (4 + Math.random() * 8);
+      const peakY = 8 + Math.random() * 12;
+      const dot = this.add
+        .circle(x, y, 1.05 + Math.random() * 0.85, i % 2 === 0 ? 0xffffff : tint, 0.9)
+        .setDepth(y + 15);
+      const dur = 340 + Math.random() * 180;
+      this.tweens.addCounter({
+        from: 0,
+        to: 1,
+        duration: dur,
+        onUpdate: (tw) => {
+          const k = tw.getValue() ?? 0;
+          dot.setPosition(x + spX * k, y - Math.sin(k * Math.PI) * peakY + k * 2).setAlpha(1 - k);
+        },
+        onComplete: () => dot.destroy(),
+      });
+    }
+  }
+
+  private fishJump() {
+    if (this.paused) return;
+    const v = this.cameras.main.worldView;
+    for (let i = 0; i < 28; i++) {
+      const tx = Math.floor((v.x + Math.random() * v.width) / T);
+      const ty = Math.floor((v.y + Math.random() * v.height) / T);
+      if (!this.isOpenBoatWater(tx, ty) || !this.isWater(tx + 1, ty) || !this.isWater(tx - 1, ty) || !this.isWater(tx, ty + 1)) {
+        continue;
+      }
+      const x = tx * T + 8;
+      const y = ty * T + 10;
+      const jumpZone = detectFishingZone(this.m.info.id, tx, ty).id;
+      const isFrenzyJump = this.frenzyZoneId > 0 && jumpZone === this.frenzyZoneId;
+      const spec = this.pickAmbientJumpFish(this.m.info.id, jumpZone, isFrenzyJump);
+      const dir = Math.random() < 0.5 ? -1 : 1;
+      const isGiant = Math.random() < spec.giantChance;
+      const schoolCount = !isGiant && Math.random() < 0.24 ? Phaser.Math.Between(2, 3) : 1;
+
+      for (let s = 0; s < schoolCount; s++) {
+        const ox = s * (8 + Math.random() * 8) * (Math.random() < 0.5 ? -1 : 1);
+        const oy = s * (4 + Math.random() * 6) * (Math.random() < 0.5 ? -1 : 1);
+        if (s === 0) {
+          this.spawnSingleFishBreach(x, y, dir, spec, isGiant);
+        } else {
+          this.time.delayedCall(s * Phaser.Math.Between(180, 260), () => {
+            if (!this.paused && this.scene?.isActive()) {
+              const stx = Math.floor((x + ox) / T);
+              const sty = Math.floor((y + oy) / T);
+              if (this.isOpenBoatWater(stx, sty)) {
+                this.spawnSingleFishBreach(x + ox, y + oy, dir, spec, false);
+              }
+            }
           });
         }
       }
@@ -4301,6 +4592,8 @@ export class WorldScene extends Phaser.Scene {
     if (animKey.endsWith('_walk_side')) return 'walk_side';
     if (animKey.endsWith('_walk_up')) return 'walk_up';
     if (animKey.endsWith('_idle_up')) return 'idle_up';
+    if (animKey.endsWith('_boat_up')) return 'boat_up';
+    if (animKey.endsWith('_boat')) return 'boat';
     if (animKey.endsWith('_walk')) return 'walk';
     if (animKey.endsWith('_idle')) return 'idle';
     if (animKey.endsWith('_reel')) return 'reel';
@@ -4316,6 +4609,11 @@ export class WorldScene extends Phaser.Scene {
     const key = `${prefix}_${suffix}`;
     if (this.anims.exists(key)) {
       this.player.anims.play(key, true);
+      return;
+    }
+    if (suffix === 'boat' || suffix === 'boat_up') {
+      const fallback = `${prefix}_${suffix === 'boat_up' ? 'idle_up' : 'idle'}`;
+      if (this.anims.exists(fallback)) this.player.anims.play(fallback, true);
       return;
     }
     if (suffix === 'walk_side' || suffix === 'walk_up' || suffix === 'idle_up') {
@@ -4342,8 +4640,8 @@ export class WorldScene extends Phaser.Scene {
   private getHeroHandPos(up: boolean, left: boolean): { x: number; y: number } {
     const p = this.player;
     const a = BASE_DOLL_ANCHORS[this.heroChibiId];
-    const oy = this.inBoat ? 0.86 : 0.945;
-    const sc = this.inBoat ? this.CHIBI_SCALE * 0.96 : this.CHIBI_SCALE;
+    const oy = this.inBoat ? this.BOAT_HERO_ORIGIN_Y : 0.945;
+    const sc = this.inBoat ? this.CHIBI_SCALE * this.BOAT_HERO_SCALE_MULT : this.CHIBI_SCALE;
     const drawW = SHEET_FRAME_W * 0.86;
     const drawH = drawW * (480 / 384);
     const groundY = SHEET_FRAME_H * 0.945;
@@ -4362,9 +4660,23 @@ export class WorldScene extends Phaser.Scene {
     return this.isChibiPlayer() ? this.player.y - 2 : this.player.y + 6;
   }
 
+  /** Tâm hộp va chạm thực tế dùng đồng bộ cho A* 8px, bám điểm nút & vẽ vệt dẫn đường */
+  private navCenter(): Point2D {
+    if (this.inBoat) {
+      return { x: this.player.x, y: this.footY() };
+    }
+    const body = this.player?.body;
+    if (body) {
+      return { x: body.center.x, y: body.center.y };
+    }
+    return { x: this.player.x, y: this.footY() };
+  }
+
   private applyChibiHitbox(originY = 0.945) {
     if (this.isChibiSheetPlayer()) {
-      this.player.body.setSize(62, 38).setOffset((SHEET_FRAME_W - 62) / 2, Math.round(SHEET_FRAME_H * originY) - 38);
+      const bw = Math.round(62 * (SHEET_FRAME_W / 192));
+      const bh = Math.round(38 * (SHEET_FRAME_H / 240));
+      this.player.body.setSize(bw, bh).setOffset((SHEET_FRAME_W - bw) / 2, Math.round(SHEET_FRAME_H * originY) - bh);
     } else {
       this.player.body.setSize(112, 68).setOffset((384 - 112) / 2, Math.round(480 * originY) - 68);
     }
@@ -4477,8 +4789,8 @@ export class WorldScene extends Phaser.Scene {
     const wasPaused = Boolean(this.player.anims?.isPaused);
     const prevTimeScale = this.player.anims?.timeScale ?? 1;
     const prevFlipX = this.player.flipX;
-    const oy = this.inBoat ? 0.86 : 0.945;
-    const baseSc = this.inBoat ? this.CHIBI_SCALE * 0.96 : this.CHIBI_SCALE;
+    const oy = this.inBoat ? this.BOAT_HERO_ORIGIN_Y : 0.945;
+    const baseSc = this.inBoat ? this.CHIBI_SCALE * this.BOAT_HERO_SCALE_MULT : this.CHIBI_SCALE;
 
     this.heroChibiId = chibiId;
     this.heroDollTexKey = handle.texKey;
@@ -4583,6 +4895,7 @@ export class WorldScene extends Phaser.Scene {
     }
     this.player.setCollideWorldBounds(true);
     this.playerCollider = this.physics.add.collider(this.player, this.collideLayer);
+    this.bindPlayerPropCollider();
     this.playerShadow =
       isChibi && this.textures.exists('soft_shadow')
         ? this.add.image(this.player.x, this.player.y + 1, 'soft_shadow').setDisplaySize(24.5, 8).setAlpha(0.76)
@@ -4650,7 +4963,9 @@ export class WorldScene extends Phaser.Scene {
     const lk = JSON.stringify(look);
     if (lk !== this.lookKey) {
       this.lookKey = lk;
-      renderHero(this, look);
+      if (this.player.texture.key === 'hero') {
+        renderHero(this, look);
+      }
     }
 
     const nextId = this.resolveLocalChibiId(look, g);
@@ -4678,6 +4993,19 @@ export class WorldScene extends Phaser.Scene {
     }
   }
 
+  private computeTitleTagTint(styleId: TitleStyleId | null, time: number): number {
+    if (!styleId || styleId === 'prism_mutation') {
+      const hue = ((time / 2400) % 1 + 1) % 1;
+      return (Phaser.Display.Color.HSVToRGB(hue, 0.55, 1) as Phaser.Types.Display.ColorObject).color;
+    }
+    const st = TITLE_STYLES[styleId];
+    const c1 = Phaser.Display.Color.HexStringToColor(st.textColor);
+    const c2 = Phaser.Display.Color.HexStringToColor(st.accent);
+    const step = Math.round((Math.sin(time / 540) * 0.5 + 0.5) * 100);
+    const mix = Phaser.Display.Color.Interpolate.ColorWithColor(c1, c2, 100, step);
+    return Phaser.Display.Color.GetColor(mix.r, mix.g, mix.b);
+  }
+
   private syncTags() {
     const g = game();
     const t = g.titles.active ? TITLE_BY_ID[g.titles.active] : null;
@@ -4685,11 +5013,22 @@ export class WorldScene extends Phaser.Scene {
     if (key === this.tagKey) return;
     this.tagKey = key;
     this.nameTag.setText(g.profile.name);
-    this.tagMythic = t?.tier === 'mythic';
+    if (!t) {
+      this.tagMythic = false;
+      this.tagStyle = null;
+      this.titleTag.setText('').clearTint();
+      return;
+    }
+    const st = getTitleStyle(t);
+    this.tagStyle = st.id;
+    this.tagMythic = Boolean(st.animatedTint);
+    const blur = t.tier === 'mythic' ? 5 : t.tier === 'legend' ? 4 : 2;
     this.titleTag
-      .setText(t ? (this.tagMythic ? `👑 ${t.name} 👑` : `« ${t.name} »`) : '')
-      .setColor(t ? TIER_COLOR[t.tier] : '#ffffff')
-      .setShadow(0, 0, t ? TIER_COLOR[t.tier] : '#000', t && (t.tier === 'legend' || this.tagMythic) ? 4 : 0, false, true);
+      .setText(`${st.prefix}${t.name}${st.suffix}`)
+      .setColor(this.tagMythic ? '#ffffff' : st.textColor)
+      .setStroke(st.worldStroke, 1.8)
+      .setShadow(0, 0, st.worldShadow, blur, false, true);
+    if (!this.tagMythic) this.titleTag.clearTint();
   }
 
   private syncCosmetics() {
@@ -4734,7 +5073,8 @@ export class WorldScene extends Phaser.Scene {
     const d = p.depth;
     const isChibi = this.isChibiPlayer();
     if (this.wingsImg.visible) {
-      const boatOffY = this.inBoat ? 2.5 : 0;
+      const boatBob = this.inBoat ? Math.sin(time / 230) * 1.25 : 0;
+      const boatOffY = this.inBoat ? 4.2 + boatBob : 0;
       const facingBack = this.facing === 'up' || this.moveDir === 'up';
       this.wingsImg
         .setPosition(p.x, isChibi ? p.y - 13.5 + boatOffY : p.y - 4)
@@ -4791,28 +5131,29 @@ export class WorldScene extends Phaser.Scene {
 
   // ---------------- Đồng bộ & dựng người chơi trực tuyến (Online / Remote Presence Paper-Doll)
 
-  private lookFromOnlineAppearance(app: OnlinePlayerAppearance): AvatarLook {
+  private lookFromOnlineAppearance(app?: Partial<OnlinePlayerAppearance> | null): AvatarLook {
+    const cos = app?.cosmetics;
     return lookOf({
-      chibiId: app.chibiId,
-      gender: app.gender,
-      skin: app.skin,
-      hair: app.hair,
-      hairStyle: (app.hairStyle || 'short') as HairStyle,
-      eyes: app.eyes,
-      eyeStyle: app.eyeStyle || 'sparkle',
-      cloth: app.cloth,
+      chibiId: app?.chibiId,
+      gender: app?.gender === 'f' ? 'f' : 'm',
+      skin: app?.skin ?? 1,
+      hair: app?.hair ?? 0,
+      hairStyle: (app?.hairStyle || 'short') as HairStyle,
+      eyes: app?.eyes ?? 0,
+      eyeStyle: app?.eyeStyle || 'sparkle',
+      cloth: app?.cloth ?? 0,
       armor: null,
       cosmetics: {
-        hat: app.cosmetics.hat,
-        top: app.cosmetics.top,
-        bottom: app.cosmetics.bottom,
-        shoes: app.cosmetics.shoes,
-        neck: app.cosmetics.neck,
-        ear: app.cosmetics.ear,
-        face: app.cosmetics.face,
-        back: app.cosmetics.back,
-        wings: app.cosmetics.wings,
-        pet: app.cosmetics.pet,
+        hat: cos?.hat ?? null,
+        top: cos?.top ?? null,
+        bottom: cos?.bottom ?? null,
+        shoes: cos?.shoes ?? null,
+        neck: cos?.neck ?? null,
+        ear: cos?.ear ?? null,
+        face: cos?.face ?? null,
+        back: cos?.back ?? null,
+        wings: cos?.wings ?? null,
+        pet: cos?.pet ?? null,
       },
     });
   }
@@ -4821,6 +5162,11 @@ export class WorldScene extends Phaser.Scene {
     const key = `${actor.animPrefix}_${suffix}`;
     if (this.anims.exists(key)) {
       actor.sprite.anims.play(key, true);
+      return;
+    }
+    if (suffix === 'boat' || suffix === 'boat_up') {
+      const fallback = `${actor.animPrefix}_${suffix === 'boat_up' ? 'idle_up' : 'idle'}`;
+      if (this.anims.exists(fallback)) actor.sprite.anims.play(fallback, true);
       return;
     }
     if (suffix === 'walk_side' || suffix === 'walk_up' || suffix === 'idle_up') {
@@ -4857,9 +5203,20 @@ export class WorldScene extends Phaser.Scene {
     actor.sprite.anims.stop();
     actor.sprite
       .setTexture(handle.texKey, safeFrame)
-      .setOrigin(0.5, actor.inBoat ? 0.86 : 0.945)
-      .setScale(actor.inBoat ? this.CHIBI_SCALE * 0.96 : this.CHIBI_SCALE);
-    this.playRemoteAnim(actor, actor.moving && !actor.inBoat ? this.walkAnimForDir(actor.facing) : actor.facing === 'up' ? 'idle_up' : 'idle');
+      .setOrigin(0.5, actor.inBoat ? this.BOAT_HERO_ORIGIN_Y : 0.945)
+      .setScale(actor.inBoat ? this.CHIBI_SCALE * this.BOAT_HERO_SCALE_MULT : this.CHIBI_SCALE);
+    this.playRemoteAnim(
+      actor,
+      actor.inBoat
+        ? actor.facing === 'up'
+          ? 'boat_up'
+          : 'boat'
+        : actor.moving
+          ? this.walkAnimForDir(actor.facing)
+          : actor.facing === 'up'
+            ? 'idle_up'
+            : 'idle',
+    );
 
     if (prevTex && prevTex !== handle.texKey) {
       this.disposeDynamicSheet(prevTex, prevAnims);
@@ -4878,6 +5235,8 @@ export class WorldScene extends Phaser.Scene {
     actor.petShadow.destroy();
     actor.petHalo.destroy();
     actor.boatSprite?.destroy();
+    actor.boatFrontSprite?.destroy();
+    actor.boatOarSprite?.destroy();
     actor.boatShadow?.destroy();
     this.tweens.killTweensOf([actor.bobber, actor.bobberRipple]);
     actor.fishLine.destroy();
@@ -4901,45 +5260,140 @@ export class WorldScene extends Phaser.Scene {
     if (titleId === actor.titleId) return;
     actor.titleId = titleId;
     const t = titleId ? TITLE_BY_ID[titleId] : null;
-    actor.tagMythic = t?.tier === 'mythic';
+    if (!t) {
+      actor.tagMythic = false;
+      actor.tagStyle = null;
+      actor.titleTag.setText('').clearTint();
+      return;
+    }
+    const st = getTitleStyle(t);
+    actor.tagStyle = st.id;
+    actor.tagMythic = Boolean(st.animatedTint);
+    const blur = t.tier === 'mythic' ? 5 : t.tier === 'legend' ? 4 : 2;
     actor.titleTag
-      .setText(t ? (actor.tagMythic ? `👑 ${t.name} 👑` : `« ${t.name} »`) : '')
-      .setColor(t ? TIER_COLOR[t.tier] : '#ffffff')
-      .setShadow(0, 0, t ? TIER_COLOR[t.tier] : '#000', t && (t.tier === 'legend' || actor.tagMythic) ? 4 : 0, false, true);
+      .setText(`${st.prefix}${t.name}${st.suffix}`)
+      .setColor(actor.tagMythic ? '#ffffff' : st.textColor)
+      .setStroke(st.worldStroke, 1.8)
+      .setShadow(0, 0, st.worldShadow, blur, false, true);
+    if (!actor.tagMythic) actor.titleTag.clearTint();
   }
 
-  private resolveBoatTexKey(boatId: CustomBoatId): string {
+  private resolveBoatLayerKeys(boatId: CustomBoatId): { backKey: string; frontKey: string | null; oarKey: string | null } {
+    const backKey = BOAT_BACK_TEXTURE_KEYS[boatId];
+    const frontKey = BOAT_FRONT_TEXTURE_KEYS[boatId];
+    const oarKey = BOAT_OAR_TEXTURE_KEYS[boatId];
+    if (backKey && frontKey && this.textures.exists(backKey) && this.textures.exists(frontKey)) {
+      return {
+        backKey,
+        frontKey,
+        oarKey: oarKey && this.textures.exists(oarKey) ? oarKey : null,
+      };
+    }
     const customKey = BOAT_TEXTURE_KEYS[boatId];
-    if (customKey && this.textures.exists(customKey)) return customKey;
-    if (this.textures.exists('w_boat')) return 'w_boat';
-    return 'boat_player';
+    if (customKey && this.textures.exists(customKey)) return { backKey: customKey, frontKey: null, oarKey: null };
+    if (this.textures.exists('w_boat')) return { backKey: 'w_boat', frontKey: null, oarKey: null };
+    return { backKey: 'boat_player', frontKey: null, oarKey: null };
+  }
+
+  /** Đồng bộ 2 lớp thuyền Back + Front + mái chèo động + bóng nước theo 1 trục xoay/nhún duy nhất */
+  private syncBoatAssembly(
+    x: number,
+    y: number,
+    baseDepth: number,
+    flipX: boolean,
+    bob: number,
+    rock: number,
+    rowPhase: number,
+    isMoving: boolean,
+    isChibi: boolean,
+    backSprite?: Phaser.GameObjects.Image | null,
+    frontSprite?: Phaser.GameObjects.Image | null,
+    oarSprite?: Phaser.GameObjects.Image | null,
+    shadowSprite?: Phaser.GameObjects.Image | null,
+  ) {
+    const boatY = y + (isChibi ? 1.5 : 4) + bob;
+    backSprite?.setPosition(x, boatY).setFlipX(flipX).setAngle(rock).setDepth(baseDepth - 1);
+    frontSprite?.setPosition(x, boatY).setFlipX(flipX).setAngle(rock).setDepth(baseDepth + 0.22);
+    shadowSprite?.setPosition(x, y + (isChibi ? 5.2 : 6.5) + bob * 0.5).setDepth(baseDepth - 2);
+
+    if (oarSprite) {
+      const localX = flipX ? 5.6 : -5.6;
+      const localY = -1.3;
+      const rad = (rock * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const stroke = isMoving ? Math.sin(rowPhase) : 0;
+      const liftY = isMoving ? Math.cos(rowPhase) * 1.1 : 0;
+      const oarX = x + localX * cos - localY * sin;
+      const oarY = boatY + localX * sin + localY * cos + liftY;
+      const baseAngle = isMoving ? 15 + stroke * 23 : 11;
+      const finalAngle = (flipX ? -baseAngle : baseAngle) + rock;
+      oarSprite
+        .setOrigin(flipX ? 0.28 : 0.72, 0.5)
+        .setFlipX(flipX)
+        .setPosition(oarX, oarY)
+        .setAngle(finalAngle)
+        .setDepth(baseDepth + 0.28);
+    }
   }
 
   private refreshLocalBoatSprite(withFx = false) {
     if (!this.inBoat || !this.player?.active) return;
     const equippedBoat = getEquippedBoat(game());
     this.currentBoatId = equippedBoat.id;
-    const texKey = this.resolveBoatTexKey(equippedBoat.id);
-    const isRichBoat = texKey !== 'boat_player';
+    const { backKey, frontKey, oarKey } = this.resolveBoatLayerKeys(equippedBoat.id);
+    const isRichBoat = backKey !== 'boat_player';
     const x = this.player.x;
     const y = this.player.y;
     const isChibi = this.isChibiPlayer();
     const prevFlip = this.boatSprite?.flipX ?? this.boatFlipX;
 
     this.boatSprite?.destroy();
+    this.boatFrontSprite?.destroy();
+    this.boatOarSprite?.destroy();
     this.boatShadow?.destroy();
-    this.boatShadow = this.addContactShadow(x, y + 4, isRichBoat ? 42 : 26, isRichBoat ? 12 : 8, this.player.depth - 2, 0.44);
+    this.boatFrontSprite = null;
+    this.boatOarSprite = null;
+
+    this.boatShadow = this.addContactShadow(
+      x,
+      y + 5.2,
+      isRichBoat ? 52 : 28,
+      isRichBoat ? 13 : 8,
+      this.player.depth - 2,
+      0.42,
+    );
+
     if (isRichBoat) {
-      const boat = this.scaleToWidth(this.add.image(x, y + 2, texKey), 44)
-        .setOrigin(0.5, 0.72)
+      const backBoat = this.scaleToWidth(this.add.image(x, y + 1.5, backKey), this.BOAT_DISPLAY_W)
+        .setOrigin(0.5, this.BOAT_ORIGIN_Y)
         .setFlipX(prevFlip)
         .setDepth(this.player.depth - 1);
-      const targetScale = boat.scaleX;
-      this.boatSprite = boat;
+      const targetScale = backBoat.scaleX;
+      this.boatSprite = backBoat;
+
+      const popTargets: Phaser.GameObjects.Image[] = [backBoat];
+      if (frontKey) {
+        const frontBoat = this.scaleToWidth(this.add.image(x, y + 1.5, frontKey), this.BOAT_DISPLAY_W)
+          .setOrigin(0.5, this.BOAT_ORIGIN_Y)
+          .setFlipX(prevFlip)
+          .setDepth(this.player.depth + 0.22);
+        this.boatFrontSprite = frontBoat;
+        popTargets.push(frontBoat);
+      }
+
+      if (oarKey) {
+        const oar = this.scaleToWidth(this.add.image(x, y, oarKey), 24)
+          .setOrigin(prevFlip ? 0.28 : 0.72, 0.5)
+          .setFlipX(prevFlip)
+          .setDepth(this.player.depth + 0.28);
+        this.boatOarSprite = oar;
+      }
+
       this.tweens.add({
-        targets: boat,
-        scaleX: { from: targetScale * 0.84, to: targetScale },
-        scaleY: { from: targetScale * 0.84, to: targetScale },
+        targets: popTargets,
+        scaleX: { from: targetScale * 0.86, to: targetScale },
+        scaleY: { from: targetScale * 0.86, to: targetScale },
         duration: 240,
         ease: 'Back.easeOut',
       });
@@ -4949,13 +5403,36 @@ export class WorldScene extends Phaser.Scene {
         .setFlipX(prevFlip)
         .setDepth(this.player.depth - 1)
         .setOrigin(0.5, 0.6);
-      this.tweens.add({ targets: this.boatSprite, scaleX: { from: 0.85, to: 1 }, scaleY: { from: 0.85, to: 1 }, duration: 240, ease: 'Back.easeOut' });
+      this.tweens.add({
+        targets: this.boatSprite,
+        scaleX: { from: 0.85, to: 1 },
+        scaleY: { from: 0.85, to: 1 },
+        duration: 240,
+        ease: 'Back.easeOut',
+      });
     }
+
+    this.syncBoatAssembly(
+      x,
+      y,
+      this.player.depth,
+      prevFlip,
+      0,
+      0,
+      this.boatRowPhase,
+      false,
+      isChibi,
+      this.boatSprite,
+      this.boatFrontSprite,
+      this.boatOarSprite,
+      this.boatShadow,
+    );
+
     if (withFx) {
       const col = hexToInt(equippedBoat.wakeColor, 0x38bdf8);
       this.waterBurstRings(x, y + 4, 2);
       this.sparkles(x, y - 6, 10, col);
-      this.floatText(x, y - 38, `${equippedBoat.emoji} ${equippedBoat.shortName}!`, equippedBoat.wakeColor, 8.5);
+      this.floatText(x, y - 34, `${equippedBoat.emoji} ${equippedBoat.shortName}!`, equippedBoat.wakeColor, 8.5);
       sfx.levelUp();
     }
   }
@@ -4967,34 +5444,58 @@ export class WorldScene extends Phaser.Scene {
     actor.boatId = safeBoatId;
     if (inBoat) {
       actor.shadow.setVisible(false);
-      actor.sprite.setOrigin(0.5, 0.86).setScale(actor.hasDynamicSheet ? this.CHIBI_SCALE * 0.96 : this.STATIC_CHIBI_SCALE * 0.96);
-      const texKey = this.resolveBoatTexKey(safeBoatId);
-      const isRichBoat = texKey !== 'boat_player';
+      const useSheetScale = actor.hasDynamicSheet || actor.texKey.startsWith('chibi_sheet_');
+      actor.sprite
+        .setOrigin(0.5, this.BOAT_HERO_ORIGIN_Y)
+        .setScale(useSheetScale ? this.CHIBI_SCALE * this.BOAT_HERO_SCALE_MULT : this.STATIC_CHIBI_SCALE * this.BOAT_HERO_SCALE_MULT);
+      const { backKey, frontKey, oarKey } = this.resolveBoatLayerKeys(safeBoatId);
+      const isRichBoat = backKey !== 'boat_player';
       actor.boatShadow?.destroy();
       actor.boatSprite?.destroy();
+      actor.boatFrontSprite?.destroy();
+      actor.boatOarSprite?.destroy();
+      actor.boatFrontSprite = undefined;
+      actor.boatOarSprite = undefined;
       actor.boatShadow = this.addContactShadow(
         actor.sprite.x,
-        actor.sprite.y + 4,
-        isRichBoat ? 42 : 26,
-        isRichBoat ? 12 : 8,
+        actor.sprite.y + 5.2,
+        isRichBoat ? 52 : 28,
+        isRichBoat ? 13 : 8,
         actor.sprite.depth - 2,
-        0.44,
+        0.42,
       );
-      actor.boatSprite = isRichBoat
-        ? this.scaleToWidth(this.add.image(actor.sprite.x, actor.sprite.y + 2, texKey), 44)
-            .setOrigin(0.5, 0.72)
-            .setDepth(actor.sprite.depth - 1)
-        : this.add
-            .image(actor.sprite.x, actor.sprite.y, 'boat_player')
-            .setOrigin(0.5, 0.6)
-            .setDepth(actor.sprite.depth - 1);
+      if (isRichBoat) {
+        actor.boatSprite = this.scaleToWidth(this.add.image(actor.sprite.x, actor.sprite.y + 1.5, backKey), this.BOAT_DISPLAY_W)
+          .setOrigin(0.5, this.BOAT_ORIGIN_Y)
+          .setDepth(actor.sprite.depth - 1);
+        if (frontKey) {
+          actor.boatFrontSprite = this.scaleToWidth(this.add.image(actor.sprite.x, actor.sprite.y + 1.5, frontKey), this.BOAT_DISPLAY_W)
+            .setOrigin(0.5, this.BOAT_ORIGIN_Y)
+            .setDepth(actor.sprite.depth + 0.22);
+        }
+        if (oarKey) {
+          actor.boatOarSprite = this.scaleToWidth(this.add.image(actor.sprite.x, actor.sprite.y, oarKey), 24)
+            .setOrigin(0.72, 0.5)
+            .setDepth(actor.sprite.depth + 0.28);
+        }
+      } else {
+        actor.boatSprite = this.add
+          .image(actor.sprite.x, actor.sprite.y, 'boat_player')
+          .setOrigin(0.5, 0.6)
+          .setDepth(actor.sprite.depth - 1);
+      }
     } else {
       actor.boatSprite?.destroy();
       actor.boatSprite = undefined;
+      actor.boatFrontSprite?.destroy();
+      actor.boatFrontSprite = undefined;
+      actor.boatOarSprite?.destroy();
+      actor.boatOarSprite = undefined;
       actor.boatShadow?.destroy();
       actor.boatShadow = undefined;
       actor.shadow.setVisible(true);
-      actor.sprite.setOrigin(0.5, 0.945).setScale(actor.hasDynamicSheet ? this.CHIBI_SCALE : this.STATIC_CHIBI_SCALE);
+      const useSheetScale = actor.hasDynamicSheet || actor.texKey.startsWith('chibi_sheet_');
+      actor.sprite.setOrigin(0.5, 0.945).setAngle(0).setScale(useSheetScale ? this.CHIBI_SCALE : this.STATIC_CHIBI_SCALE);
     }
   }
 
@@ -5087,13 +5588,20 @@ export class WorldScene extends Phaser.Scene {
 
       let actor = this.remotePlayers.get(peer.userId);
       if (!actor) {
-        const handle = this.createDynamicPaperDollSheet('remote', chibiId, look, () => {
-          if (!this.sceneAlive) return;
-          const live = this.remotePlayers.get(peer.userId);
-          if (live) {
-            this.rebuildRemotePaperDoll(live, live.chibiId, this.lookFromOnlineAppearance(live.lastAppearance));
-          }
-        });
+        let dynCount = 0;
+        for (const existing of this.remotePlayers.values()) {
+          if (existing.hasDynamicSheet) dynCount++;
+        }
+        const allowDynamic = dynCount < this.MAX_REMOTE_DYNAMIC_SHEETS;
+        const handle = allowDynamic
+          ? this.createDynamicPaperDollSheet('remote', chibiId, look, () => {
+              if (!this.sceneAlive) return;
+              const live = this.remotePlayers.get(peer.userId);
+              if (live) {
+                this.rebuildRemotePaperDoll(live, live.chibiId, this.lookFromOnlineAppearance(live.lastAppearance));
+              }
+            })
+          : null;
         const fallbackKey = this.textures.exists(`chibi_sheet_${chibiId}`)
           ? `chibi_sheet_${chibiId}`
           : this.textures.exists(`chibi_${chibiId}`)
@@ -5170,6 +5678,7 @@ export class WorldScene extends Phaser.Scene {
           titleTag,
           titleId: null,
           tagMythic: false,
+          tagStyle: null,
           wingsImg,
           heldImg,
           pet,
@@ -5182,6 +5691,7 @@ export class WorldScene extends Phaser.Scene {
           rodId: '',
           inBoat: false,
           boatId: 'boat_bamboo',
+          boatRowPhase: 0,
           partyId: null,
           fishing: null,
           fishLine,
@@ -5213,16 +5723,13 @@ export class WorldScene extends Phaser.Scene {
         actor.facing = dir;
         actor.lastAppearance = { ...app, chibiId };
         actor.peerData = peer;
-        if (actor.nameTag.text !== actor.name) {
-          actor.nameTag.setText(actor.name);
-        }
         const sig = paperDollSignature(chibiId, look);
-        if (sig !== actor.dollSig || chibiId !== actor.chibiId || !actor.hasDynamicSheet) {
+        if (actor.hasDynamicSheet && (sig !== actor.dollSig || chibiId !== actor.chibiId)) {
           this.rebuildRemotePaperDoll(actor, chibiId, look);
         }
       }
 
-      // Đồng bộ danh hiệu, tổ đội (`🤝`), thuyền custom & trạng thái câu cá trực tiếp
+      // Đồng bộ danh hiệu, tổ đội (`🤝`), thuyền custom & trạng thái câu cá trực tiếp (chỉ redraw khi thực sự đổi!)
       const myParty = useOnline.getState().party;
       const peerPartyId = peer.partyId ?? null;
       const isTeammate = Boolean(
@@ -5234,7 +5741,10 @@ export class WorldScene extends Phaser.Scene {
       if (actor.nameTag.text !== formattedName) {
         actor.nameTag.setText(formattedName);
       }
-      actor.nameTag.setColor(isTeammate ? '#fde68a' : '#a5f3fc');
+      const wantNameCol = isTeammate ? '#fde68a' : '#a5f3fc';
+      if (actor.nameTag.style.color !== wantNameCol) {
+        actor.nameTag.setColor(wantNameCol);
+      }
 
       this.applyRemoteTitleTag(actor, peer.titleId ?? null);
       this.applyRemoteBoatVisual(actor, Boolean(peer.inBoat), (peer.boatId as CustomBoatId | undefined) ?? 'boat_bamboo');
@@ -5250,15 +5760,15 @@ export class WorldScene extends Phaser.Scene {
         }
       }
 
-      // Đồng bộ cánh, thú cưng & cần câu của người chơi trực tuyến
-      const nextWings = app.cosmetics.wings ?? null;
+      // Đồng bộ cánh, thú cưng & cần câu của người chơi trực tuyến (guard optional chaining an toàn)
+      const nextWings = app?.cosmetics?.wings ?? null;
       if (nextWings !== actor.wingsId) {
         actor.wingsId = nextWings;
         const ok = Boolean(nextWings && this.textures.exists(nextWings));
         actor.wingsImg.setVisible(ok);
         if (ok && nextWings) actor.wingsImg.setTexture(nextWings);
       }
-      const nextPet = app.cosmetics.pet ?? null;
+      const nextPet = app?.cosmetics?.pet ?? null;
       const nextPetEvoLv = peer.petEvoLv ?? 0;
       if (nextPet !== actor.petId || nextPetEvoLv !== actor.petEvoLv) {
         actor.petId = nextPet;
@@ -5362,22 +5872,39 @@ export class WorldScene extends Phaser.Scene {
       const isReeling = actor.fishing?.phase === 'reel';
       const animSuffix: ChibiAnimSuffix = isReeling
         ? 'reel'
-        : actor.moving && !actor.inBoat
-          ? this.walkAnimForDir(actor.facing)
-          : up
-            ? 'idle_up'
-            : 'idle';
+        : actor.inBoat
+          ? up
+            ? 'boat_up'
+            : 'boat'
+          : actor.moving
+            ? this.walkAnimForDir(actor.facing)
+            : up
+              ? 'idle_up'
+              : 'idle';
       this.playRemoteAnim(actor, animSuffix);
 
-      const boatBob = actor.inBoat ? Math.sin(time / 230 + actor.userId.length) * 1.25 : 0;
+      const boatBob = actor.inBoat ? Math.sin(time / 230 + actor.userId.length) * 1.2 : 0;
+      const boatRock = actor.inBoat ? Math.sin(time / 340 + actor.userId.length) * 1.65 : 0;
       s.setDepth(s.y);
       if (actor.inBoat && actor.boatSprite && actor.boatShadow) {
         const boatFlip = actor.facing === 'left' ? true : actor.facing === 'right' ? false : actor.boatSprite.flipX;
-        actor.boatSprite
-          .setPosition(s.x, s.y + 2 + boatBob)
-          .setFlipX(boatFlip)
-          .setDepth(s.depth - 1);
-        actor.boatShadow.setPosition(s.x, s.y + 5).setDepth(s.depth - 2);
+        if (actor.moving) actor.boatRowPhase += (delta / 1000) * 6.5;
+        s.setOrigin(0.5, this.BOAT_HERO_ORIGIN_Y - boatBob / 33).setAngle(boatRock * 0.85);
+        this.syncBoatAssembly(
+          s.x,
+          s.y,
+          s.depth,
+          boatFlip,
+          boatBob,
+          boatRock,
+          actor.boatRowPhase,
+          actor.moving,
+          true,
+          actor.boatSprite,
+          actor.boatFrontSprite,
+          actor.boatOarSprite,
+          actor.boatShadow,
+        );
         if (actor.moving && time - actor.lastWakeAt > 170) {
           actor.lastWakeAt = time;
           const peerBoat = CUSTOM_BOAT_BY_ID[actor.boatId] ?? CUSTOM_BOAT_BY_ID.boat_bamboo;
@@ -5406,14 +5933,12 @@ export class WorldScene extends Phaser.Scene {
         actor.shadow.setPosition(s.x, s.y + 1).setDepth(s.y - 1);
       }
 
-      const headY = s.y - 36 + boatBob;
+      const headY = (actor.inBoat ? s.y - 30.5 : s.y - 36) + boatBob;
       actor.nameTag.setPosition(s.x, headY);
       actor.titleTag.setPosition(s.x, headY - 7);
       if (actor.tagMythic && actor.titleTag.visible) {
-        const hue = Math.floor(time / 8) % 360;
-        actor.titleTag
-          .setColor(`hsl(${hue}, 100%, 70%)`)
-          .setShadow(0, 0, `hsl(${(hue + 180) % 360}, 100%, 60%)`, 4, false, true);
+        // Dùng GPU setTint theo đúng bảng màu từng trường phái (0 lần vẽ lại Canvas2D & 0 upload texture!)
+        actor.titleTag.setTint(this.computeTitleTagTint(actor.tagStyle, time));
       }
       if (actor.emoteBubble?.active) {
         actor.emoteBubble.setPosition(s.x, headY - (actor.titleId ? 15 : 10));
@@ -5421,31 +5946,38 @@ export class WorldScene extends Phaser.Scene {
 
       if (actor.wingsImg.visible) {
         actor.wingsImg
-          .setPosition(s.x, s.y - 13.5 + boatBob + (actor.inBoat ? 2.5 : 0))
+          .setPosition(s.x, s.y - 13.5 + boatBob + (actor.inBoat ? 4.2 : 0))
           .setDepth(up ? s.depth + 0.5 : s.depth - 0.5)
           .setScale(0.78 + 0.18 * Math.abs(Math.sin(time / 110)), 0.95);
       }
 
       let rodTipX = s.x + (!up && s.flipX ? -18 : 18);
-      let rodTipY = s.y - 23 + boatBob;
+      let rodTipY = s.y - (actor.inBoat ? 18 : 23) + boatBob;
       if (actor.heldImg.visible) {
         const left = !up && s.flipX;
         const bobY = actor.moving ? Math.sin(time / 85) * 0.7 : Math.sin(time / 420) * 0.28;
         const a = BASE_DOLL_ANCHORS[actor.chibiId];
+        const sc = actor.inBoat ? this.CHIBI_SCALE * this.BOAT_HERO_SCALE_MULT : this.CHIBI_SCALE;
+        const oy = actor.inBoat ? this.BOAT_HERO_ORIGIN_Y : 0.945;
         const drawW = SHEET_FRAME_W * 0.86;
         const drawH = drawW * (480 / 384);
-        const dxPx = ((a?.handX ?? 0.7) - 0.5) * drawW * this.CHIBI_SCALE + 1.1;
-        const dyPx = -drawH * (0.955 - (a?.handY ?? 0.665)) * this.CHIBI_SCALE;
+        const groundY = SHEET_FRAME_H * 0.945;
+        const handFrameY = groundY - drawH * (0.955 - (a?.handY ?? 0.665));
+        const dxPx = ((a?.handX ?? 0.7) - 0.5) * drawW * sc + 1.1;
+        const dyPx = (handFrameY - SHEET_FRAME_H * oy) * sc;
         const tug = isReeling ? Math.sin(time / 70) * 0.24 : 0;
         const hx = s.x + (up ? dxPx * 0.72 : left ? -dxPx : dxPx);
-        const hy = s.y + dyPx + bobY + boatBob;
-        const rot = (up ? -0.18 : left ? -0.06 : 0.06) + (actor.fishing ? (left ? -0.12 - tug : 0.12 + tug) : 0);
+        const hy = s.y + dyPx + (actor.inBoat ? boatBob : bobY);
+        const rot =
+          (actor.inBoat ? (up ? -0.22 : left ? -0.14 : 0.14) : up ? -0.18 : left ? -0.06 : 0.06) +
+          (actor.fishing ? (left ? -0.12 - tug : 0.12 + tug) : 0);
         actor.heldImg
           .setOrigin(left ? 0.85 : 0.15, 0.85)
           .setFlipX(left)
+          .setScale(actor.inBoat ? 0.78 : 0.84)
           .setPosition(hx, hy)
           .setRotation(rot)
-          .setDepth(up ? s.depth - 0.5 : s.depth + 0.3);
+          .setDepth(up ? s.depth - 0.5 : s.depth + 0.45);
         rodTipX = hx + (left ? -13 : 13);
         rodTipY = hy - 13 + (isReeling ? Math.sin(time / 70) * 2.5 : 0);
       }
@@ -5592,7 +6124,7 @@ export class WorldScene extends Phaser.Scene {
     sfx.open();
   }
 
-  /** Nhóm Lửa Trại ấm cúng ngay cạnh người chơi (+15% hiếm · cắn nhanh trong 3 phút) */
+  /** Nhóm Lửa Trại ấm cúng ngay cạnh người chơi (+10% hiếm · cắn nhanh trong 3 phút) */
   private deployPlayerCampfire() {
     if (this.inBoat) {
       useGame.getState().toast('🔥 Hãy lên bờ hoặc cầu gỗ để nhóm Lửa Trại ấm cúng nhé!', 'err');
@@ -5612,7 +6144,11 @@ export class WorldScene extends Phaser.Scene {
     let spot: [number, number] | null = null;
     for (const [tx, ty] of candidates) {
       if (tx < 1 || ty < 1 || tx >= this.m.info.w - 1 || ty >= this.m.info.h - 1) continue;
-      if (!this.isWater(tx, ty) && !this.solid[ty]?.[tx]) {
+      if (
+        !this.isWater(tx, ty) &&
+        !this.solid[ty]?.[tx] &&
+        !this.landObstacleIndex?.intersects(tx * T + 1, ty * T + 1, tx * T + 15, ty * T + 15)
+      ) {
         spot = [tx * T + 8, ty * T + 11];
         break;
       }
@@ -5628,7 +6164,7 @@ export class WorldScene extends Phaser.Scene {
     this.spawnCampfireActor(cx, cy, expiresAt, 'local');
     broadcastCampfire(cx, cy, expiresAt);
     sfx.levelUp();
-    useGame.getState().toast('🔥 Đã nhóm Lửa Trại ấm cúng! (+15% hiếm · cắn nhanh trong 3 phút cho cả nhóm!)');
+    useGame.getState().toast('🔥 Đã nhóm Lửa Trại ấm cúng! (+10% hiếm · cắn nhanh trong 3 phút cho cả nhóm!)');
   }
 
   private spawnCampfireActor(cx: number, cy: number, expiresAt: number, ownerId: string, ownerName?: string) {
@@ -5660,7 +6196,7 @@ export class WorldScene extends Phaser.Scene {
       })
       .setDepth(cy + 4);
     const ringGfx = this.add.graphics().setDepth(-515).setBlendMode(Phaser.BlendModes.ADD);
-    const labelText = ownerId === 'local' || !ownerName ? '🔥 +15% Hiếm' : `🔥 ${ownerName} · +15%`;
+    const labelText = ownerId === 'local' || !ownerName ? '🔥 +10% Hiếm' : `🔥 ${ownerName} · +10%`;
     const label = this.add
       .text(cx, cy - 19, labelText, {
         fontFamily: TEXT_FONT,
@@ -5688,9 +6224,13 @@ export class WorldScene extends Phaser.Scene {
       label,
     });
     this.sparkles(cx, cy - 8, 8, 0xfdba74);
+    if (this.sceneAlive && this.m) {
+      this.rebuildLandNavAndColliders(true);
+    }
   }
 
   private clearAllPlayerCampfires() {
+    const hadAny = this.playerCampfires.length > 0;
     for (const cf of this.playerCampfires) {
       cf.sprite.destroy();
       cf.particles.destroy();
@@ -5698,6 +6238,9 @@ export class WorldScene extends Phaser.Scene {
       cf.label.destroy();
     }
     this.playerCampfires = [];
+    if (hadAny && this.sceneAlive && this.m) {
+      this.rebuildLandNavAndColliders(false);
+    }
   }
 
   private updateCampfires(time: number) {
@@ -5706,6 +6249,7 @@ export class WorldScene extends Phaser.Scene {
     const radius = 3.8 * T;
     let warmed = false;
     let bestUntil = 0;
+    let obstaclesChanged = false;
     const px = this.player.x;
     const py = this.footY();
 
@@ -5725,7 +6269,16 @@ export class WorldScene extends Phaser.Scene {
         cf.ringGfx.destroy();
         cf.label.destroy();
         this.playerCampfires.splice(i, 1);
+        obstaclesChanged = true;
         continue;
+      }
+      if (cf.colliderDeferred && !this.inBoat && this.player?.body) {
+        const b = this.player.body;
+        const stillInside = b.right + 1.5 > cf.x - 7 && b.left - 1.5 < cf.x + 7 && b.bottom + 1.5 > cf.y - 5 && b.top - 1.5 < cf.y + 5;
+        if (!stillInside) {
+          cf.colliderDeferred = false;
+          obstaclesChanged = true;
+        }
       }
       const near = Math.hypot(cf.x - px, cf.y - py) <= radius;
       if (near) {
@@ -5740,6 +6293,9 @@ export class WorldScene extends Phaser.Scene {
       cf.ringGfx.fillEllipse(cf.x, cf.y + 4, radius * 1.9, radius * 1.15);
       cf.ringGfx.lineStyle(1.1, 0xfde047, 0.24 + pulse * 0.16);
       cf.ringGfx.strokeEllipse(cf.x, cf.y + 4, radius * 1.9, radius * 1.15);
+    }
+    if (obstaclesChanged && this.sceneAlive && this.m) {
+      this.rebuildLandNavAndColliders(false);
     }
     worldInfo.nearCampfire = warmed;
     worldInfo.campfireUntil = bestUntil > nowMs ? bestUntil : undefined;
@@ -5775,6 +6331,7 @@ export class WorldScene extends Phaser.Scene {
       x: hx,
       y: hy,
       zoneId: zid,
+      kind: 'chum',
       phase: 0,
       born: now,
       expiresAt: now + 180_000,
@@ -5803,6 +6360,7 @@ export class WorldScene extends Phaser.Scene {
       x: hx,
       y: hy,
       zoneId,
+      kind: 'chum',
       phase: 0,
       born: now,
       expiresAt: now + remain,
@@ -5975,170 +6533,6 @@ export class WorldScene extends Phaser.Scene {
     this.crabBuoys.clear();
   }
 
-  /** Quét Radar Sóng Âm khi lái thuyền (phím [R] hoặc nút HUD) — hồi chiêu 18s → 9s theo cấp Radar! */
-  private triggerBoatSonar() {
-    if (!this.inBoat) {
-      useGame.getState().toast('⛵ Hãy lên thuyền ra mặt nước trước khi quét Radar Sóng Âm!', 'err');
-      return;
-    }
-    const boatStats = getBoatStats(game());
-    const cdMs = boatStats.sonarCooldownMs;
-    const now = this.time.now;
-    if (now - this.lastSonarAt < cdMs) {
-      const waitSec = Math.ceil((cdMs - (now - this.lastSonarAt)) / 1000);
-      useGame.getState().toast(`📡 Radar đang hồi năng lượng (${waitSec}s — nâng cấp Radar tại Tiệm để hồi nhanh hơn!)`);
-      return;
-    }
-    this.lastSonarAt = now;
-    worldInfo.sonarReadyAt = Date.now() + cdMs;
-
-    const px = this.player.x;
-    const py = this.player.y;
-    const equippedBoat = getEquippedBoat(game());
-    const sonarRange = Math.round((185 + boatStats.up.sonar * 26) * equippedBoat.sonarRangeMult);
-    this.sonarWaves.push(
-      { x: px, y: py, born: now, dur: 1250, maxR: sonarRange },
-      { x: px, y: py, born: now + 180, dur: 1250, maxR: sonarRange },
-    );
-    sfx.sonarPing();
-
-    // Tối đa 3 rương chìm cùng lúc trên bản đồ để tránh spam
-    const targetNew = Math.max(0, 3 - this.sunkenChests.length);
-    const desired = Math.min(targetNew, Phaser.Math.Between(2, 3));
-    const { w: MAP_W, h: MAP_H } = this.m.info;
-    const curTx = Math.floor(px / T);
-    const curTy = Math.floor(py / T);
-    let spawned = 0;
-
-    for (let attempt = 0; attempt < 90 && spawned < desired; attempt++) {
-      const angle = Math.random() * Math.PI * 2;
-      const distTiles = Phaser.Math.FloatBetween(4.2, 12.5);
-      const tx = Math.round(curTx + Math.cos(angle) * distTiles);
-      const ty = Math.round(curTy + Math.sin(angle) * distTiles);
-      if (tx < 2 || ty < 2 || tx >= MAP_W - 2 || ty >= MAP_H - 2) continue;
-      if (!this.isOpenBoatWater(tx, ty)) continue;
-      const cx = tx * T + 8;
-      const cy = ty * T + 8;
-      if (this.sunkenChests.some((c) => Math.hypot(c.x - cx, c.y - cy) < 5 * T)) continue;
-
-      const sprite = this.add
-        .image(cx, cy, this.textures.exists('sunken_chest') ? 'sunken_chest' : 'spark')
-        .setOrigin(0.5, 0.72)
-        .setScale(0.95)
-        .setAlpha(0)
-        .setDepth(cy - 1);
-      const glint = this.add
-        .text(cx, cy - 13, '💎', { fontSize: '6px', resolution: 4 })
-        .setOrigin(0.5, 1)
-        .setAlpha(0)
-        .setDepth(99040);
-      this.tweens.add({ targets: [sprite, glint], alpha: 1, duration: 420, ease: 'Sine.easeOut' });
-
-      this.sunkenChests.push({
-        id: ++this.sunkenChestSeq,
-        x: cx,
-        y: cy,
-        expiresAt: now + 25_000,
-        phase: Math.random() * Math.PI * 2,
-        sprite,
-        glint,
-      });
-      spawned++;
-    }
-
-    const totalNow = this.sunkenChests.length;
-    if (totalNow > 0) {
-      useGame.getState().toast(`📡 Radar phát hiện ${totalNow} Rương Kho Báu Chìm quanh đây! Chèo thuyền tới để vớt (25s)!`);
-    } else {
-      useGame.getState().toast('📡 Quét xong — vùng nước này chưa thấy Rương Chìm, thử chèo ra xa hơn nhé!');
-    }
-  }
-
-  private updateBoatSonar(time: number) {
-    const gfx = this.sonarGfx;
-    gfx.clear();
-    const tSec = time * 0.001;
-
-    // 1. Vẽ sóng Radar xanh ngọc-cyan lan tỏa
-    for (let i = this.sonarWaves.length - 1; i >= 0; i--) {
-      const w = this.sonarWaves[i];
-      const age = time - w.born;
-      if (age < 0) continue;
-      if (age >= w.dur) {
-        this.sonarWaves.splice(i, 1);
-        continue;
-      }
-      const k = age / w.dur;
-      const ease = 1 - Math.pow(1 - k, 2.2);
-      const rx = 12 + ease * w.maxR;
-      const ry = rx * 0.62;
-      const alpha = (1 - k) * 0.78;
-      gfx.lineStyle(2.6 * (1 - k * 0.5), 0x34d399, alpha * 0.6);
-      gfx.strokeEllipse(w.x, w.y, rx * 2, ry * 2);
-      gfx.lineStyle(1.3, 0x67e8f9, alpha);
-      gfx.strokeEllipse(w.x, w.y, rx * 2, ry * 2);
-    }
-
-    // 2. Cập nhật, vẽ vòng ping & tự động vớt Rương Kho Báu Chìm khi thuyền lướt qua!
-    const px = this.player.x;
-    const py = this.player.y;
-    for (let i = this.sunkenChests.length - 1; i >= 0; i--) {
-      const c = this.sunkenChests[i];
-      if (time >= c.expiresAt) {
-        c.sprite.destroy();
-        c.glint.destroy();
-        this.sunkenChests.splice(i, 1);
-        continue;
-      }
-
-      const bob = Math.sin(tSec * 2.6 + c.phase) * 1.4;
-      c.sprite.setPosition(c.x, c.y + bob);
-      c.glint.setPosition(c.x, c.y - 13 + bob * 1.3);
-
-      // Vòng ping radar vàng-ngọc nổi bật dưới rương
-      const p = (tSec * 0.85 + c.phase) % 1;
-      const rx = 8 + p * 20;
-      const ry = rx * 0.54;
-      gfx.lineStyle(1.6 * (1 - p * 0.4), 0x34d399, (1 - p) * 0.72);
-      gfx.strokeEllipse(c.x, c.y + 2, rx * 2, ry * 2);
-      gfx.lineStyle(1.1, 0xfde047, (1 - p) * 0.85);
-      gfx.strokeEllipse(c.x, c.y + 2, rx * 1.6, ry * 1.6);
-
-      if (this.inBoat && Math.hypot(c.x - px, c.y - py) <= 22) {
-        const curZ = detectFishingZone(this.m.info.id, Math.floor(c.x / T), Math.floor(c.y / T)).id;
-        const res = useGame.getState().apply((draft, now) => collectSonarChest(draft, now, curZ));
-        c.sprite.destroy();
-        c.glint.destroy();
-        this.sunkenChests.splice(i, 1);
-        if (res?.ok) {
-          useGame.getState().saveNow();
-          this.waterBurstRings(c.x, c.y, 3);
-          this.sparkles(c.x, c.y - 6, 12, 0xfde047);
-          this.sparkles(c.x, c.y - 8, 6, 0x34d399);
-          this.floatText(
-            c.x,
-            c.y - 18,
-            `📡 +${res.gold}🪙 +${res.shells}🐚${res.relics > 0 ? ' +1🔮' : ''}${res.bottle ? ' +🍾' : ''}`,
-            '#fde047',
-            9,
-          );
-          if (res.bottle) sfx.bottlePop();
-          else sfx.treasureChest();
-          useGame.getState().toast(res.msg);
-        }
-      }
-    }
-  }
-
-  private clearAllSunkenChests() {
-    for (const c of this.sunkenChests) {
-      c.sprite.destroy();
-      c.glint.destroy();
-    }
-    this.sunkenChests = [];
-    this.sonarWaves = [];
-  }
-
   /** Điều khiển Chế Độ Chụp Ảnh Tự Do trực tiếp trong Phaser (zoom mượt, pose nhân vật, ẩn nhãn tên) */
   private setWorldNameplatesVisible(visible: boolean) {
     this.nameTag?.setVisible(visible);
@@ -6224,8 +6618,19 @@ export class WorldScene extends Phaser.Scene {
       this.setWorldNameplatesVisible(true);
       if (this.isChibiSheetPlayer()) {
         this.player.anims.timeScale = 1;
-        this.player.setAngle(0).setScale(this.inBoat ? this.CHIBI_SCALE * 0.96 : this.CHIBI_SCALE).setOrigin(0.5, this.inBoat ? 0.86 : 0.945);
-        this.playHeroChibiAnim(this.moveDir === 'up' ? 'idle_up' : 'idle');
+        this.player
+          .setAngle(0)
+          .setScale(this.inBoat ? this.CHIBI_SCALE * this.BOAT_HERO_SCALE_MULT : this.CHIBI_SCALE)
+          .setOrigin(0.5, this.inBoat ? this.BOAT_HERO_ORIGIN_Y : 0.945);
+        this.playHeroChibiAnim(
+          this.inBoat
+            ? this.moveDir === 'up'
+              ? 'boat_up'
+              : 'boat'
+            : this.moveDir === 'up'
+              ? 'idle_up'
+              : 'idle',
+        );
       }
       const restoreZoom = this.savedPrePhotoZoom ?? this.baseZoom;
       this.savedPrePhotoZoom = null;
@@ -6238,25 +6643,52 @@ export class WorldScene extends Phaser.Scene {
   private updatePhotoModePose(time: number) {
     if (!this.photoModeActive || !this.isChibiSheetPlayer()) return;
     const p = this.player;
-    const baseSc = this.inBoat ? this.CHIBI_SCALE * 0.96 : this.CHIBI_SCALE;
-    const baseOy = this.inBoat ? 0.86 : 0.945;
+    const bob = this.inBoat ? Math.sin(time / 230) * 1.2 : 0;
+    const rock = this.inBoat ? Math.sin(time / 340) * 1.65 : 0;
+    const baseSc = this.inBoat ? this.CHIBI_SCALE * this.BOAT_HERO_SCALE_MULT : this.CHIBI_SCALE;
+    const baseOy = this.inBoat ? this.BOAT_HERO_ORIGIN_Y - bob / 33 : 0.945;
     if (this.photoModePose === 'cast') {
       this.setHeroChibiFrame('cast_fwd');
-      p.setScale(baseSc).setAngle(p.flipX ? -3.5 : 3.5).setOrigin(0.5, baseOy);
+      p.setScale(baseSc).setAngle((p.flipX ? -3.5 : 3.5) + rock * 0.7).setOrigin(0.5, baseOy);
     } else if (this.photoModePose === 'catch') {
-      this.playHeroChibiAnim('idle');
+      this.playHeroChibiAnim(this.inBoat ? 'boat' : 'idle');
       p.anims.timeScale = 1;
-      const hop = Math.abs(Math.sin(time * 0.009)) * 0.065;
-      p.setScale(baseSc).setAngle(Math.sin(time * 0.012) * 3.5).setOrigin(0.5, baseOy + hop);
-    } else if (this.photoModePose === 'sprint') {
+      const hop = Math.abs(Math.sin(time * 0.009)) * (this.inBoat ? 0.04 : 0.065);
+      p.setScale(baseSc).setAngle(Math.sin(time * 0.012) * 3.5 + rock * 0.7).setOrigin(0.5, baseOy + hop);
+    } else if (this.photoModePose === 'sprint' && !this.inBoat) {
       this.playHeroChibiAnim(this.walkAnimForDir(this.moveDir));
       p.anims.timeScale = 1.28;
       const sideLean = this.moveDir === 'up' || this.moveDir === 'down' ? 0 : p.flipX ? -2.2 : 2.2;
       p.setScale(baseSc).setAngle(sideLean).setOrigin(0.5, baseOy);
     } else {
-      this.playHeroChibiAnim(this.moveDir === 'up' ? 'idle_up' : 'idle');
+      this.playHeroChibiAnim(
+        this.inBoat
+          ? this.moveDir === 'up'
+            ? 'boat_up'
+            : 'boat'
+          : this.moveDir === 'up'
+            ? 'idle_up'
+            : 'idle',
+      );
       p.anims.timeScale = 1;
-      p.setScale(baseSc).setAngle(0).setOrigin(0.5, baseOy);
+      p.setScale(baseSc).setAngle(rock * 0.85).setOrigin(0.5, baseOy);
+    }
+    if (this.inBoat && this.boatSprite) {
+      this.syncBoatAssembly(
+        p.x,
+        p.y,
+        p.depth,
+        this.boatFlipX,
+        bob,
+        rock,
+        this.boatRowPhase,
+        false,
+        true,
+        this.boatSprite,
+        this.boatFrontSprite,
+        this.boatOarSprite,
+        this.boatShadow,
+      );
     }
   }
 
@@ -6320,18 +6752,30 @@ export class WorldScene extends Phaser.Scene {
       const up = this.facing === 'up' || this.moveDir === 'up';
       const left = !up && p.flipX;
       const hand = this.getHeroHandPos(up, left);
+      const boatBob = this.inBoat ? Math.sin(time / 230) * 1.2 : 0;
+      const boatRockRad = this.inBoat ? (Math.sin(time / 340) * 1.65 * Math.PI) / 180 : 0;
       const hx = hand.x;
-      const hy = hand.y + bobY * 0.65;
+      const hy = hand.y + (this.inBoat ? boatBob : bobY * 0.65);
       const originX = left ? 0.85 : 0.15;
-      const rot = up ? -0.18 + bobRot * 0.5 : left ? -0.06 - bobRot : 0.06 + bobRot;
-      const depth = up ? p.depth - 0.5 : p.depth + 0.3;
+      const baseRot = this.inBoat
+        ? up
+          ? -0.22 + boatRockRad
+          : left
+            ? -0.14 + boatRockRad
+            : 0.14 + boatRockRad
+        : up
+          ? -0.18 + bobRot * 0.5
+          : left
+            ? -0.06 - bobRot
+            : 0.06 + bobRot;
+      const depth = up ? p.depth - 0.5 : p.depth + 0.45;
       img
         .setVisible(true)
         .setOrigin(originX, 0.85)
         .setFlipX(left)
-        .setScale(0.86)
+        .setScale(this.inBoat ? 0.78 : 0.86)
         .setPosition(hx, hy)
-        .setRotation(rot)
+        .setRotation(baseRot)
         .setDepth(depth)
         .setAlpha(p.alpha);
       // Bàn tay Chibi nhỏ nắm gọn cán cần để tuyệt đối không có khoảng hở (giấu sau lưng khi quay lên)
@@ -6416,7 +6860,7 @@ export class WorldScene extends Phaser.Scene {
     const curTx = Math.floor(this.player.x / T);
     const curTy = Math.floor(this.footY() / T);
     const [fx, fy] = DIR_VEC[this.facing];
-    // Ưu tiên hướng nhân vật đang nhìn trước
+    // Ưu tiên hướng nhân vật đang nhìn trước, quét rộng tới bán kính 2 ô để lên bờ/cầu gỗ mượt mà
     const dirs: [number, number][] = [
       [fx, fy],
       [0, -1],
@@ -6427,14 +6871,45 @@ export class WorldScene extends Phaser.Scene {
       [-1, -1],
       [1, 1],
       [-1, 1],
+      [fx * 2, fy * 2],
+      [0, -2],
+      [0, 2],
+      [-2, 0],
+      [2, 0],
     ];
     for (const [dx, dy] of dirs) {
       const nx = curTx + dx;
       const ny = curTy + dy;
       if (nx < 1 || ny < 1 || nx >= this.m.info.w - 1 || ny >= this.m.info.h - 1) continue;
-      if (!this.isWater(nx, ny) && !this.solid[ny]?.[nx]) return [nx, ny];
+      if (!this.isWater(nx, ny) && !this.isSolidAt(nx * T + 8, ny * T + 8)) return [nx, ny];
     }
     return null;
+  }
+
+  /** Tìm ô mặt nước mở gần nhất quanh nhân vật để hạ thủy thuyền từ BẤT KỲ mép nước / cầu gỗ nào */
+  private findNearestOpenWaterTile(maxRadius = 3): [number, number] | null {
+    const curTx = Math.floor(this.player.x / T);
+    const curTy = Math.floor(this.footY() / T);
+    const [fx, fy] = DIR_VEC[this.facing];
+    let best: [number, number] | null = null;
+    let bestScore = Infinity;
+    for (let dy = -maxRadius; dy <= maxRadius; dy++) {
+      for (let dx = -maxRadius; dx <= maxRadius; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const d = Math.hypot(dx, dy);
+        if (d > maxRadius + 0.35) continue;
+        const nx = curTx + dx;
+        const ny = curTy + dy;
+        if (!this.isOpenBoatWater(nx, ny)) continue;
+        if (this.boatObstacleIndex?.containsPoint(nx * T + 8, ny * T + 8)) continue;
+        const score = d - (dx * fx + dy * fy) * 0.45;
+        if (score < bestScore) {
+          bestScore = score;
+          best = [nx, ny];
+        }
+      }
+    }
+    return best;
   }
 
   private toggleBoatQuick() {
@@ -6447,21 +6922,46 @@ export class WorldScene extends Phaser.Scene {
       }
       return;
     }
-    // Chưa lên thuyền: tìm thuyền neo gần nhất trong bán kính 44px
+    if (this.fishGear) {
+      useGame.getState().toast('🎣 Hãy thu cần câu xong rồi hạ thủy thuyền nhé!', 'err');
+      return;
+    }
+    // 1. Ưu tiên thuyền neo gần nhất trong bán kính 52px
     for (const b of this.m.lakeLife.moored) {
       const bx = b.x * T;
       const by = b.y * T;
-      if (Math.hypot(this.player.x - bx, this.player.y - by) < 48) {
+      if (Math.hypot(this.player.x - bx, this.player.y - by) < 52) {
         this.boardBoat(bx, by);
         return;
       }
     }
+    // 2. Hạ thủy trực tiếp chiếc thuyền đang trang bị ngay tại bất kỳ mép nước / cầu gỗ nào!
+    const waterTile = this.findNearestOpenWaterTile(3);
+    if (waterTile) {
+      this.boardBoat(waterTile[0] * T + 8, waterTile[1] * T + 8);
+      return;
+    }
+    useGame
+      .getState()
+      .toast('⛵ Hãy đi lại sát mép nước hoặc cầu gỗ rồi bấm [V] (hoặc nút ⛵ Hạ Thủy) để chạy thuyền!', 'err');
   }
 
   private forceLeaveBoatSilent() {
     this.inBoat = false;
     worldInfo.onBoat = false;
     if (this.playerCollider) this.playerCollider.active = true;
+    if (this.playerPropCollider) this.playerPropCollider.active = true;
+    if (this.boardedMooredIndex >= 0) {
+      const vis = this.mooredBoatVisuals[this.boardedMooredIndex];
+      if (vis) {
+        if (vis.img?.active) vis.img.setVisible(true);
+        if (vis.sh?.active) vis.sh.setVisible(true);
+      }
+      this.boardedMooredIndex = -1;
+      if (this.sceneAlive && this.m) {
+        this.rebuildBoatNavAndObstacles();
+      }
+    }
     this.playerShadow.setVisible(true);
     if (this.isChibiPlayer()) {
       const baseSc = this.isChibiSheetPlayer() ? this.CHIBI_SCALE : this.STATIC_CHIBI_SCALE;
@@ -6470,34 +6970,70 @@ export class WorldScene extends Phaser.Scene {
     }
     this.boatSprite?.destroy();
     this.boatSprite = null;
+    this.boatFrontSprite?.destroy();
+    this.boatFrontSprite = null;
+    this.boatOarSprite?.destroy();
+    this.boatOarSprite = null;
     this.boatShadow?.destroy();
     this.boatShadow = null;
+    this.boatRowPhase = 0;
   }
 
   boardBoat(x: number, y: number) {
     if (this.inBoat) return;
     this.inBoat = true;
     worldInfo.onBoat = true;
+    worldInfo.canBoardBoat = false;
     this.clearWalkTarget();
     this.curVx = 0;
     this.curVy = 0;
+    this.boatRowPhase = 0;
     const isChibi = this.isChibiPlayer();
     const equippedBoat = getEquippedBoat(game());
     this.currentBoatId = equippedBoat.id;
     if (this.playerCollider) this.playerCollider.active = false;
+    if (this.playerPropCollider) this.playerPropCollider.active = false;
+
+    // Loại trừ đúng chiếc thuyền neo người chơi vừa leo lên khỏi vật cản mặt nước & ẩn bản sao tĩnh khi đang lái
+    let matchedIdx = -1;
+    let bestD = 36;
+    const moored = this.m?.lakeLife?.moored ?? [];
+    for (let i = 0; i < moored.length; i++) {
+      const d = Math.hypot(moored[i].x * T - x, moored[i].y * T - y);
+      if (d < bestD) {
+        bestD = d;
+        matchedIdx = i;
+      }
+    }
+    this.boardedMooredIndex = matchedIdx;
+    if (matchedIdx >= 0) {
+      const vis = this.mooredBoatVisuals[matchedIdx];
+      if (vis) {
+        if (vis.img?.active) vis.img.setVisible(false);
+        if (vis.sh?.active) vis.sh.setVisible(false);
+      }
+    }
+    if (this.m) {
+      this.rebuildBoatNavAndObstacles();
+    }
+
     this.player.setPosition(x, y).setVelocity(0, 0);
     this.boatFlipX = this.player.flipX;
     if (isChibi) {
       const baseSc = this.isChibiSheetPlayer() ? this.CHIBI_SCALE : this.STATIC_CHIBI_SCALE;
-      this.player.setOrigin(0.5, 0.86).setScale(baseSc * 0.96).setAngle(0);
-      this.playHeroChibiAnim(this.moveDir === 'up' ? 'idle_up' : 'idle');
+      this.player.setOrigin(0.5, this.BOAT_HERO_ORIGIN_Y).setScale(baseSc * this.BOAT_HERO_SCALE_MULT).setAngle(0);
+      this.playHeroChibiAnim(this.moveDir === 'up' ? 'boat_up' : 'boat');
     }
     this.playerShadow.setVisible(false);
     this.refreshLocalBoatSprite(false);
     sfx.waterPlop();
     this.splash(x, y + 6, 8);
     this.floatText(x, y - (isChibi ? 39 : 22), `${equippedBoat.emoji} ${equippedBoat.shortName}!`, equippedBoat.wakeColor, 10);
-    useGame.getState().toast('⛵ Dùng WASD hoặc click mặt hồ để chèo thuyền · [E]/[Space] câu ngay trên thuyền · [V] lên bờ!');
+    const boatStats = getBoatStats(game());
+    const totalBoatRarePct = Math.round((equippedBoat.deepRareBonus + boatStats.boatRareUpgradeBonus) * 100);
+    useGame.getState().toast(
+      `⛵ ${equippedBoat.name} (+${totalBoatRarePct}% Cá Hiếm) · Chèo tới các vùng nước lấp lánh ngoài khơi để săn đàn cá hiếm (+38%)!`,
+    );
     this.pushRealtimeStateNow(true, true);
   }
 
@@ -6525,6 +7061,7 @@ export class WorldScene extends Phaser.Scene {
     const [vx, vy] = DIR_VEC[this.facing];
 
     if (this.inBoat) {
+      worldInfo.canBoardBoat = false;
       let targetTx = fx + vx * 3;
       let targetTy = fy + vy * 3;
       for (let dist = 3; dist >= 1; dist--) {
@@ -6572,6 +7109,7 @@ export class WorldScene extends Phaser.Scene {
       this.fishZone = near;
       bus.emit('fishzone', near);
     }
+    worldInfo.canBoardBoat = Boolean(near && !this.fishGear && this.findNearestOpenWaterTile(3) !== null);
     if (!found) {
       this.castTarget = null;
       this.castIt.x = this.castIt.y = -999;
@@ -6598,26 +7136,28 @@ export class WorldScene extends Phaser.Scene {
     this.castIt.y = fyPx;
   }
 
-  // ---------------- Điểm Sủi Bọt Cá Hiếm động (Live Water Hotspots — chỉ mọc trong tầm quăng cần từ bờ/cầu gỗ!)
+  // ---------------- Điểm Cá Hiếm Ven Bờ & Vùng Nước Cá Hiếm Ngoài Khơi (Live Water Hotspots)
 
   private initWaterHotspots() {
     this.hotspotCandidates = [];
+    this.deepHotspotCandidates = [];
     this.hotspots = [];
     const { w: MAP_W, h: MAP_H } = this.m.info;
 
-    // Quét tất cả ô mặt nước thoáng nằm trong tầm quăng cần (1.2 – 3.6 ô từ ô bờ/cầu đi bộ được)
+    // Quét đồng thời 2 loại điểm cá hiếm:
+    // 1) Ven bờ (1.1 – 3.6 ô từ bờ/cầu gỗ) — câu trực tiếp từ bờ được
+    // 2) Vùng nước sâu ngoài khơi (> 3.8 ô từ bờ) — hiện rõ đàn cá hiếm lấp lánh trên mặt nước để dùng thuyền ra câu!
     for (let ty = 2; ty < MAP_H - 2; ty++) {
       for (let tx = 2; tx < MAP_W - 2; tx++) {
         if (!this.isOpenBoatWater(tx, ty)) continue;
-        // Bảo đảm nước thoáng 4 hướng cạnh để vòng sóng sủi bọt hiện đẹp, không đè bờ đất
         if (!this.isWater(tx - 1, ty) && !this.isWater(tx + 1, ty)) continue;
         if (!this.isWater(tx, ty - 1) && !this.isWater(tx, ty + 1)) continue;
 
         let nearShoreDist = Infinity;
-        for (let dy = -3; dy <= 3; dy++) {
-          for (let dx = -3; dx <= 3; dx++) {
+        for (let dy = -4; dy <= 4; dy++) {
+          for (let dx = -4; dx <= 4; dx++) {
             const d = Math.hypot(dx, dy);
-            if (d < 1.1 || d > 3.6) continue;
+            if (d < 1.1 || d > 4.2) continue;
             const lx = tx + dx;
             const ly = ty + dy;
             if (lx < 1 || ly < 1 || lx >= MAP_W - 1 || ly >= MAP_H - 1) continue;
@@ -6626,37 +7166,57 @@ export class WorldScene extends Phaser.Scene {
             }
           }
         }
+        const z = detectFishingZone(this.m.info.id, tx, ty).id;
         if (nearShoreDist >= 1.1 && nearShoreDist <= 3.6) {
-          const z = detectFishingZone(this.m.info.id, tx, ty).id;
           this.hotspotCandidates.push({ tx, ty, x: tx * T + 8, y: ty * T + 8, zoneId: z });
+        } else if (
+          nearShoreDist > 3.8 &&
+          this.isOpenBoatWater(tx - 1, ty) &&
+          this.isOpenBoatWater(tx + 1, ty) &&
+          this.isOpenBoatWater(tx, ty - 1) &&
+          this.isOpenBoatWater(tx, ty + 1)
+        ) {
+          this.deepHotspotCandidates.push({ tx, ty, x: tx * T + 8, y: ty * T + 8, zoneId: z });
         }
       }
     }
 
-    const desired = 4;
     const now = this.time.now;
-    for (let i = 0; i < desired; i++) {
-      this.spawnSingleHotspot(now);
+    for (let i = 0; i < 3; i++) {
+      this.spawnSingleHotspot(now, -9999, -9999, 'shore');
+    }
+    const deepDesired = Math.min(4, Math.max(0, Math.floor(this.deepHotspotCandidates.length / 8)));
+    for (let i = 0; i < Math.max(deepDesired, this.deepHotspotCandidates.length > 0 ? 3 : 0); i++) {
+      this.spawnSingleHotspot(now, -9999, -9999, 'deep');
     }
   }
 
-  private spawnSingleHotspot(now: number, avoidX = -9999, avoidY = -9999) {
-    if (this.hotspotCandidates.length === 0) return;
+  private spawnSingleHotspot(
+    now: number,
+    avoidX = -9999,
+    avoidY = -9999,
+    kind: 'shore' | 'deep' = 'shore',
+  ) {
+    const pool = kind === 'deep' && this.deepHotspotCandidates.length > 0
+      ? this.deepHotspotCandidates
+      : this.hotspotCandidates;
+    if (pool.length === 0) return;
+    const minSep = kind === 'deep' ? 11 * T : 9 * T;
     // Ưu tiên trải đều nhiều vùng câu khác nhau trên bản đồ
-    const usedZones = new Set(this.hotspots.map((h) => h.zoneId));
+    const usedZones = new Set(this.hotspots.filter((h) => (h.kind ?? 'shore') === kind).map((h) => h.zoneId));
     let best: { tx: number; ty: number; x: number; y: number; zoneId: number } | null = null;
 
-    for (let attempt = 0; attempt < 48; attempt++) {
-      const c = this.hotspotCandidates[Math.floor(Math.random() * this.hotspotCandidates.length)];
-      if (Math.hypot(c.x - avoidX, c.y - avoidY) < 9 * T) continue;
-      if (this.hotspots.some((h) => Math.hypot(h.x - c.x, h.y - c.y) < 10 * T)) continue;
-      if (!usedZones.has(c.zoneId) || attempt >= 20) {
+    for (let attempt = 0; attempt < 56; attempt++) {
+      const c = pool[Math.floor(Math.random() * pool.length)];
+      if (Math.hypot(c.x - avoidX, c.y - avoidY) < minSep) continue;
+      if (this.hotspots.some((h) => Math.hypot(h.x - c.x, h.y - c.y) < minSep)) continue;
+      if (!usedZones.has(c.zoneId) || attempt >= 24) {
         best = c;
         break;
       }
     }
     if (!best) {
-      best = this.hotspotCandidates[Math.floor(Math.random() * this.hotspotCandidates.length)];
+      best = pool[Math.floor(Math.random() * pool.length)];
     }
     this.hotspots.push({
       id: ++this.hotspotSeq,
@@ -6665,34 +7225,43 @@ export class WorldScene extends Phaser.Scene {
       x: best.x,
       y: best.y,
       zoneId: best.zoneId,
+      kind,
       phase: Math.random() * Math.PI * 2,
       born: now,
-      expiresAt: now + Phaser.Math.Between(75_000, 115_000),
+      expiresAt: now + Phaser.Math.Between(kind === 'deep' ? 95_000 : 75_000, kind === 'deep' ? 145_000 : 115_000),
       lastBubbleAt: now + Phaser.Math.Between(0, 600),
-      lastJumpAt: now + Phaser.Math.Between(2200, 5200),
+      lastJumpAt: now + Phaser.Math.Between(1800, 4600),
     });
     this.syncHotspotsToWorldInfo();
   }
 
   private syncHotspotsToWorldInfo() {
-    worldInfo.hotspots = this.hotspots.map((h) => ({ tx: h.tx, ty: h.ty, zoneId: h.zoneId }));
+    worldInfo.hotspots = this.hotspots.map((h) => ({
+      tx: h.tx,
+      ty: h.ty,
+      zoneId: h.zoneId,
+      deep: h.kind === 'deep',
+    }));
   }
 
   private findHotspotNearCast(t: { x: number; y: number; dx: number; dy: number } | null): WaterHotspot | null {
     if (!t || this.hotspots.length === 0) return null;
-    const maxDist = 2.4 * T;
-    // Kiểm tra cả điểm rơi cơ bản lẫn điểm rơi sâu +1..2 ô theo hướng quăng cần
+    // Kiểm tra điểm rơi cơ bản, điểm rơi sâu +1..2 ô theo hướng quăng cần, và vị trí thuyền nếu đang ngồi trên vùng cá hiếm!
     const probes: [number, number][] = [
       [t.x, t.y],
       [t.x + t.dx * T, t.y + t.dy * T],
       [t.x + t.dx * 1.8 * T, t.y + t.dy * 1.8 * T],
     ];
+    if (this.inBoat && this.player) {
+      probes.push([this.player.x, this.player.y]);
+    }
     let best: WaterHotspot | null = null;
-    let bestD = maxDist;
+    let bestD = Infinity;
     for (const h of this.hotspots) {
+      const limit = h.kind === 'deep' ? 3.1 * T : 2.4 * T;
       for (const [px, py] of probes) {
         const d = Math.hypot(h.x - px, h.y - py);
-        if (d <= bestD) {
+        if (d <= limit && d < bestD) {
           bestD = d;
           best = h;
         }
@@ -6705,8 +7274,13 @@ export class WorldScene extends Phaser.Scene {
     const idx = this.hotspots.findIndex((h) => h.id === id);
     if (idx < 0) return;
     const old = this.hotspots[idx];
+    const kind: 'shore' | 'deep' = old.kind === 'deep' ? 'deep' : 'shore';
     this.hotspots.splice(idx, 1);
-    this.spawnSingleHotspot(this.time.now, old.x, old.y);
+    if (old.kind !== 'chum') {
+      this.spawnSingleHotspot(this.time.now, old.x, old.y, kind);
+    } else {
+      this.syncHotspotsToWorldInfo();
+    }
   }
 
   private updateHotspots(time: number) {
@@ -6768,89 +7342,137 @@ export class WorldScene extends Phaser.Scene {
 
     for (let i = this.hotspots.length - 1; i >= 0; i--) {
       const h = this.hotspots[i];
-      // Tự xoay vòng địa điểm sau 75–115s (không bao giờ biến mất khi người chơi đang câu trúng!)
+      const isDeep = h.kind === 'deep';
+      // Tự xoay vòng địa điểm sau 75–145s (không bao giờ biến mất khi người chơi đang câu trúng!)
       if (time > h.expiresAt && this.activeCastHotspotId !== h.id) {
         this.hotspots.splice(i, 1);
-        this.spawnSingleHotspot(time, h.x, h.y);
+        if (h.kind !== 'chum') {
+          this.spawnSingleHotspot(time, h.x, h.y, isDeep ? 'deep' : 'shore');
+        } else {
+          this.syncHotspotsToWorldInfo();
+        }
         continue;
       }
 
-      if (h.x < wv.x - 42 || h.x > wv.right + 42 || h.y < wv.y - 42 || h.y > wv.bottom + 42) continue;
+      if (h.x < wv.x - 56 || h.x > wv.right + 56 || h.y < wv.y - 56 || h.y > wv.bottom + 56) continue;
 
-      const p1 = (tSec * 0.78 + h.phase) % 1;
+      const p1 = (tSec * (isDeep ? 0.68 : 0.78) + h.phase) % 1;
       const p2 = (p1 + 0.5) % 1;
       const pulse = 0.5 + 0.5 * Math.sin(tSec * 3.6 + h.phase);
 
-      // Lõi nước sáng lấp lánh dưới vòng sủi bọt
-      gfx.fillStyle(0xfef08a, 0.16 + pulse * 0.1);
-      gfx.fillEllipse(h.x, h.y, 18 + pulse * 4, 9.5 + pulse * 2);
+      if (isDeep) {
+        // ✨🐟 VÙNG NƯỚC CÁ HIẾM NGOÀI KHƠI (dành cho thuyền ra câu — rộng, rực rỡ + đàn cá bơi lượn rõ rệt!)
+        gfx.fillStyle(0xc084fc, 0.14 + pulse * 0.08);
+        gfx.fillEllipse(h.x, h.y, 34 + pulse * 6, 18 + pulse * 3);
+        gfx.fillStyle(0xfde047, 0.2 + pulse * 0.12);
+        gfx.fillEllipse(h.x, h.y, 22 + pulse * 4, 11.5 + pulse * 2);
 
-      // Vòng sóng 1: viền trắng sắc nét bên ngoài + lõi vàng hoàng kim (nổi bật trên cả nền sáng Sunset lẫn nền tối Starfall!)
-      const rx1 = 6 + p1 * 18;
-      const ry1 = rx1 * 0.52;
-      gfx.lineStyle(2.1 * (1 - p1 * 0.35), 0xffffff, (1 - p1) * 0.76);
-      gfx.strokeEllipse(h.x, h.y, rx1 * 2, ry1 * 2);
-      gfx.lineStyle(1.25 * (1 - p1 * 0.35), 0xfde047, (1 - p1) * 0.92);
-      gfx.strokeEllipse(h.x, h.y, rx1 * 2, ry1 * 2);
+        // 2 vòng sóng hào quang vàng kim + tím tinh vân tỏa rộng trên mặt nước sâu
+        const rx1 = 10 + p1 * 24;
+        const ry1 = rx1 * 0.52;
+        gfx.lineStyle(2.4 * (1 - p1 * 0.35), 0xfef08a, (1 - p1) * 0.92);
+        gfx.strokeEllipse(h.x, h.y, rx1 * 2, ry1 * 2);
 
-      // Vòng sóng 2 lệch pha: viền trắng mảnh + lõi ngọc lam rực rỡ
-      const rx2 = 5 + p2 * 16;
-      const ry2 = rx2 * 0.52;
-      gfx.lineStyle(1.65 * (1 - p2 * 0.35), 0xffffff, (1 - p2) * 0.58);
-      gfx.strokeEllipse(h.x, h.y, rx2 * 2, ry2 * 2);
-      gfx.lineStyle(1.0 * (1 - p2 * 0.35), 0x38bdf8, (1 - p2) * 0.85);
-      gfx.strokeEllipse(h.x, h.y, rx2 * 2, ry2 * 2);
+        const rx2 = 8 + p2 * 22;
+        const ry2 = rx2 * 0.52;
+        gfx.lineStyle(1.9 * (1 - p2 * 0.35), 0xc084fc, (1 - p2) * 0.88);
+        gfx.strokeEllipse(h.x, h.y, rx2 * 2, ry2 * 2);
 
-      // Ngôi sao nhỏ xoay nhẹ báo hiệu điểm cá hiếm
-      const starY = h.y - 4.5 - pulse * 2.2;
-      gfx.fillStyle(0xffffff, 0.85);
-      gfx.fillRect(h.x - 2.6, starY - 0.5, 5.2, 1.0);
-      gfx.fillRect(h.x - 0.5, starY - 2.6, 1.0, 5.2);
-      gfx.fillStyle(0xfde047, 0.95);
-      gfx.fillCircle(h.x, starY, 1.15);
+        // 3 bóng cá hiếm ánh vàng/ngọc bơi lượn thành đàn tròn ngay trong vùng nước!
+        for (let f = 0; f < 3; f++) {
+          const ang = tSec * 1.55 + h.phase + f * ((Math.PI * 2) / 3);
+          const orbitRx = 9.5 + (f % 2) * 2.5;
+          const orbitRy = orbitRx * 0.52;
+          const fx = h.x + Math.cos(ang) * orbitRx;
+          const fy = h.y + Math.sin(ang) * orbitRy;
+          const txDir = -Math.sin(ang);
+          const tyDir = Math.cos(ang) * 0.52;
+          const fishCol = f === 0 ? 0xfde047 : f === 1 ? 0x67e8f9 : 0xf472b6;
+          gfx.fillStyle(fishCol, 0.86);
+          gfx.fillEllipse(fx, fy, 4.6, 2.3);
+          gfx.fillStyle(0xffffff, 0.72);
+          gfx.fillCircle(fx - txDir * 2.4, fy - tyDir * 2.4, 1.0);
+        }
+
+        // Ngôi sao 4 cánh lớn báo hiệu vùng cá hiếm ngoài khơi
+        const starY = h.y - 6.5 - pulse * 2.8;
+        gfx.fillStyle(0xffffff, 0.94);
+        gfx.fillRect(h.x - 3.6, starY - 0.6, 7.2, 1.2);
+        gfx.fillRect(h.x - 0.6, starY - 3.6, 1.2, 7.2);
+        gfx.fillStyle(0xfde047, 1);
+        gfx.fillCircle(h.x, starY, 1.5);
+      } else {
+        // Lõi nước sáng lấp lánh dưới vòng sủi bọt ven bờ
+        gfx.fillStyle(0xfef08a, 0.16 + pulse * 0.1);
+        gfx.fillEllipse(h.x, h.y, 18 + pulse * 4, 9.5 + pulse * 2);
+
+        // Vòng sóng 1: viền trắng sắc nét bên ngoài + lõi vàng hoàng kim
+        const rx1 = 6 + p1 * 18;
+        const ry1 = rx1 * 0.52;
+        gfx.lineStyle(2.1 * (1 - p1 * 0.35), 0xffffff, (1 - p1) * 0.76);
+        gfx.strokeEllipse(h.x, h.y, rx1 * 2, ry1 * 2);
+        gfx.lineStyle(1.25 * (1 - p1 * 0.35), 0xfde047, (1 - p1) * 0.92);
+        gfx.strokeEllipse(h.x, h.y, rx1 * 2, ry1 * 2);
+
+        // Vòng sóng 2 lệch pha: viền trắng mảnh + lõi ngọc lam rực rỡ
+        const rx2 = 5 + p2 * 16;
+        const ry2 = rx2 * 0.52;
+        gfx.lineStyle(1.65 * (1 - p2 * 0.35), 0xffffff, (1 - p2) * 0.58);
+        gfx.strokeEllipse(h.x, h.y, rx2 * 2, ry2 * 2);
+        gfx.lineStyle(1.0 * (1 - p2 * 0.35), 0x38bdf8, (1 - p2) * 0.85);
+        gfx.strokeEllipse(h.x, h.y, rx2 * 2, ry2 * 2);
+
+        // Ngôi sao nhỏ xoay nhẹ báo hiệu điểm cá hiếm
+        const starY = h.y - 4.5 - pulse * 2.2;
+        gfx.fillStyle(0xffffff, 0.85);
+        gfx.fillRect(h.x - 2.6, starY - 0.5, 5.2, 1.0);
+        gfx.fillRect(h.x - 0.5, starY - 2.6, 1.0, 5.2);
+        gfx.fillStyle(0xfde047, 0.95);
+        gfx.fillCircle(h.x, starY, 1.15);
+      }
 
       // Hạt bọt khí & tinh tú nổi lên đều đặn trong vùng camera
-      if (!this.paused && time > h.lastBubbleAt + 680) {
+      if (!this.paused && time > h.lastBubbleAt + (isDeep ? 520 : 680)) {
         h.lastBubbleAt = time + Phaser.Math.Between(-80, 140);
-        const bx = h.x + Phaser.Math.Between(-7, 7);
-        const by = h.y + Phaser.Math.Between(-3, 3);
-        const isStar = Math.random() < 0.45 && this.textures.exists('star_mote');
+        const bx = h.x + Phaser.Math.Between(isDeep ? -11 : -7, isDeep ? 11 : 7);
+        const by = h.y + Phaser.Math.Between(isDeep ? -5 : -3, isDeep ? 5 : 3);
+        const isStar = Math.random() < (isDeep ? 0.65 : 0.45) && this.textures.exists('star_mote');
         const pt = this.add
           .image(bx, by, isStar ? 'star_mote' : 'bubble')
-          .setTint(isStar ? (Math.random() < 0.55 ? 0xfef08a : 0x67e8f9) : 0xe0faff)
-          .setScale(isStar ? 0.38 : 0.34)
-          .setAlpha(0.88)
+          .setTint(isStar ? (isDeep ? (Math.random() < 0.55 ? 0xfde047 : 0xe879f9) : Math.random() < 0.55 ? 0xfef08a : 0x67e8f9) : 0xe0faff)
+          .setScale(isStar ? (isDeep ? 0.45 : 0.38) : 0.34)
+          .setAlpha(0.9)
           .setDepth(-626);
         if (isStar) pt.setBlendMode(Phaser.BlendModes.ADD);
         this.tweens.add({
           targets: pt,
-          y: by - Phaser.Math.Between(7, 13),
+          y: by - Phaser.Math.Between(8, isDeep ? 16 : 13),
           scale: isStar ? 0.08 : 0.62,
           alpha: 0,
-          duration: 720,
+          duration: 760,
           ease: 'Sine.easeOut',
           onComplete: () => pt.destroy(),
         });
       }
 
-      // Thỉnh thoảng một bóng cá vàng tí hon bật nhảy vui mắt tại Điểm Sủi Bọt
+      // Thỉnh thoảng một bóng cá vàng bật nhảy vui mắt (vùng ngoài khơi cá nhảy thường xuyên & rực rỡ hơn!)
       if (!this.paused && time > h.lastJumpAt) {
-        h.lastJumpAt = time + Phaser.Math.Between(4200, 7400);
+        h.lastJumpAt = time + Phaser.Math.Between(isDeep ? 2600 : 4200, isDeep ? 5000 : 7400);
         const jf = this.add
-          .image(h.x, h.y + 1, 'jumpfish')
-          .setTint(0xfef08a)
-          .setScale(0.68)
-          .setAlpha(0.92)
+          .image(h.x + (isDeep ? Phaser.Math.Between(-6, 6) : 0), h.y + 1, 'jumpfish')
+          .setTint(isDeep ? (Math.random() < 0.5 ? 0xfde047 : 0xf472b6) : 0xfef08a)
+          .setScale(isDeep ? 0.82 : 0.68)
+          .setAlpha(0.95)
           .setDepth(h.y + 1);
         const dir = Math.random() < 0.5 ? 1 : -1;
         jf.setFlipX(dir < 0);
         this.tweens.addCounter({
           from: 0,
           to: 1,
-          duration: 520,
+          duration: 540,
           onUpdate: (tw) => {
             const k = tw.getValue() ?? 0;
-            jf.setPosition(h.x + dir * k * 9, h.y + 1 - Math.sin(k * Math.PI) * 11).setAngle(dir * (k * 100 - 50));
+            jf.setPosition(h.x + dir * k * (isDeep ? 11 : 9), h.y + 1 - Math.sin(k * Math.PI) * (isDeep ? 14 : 11)).setAngle(dir * (k * 100 - 50));
           },
           onComplete: () => jf.destroy(),
         });
@@ -7030,7 +7652,7 @@ export class WorldScene extends Phaser.Scene {
       for (let slotIdx = 0; slotIdx < chosen.length; slotIdx++) {
         const c = chosen[slotIdx];
         const key = `${wave.waveId}:${this.currentMapId}:${slotIdx}`;
-        if (collectedSalvageKeys.has(key)) continue;
+        if (collectedSalvageKeys.has(key) || (game().claimedSalvageKeys ?? []).includes(key)) continue;
 
         const kind: 'chest' | 'bottle' = slotIdx % 2 === 0 ? 'chest' : 'bottle';
         const isChest = kind === 'chest';
@@ -7100,8 +7722,25 @@ export class WorldScene extends Phaser.Scene {
             this.collectDriftingSalvageNode(node);
           } else {
             const safe = this.findSafeEventShoreTile(node.tx, node.ty, node.zoneId);
-            this.walkTarget = { x: safe.tx * T + 8, y: safe.ty * T + 8 };
-            this.walkMarkerRings.push({ x: node.x, y: node.y, born: this.time.now });
+            const targetX = this.inBoat ? node.x : safe.tx * T + 8;
+            const targetY = this.inBoat ? node.y : safe.ty * T + 8;
+            this.navigateToWorldPoint(targetX, targetY, {
+              spawnRing: true,
+              pendingInteract: {
+                x: node.x,
+                y: node.y,
+                r: 4.8 * T,
+                label: () => '📦 Nhặt kho báu trôi dạt',
+                run: () => {
+                  if (this.driftingSalvageNodes.includes(node)) {
+                    this.collectDriftingSalvageNode(node);
+                  }
+                },
+              },
+              interactDist: 4.4 * T,
+              faceTarget: { x: node.x, y: node.y },
+            });
+            this.walkMarkerRings.push({ x: node.x, y: node.y, born: this.time.now, color: 0xfacc15 });
           }
         });
 
@@ -7156,7 +7795,7 @@ export class WorldScene extends Phaser.Scene {
   }
 
   private collectDriftingSalvageNode(node: DriftingSalvageNode) {
-    if (collectedSalvageKeys.has(node.key)) return;
+    if (collectedSalvageKeys.has(node.key) || (game().claimedSalvageKeys ?? []).includes(node.key)) return;
     collectedSalvageKeys.add(node.key);
     const idx = this.driftingSalvageNodes.indexOf(node);
     if (idx >= 0) this.driftingSalvageNodes.splice(idx, 1);
@@ -7166,9 +7805,14 @@ export class WorldScene extends Phaser.Scene {
     node.label.destroy();
     worldInfo.driftingSalvageCount = this.driftingSalvageNodes.length;
 
-    const res = useGame.getState().apply((draft, now) => collectDriftingSalvage(draft, node.kind, this.currentMapId, now));
+    const res = useGame.getState().apply((draft, now) => collectDriftingSalvage(draft, node.kind, this.currentMapId, now, node.key));
     if (!res) return;
     useGame.getState().saveNow();
+
+    if (res.gold === 0 && res.tokens === 0 && res.salvageParts === 0) {
+      useGame.getState().toast(res.msg);
+      return;
+    }
 
     const isChest = node.kind === 'chest';
     this.waterBurstRings(node.x, node.y, 3);
@@ -7565,10 +8209,10 @@ export class WorldScene extends Phaser.Scene {
     const cleanHost = hostName?.trim() || 'Cần Thủ';
     const bannerText =
       kind === 'fireworks'
-        ? `🎆 ${cleanHost} khai tiệc Pháo Hoa! (+35% Hiếm · +25% Vàng)`
+        ? `🎆 ${cleanHost} khai tiệc Pháo Hoa! (+16% Hiếm · +14% Vàng)`
         : kind === 'sky_lantern'
-          ? `🏮 ${cleanHost} thả Đèn Trời Ước Nguyện! (+40% Đột Biến · +20% XP)`
-          : `🍤 ${cleanHost} mở Tiệc Thính Hoàng Kim! (+30% Cắn Nhanh · +35% Vàng)`;
+          ? `🏮 ${cleanHost} thả Đèn Trời Ước Nguyện! (+20% Đột Biến · +12% XP)`
+          : `🍤 ${cleanHost} mở Tiệc Thính Hoàng Kim! (-15% Chờ Cắn · +16% Vàng)`;
 
     useGame.getState().toast(bannerText);
     if (mapId && mapId !== this.currentMapId) return;
@@ -7847,9 +8491,11 @@ export class WorldScene extends Phaser.Scene {
     );
     if (hitGoldenSpot) salvageBoost = true;
 
+    const isDeepHotspot = Boolean(hitHotspot && hitHotspot.kind === 'deep');
     const isHotspot = Boolean(hitHotspot || hitApex || seaBossId || hitGoldenSpot);
     this.activeCastHotspotId = hitHotspot?.id ?? null;
     worldInfo.hotspot = isHotspot;
+    worldInfo.deepHotspot = isDeepHotspot;
     if (seaBossId && this.seaBossSpot && nearSeaBossVortex) {
       const bCol = hexToInt(seaBossSched.boss.color, 0x38bdf8);
       this.waterBurstRings(this.seaBossSpot.x, this.seaBossSpot.y, 4);
@@ -7867,12 +8513,19 @@ export class WorldScene extends Phaser.Scene {
       this.sparkles(this.goldenSpotPos.x, this.goldenSpotPos.y - 4, 12, 0xfde047);
       this.floatText(this.goldenSpotPos.x, this.goldenSpotPos.y - 14, '✨ ĐIỂM HOÀNG KIM!', '#fde047', 8.5);
       sfx.levelUp();
+    } else if (hitHotspot && isDeepHotspot) {
+      this.waterBurstRings(hitHotspot.x, hitHotspot.y, 4);
+      this.sparkles(hitHotspot.x, hitHotspot.y - 4, 14, 0xfde047);
+      this.sparkles(hitHotspot.x, hitHotspot.y - 6, 8, 0xe879f9);
+      this.floatText(hitHotspot.x, hitHotspot.y - 14, '✨🐟 VÙNG CÁ HIẾM (+38%)!', '#fde047', 8.5);
+      sfx.bigCatch();
+      useGame.getState().toast('✨🐟 Trúng Vùng Cá Hiếm Ngoài Khơi! (+38% cá hiếm · +12% cỡ cá · cắn cực nhanh!)');
     } else if (hitHotspot) {
       this.waterBurstRings(hitHotspot.x, hitHotspot.y, 3);
       this.sparkles(hitHotspot.x, hitHotspot.y - 4, 9, 0xfef08a);
       this.floatText(hitHotspot.x, hitHotspot.y - 12, '✨ ĐIỂM CÁ HIẾM!', '#fde047', 8);
       sfx.levelUp();
-      useGame.getState().toast('✨ Trúng Điểm Sủi Bọt Cá Hiếm! (+40% hiếm & đột biến)');
+      useGame.getState().toast('✨ Trúng Điểm Sủi Bọt Cá Hiếm! (+22% hiếm & đột biến)');
     }
 
     // Sight-Casting: phát hiện Bóng Cá Lớn / Lấp Lánh Vàng / Tím Thần Thoại quanh vị trí quăng cần!
@@ -7898,6 +8551,7 @@ export class WorldScene extends Phaser.Scene {
       rain: this.rainNow,
       zoneId: zoneDef.id,
       hotspot: isHotspot,
+      deepHotspot: isDeepHotspot || undefined,
       shadowTier,
       seaBossId,
       salvageBoost: salvageBoost || undefined,
@@ -8022,6 +8676,7 @@ export class WorldScene extends Phaser.Scene {
     this.fishGear = null;
     this.activeCastHotspotId = null;
     worldInfo.hotspot = false;
+    worldInfo.deepHotspot = false;
     this.player.anims.timeScale = 1;
     if (this.isChibiSheetPlayer()) {
       this.player.setAngle(0);
@@ -9192,39 +9847,38 @@ export class WorldScene extends Phaser.Scene {
       .particles(0, 0, 'snowflake', { x: X, y: { min: -30, max: 0 }, speedY: { min: 14, max: 30 }, speedX: { min: -10, max: 6 }, scale: { min: 0.2, max: 0.44 }, lifespan: 7200, frequency: 125, alpha: { start: 0.52, end: 0.1 }, emitting: false })
       .setDepth(95003);
 
-    // Hạt bầu trời Vật Tổ Thời Tiết (Đêm Sao & Bão Đột Biến) dùng trên mọi thế giới!
-    const totemTex = this.textures.exists('star_mote') ? 'star_mote' : 'spark';
-    this.totemStarMotes = this.add
-      .particles(0, 0, totemTex, {
-        x: { min: -360, max: 360 },
-        y: { min: -220, max: 220 },
-        speedY: { min: -10, max: -2 },
-        speedX: { min: -5, max: 5 },
-        scale: { start: 0.55, end: 0 },
-        alpha: { start: 0.9, end: 0 },
-        tint: [0xe0f2fe, 0x93c5fd, 0xc4b5fd, 0xfef08a],
-        blendMode: 'ADD',
-        lifespan: 2400,
-        frequency: 95,
+    // 🍃 Gió thổi xiên (khi Gió Mạnh / Giông Bão)
+    const windTex = this.textures.exists('spark') ? 'spark' : 'leaf';
+    this.weatherWindFx = this.add
+      .particles(0, 0, windTex, {
+        x: { min: -380, max: 120 },
+        y: { min: -240, max: 240 },
+        speedX: { min: 145, max: 245 },
+        speedY: { min: 22, max: 64 },
+        scaleX: { start: 2.2, end: 0.5 },
+        scaleY: { start: 0.35, end: 0.15 },
+        alpha: { start: 0.42, end: 0 },
+        tint: [0xe0f2fe, 0xa7f3d0, 0xffffff],
+        lifespan: 1250,
+        frequency: 75,
         emitting: false,
       })
-      .setDepth(95004);
+      .setDepth(95003);
 
-    this.totemMutationMotes = this.add
-      .particles(0, 0, totemTex, {
-        x: { min: -360, max: 360 },
-        y: { min: -220, max: 220 },
-        speedY: { min: -18, max: -5 },
-        speedX: { min: -10, max: 10 },
-        scale: { start: 0.65, end: 0 },
-        alpha: { start: 0.95, end: 0 },
-        tint: [0x22d3ee, 0xe879f9, 0xfde047, 0xa855f7, 0x34d399],
-        blendMode: 'ADD',
-        lifespan: 2200,
-        frequency: 72,
-        emitting: false,
-      })
-      .setDepth(95004);
+    // 🌫️ Màn sương mù dịu (khi Sương Mù / Giông Bão)
+    this.weatherFogRect = this.add
+      .rectangle(0, 0, 2400, 1600, 0xcbd5e1, 0)
+      .setOrigin(0.5, 0.5)
+      .setScrollFactor(0)
+      .setDepth(95005);
+
+    // ⛈️ Tia chớp dịu từ xa (khi Giông Bão)
+    this.stormFlashRect = this.add
+      .rectangle(0, 0, 2400, 1600, 0xe0f2fe, 0)
+      .setOrigin(0.5, 0.5)
+      .setScrollFactor(0)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(95006);
   }
 
   /** Dựng hiệu ứng môi trường địa danh tự động theo dữ liệu thực tế từ map.ts (núi lửa V10, rừng trúc V12, đầm suối nóng V17, vực băng V18!) */
@@ -10099,46 +10753,6 @@ export class WorldScene extends Phaser.Scene {
     const wv = this.cameras.main.worldView;
     const tSec = time * 0.001;
 
-    // 0. Hiệu ứng bầu trời Vật Tổ Thời Tiết đang kích hoạt (trên mọi bản đồ!)
-    if (this.activeTotemId === 'totem_mutation') {
-      const mBands: { yFrac: number; amp: number; freq: number; speed: number; color: number; alpha: number; h: number }[] = [
-        { yFrac: 0.14, amp: 18, freq: 0.012, speed: 0.55, color: 0xe879f9, alpha: 0.09, h: 36 },
-        { yFrac: 0.23, amp: 14, freq: 0.015, speed: -0.42, color: 0x22d3ee, alpha: 0.085, h: 32 },
-        { yFrac: 0.10, amp: 20, freq: 0.01, speed: 0.36, color: 0xfde047, alpha: 0.065, h: 28 },
-      ];
-      const segs = 14;
-      const stepW = (wv.width + 48) / segs;
-      for (let bi = 0; bi < mBands.length; bi++) {
-        const b = mBands[bi];
-        const baseY = wv.y + wv.height * b.yFrac;
-        for (let i = 0; i < segs; i++) {
-          const sx = wv.x - 24 + i * stepW;
-          const sy = baseY + Math.sin(sx * b.freq + tSec * b.speed + bi * 2.1) * b.amp;
-          const sh = 0.55 + 0.45 * Math.sin(tSec * 1.8 + i * 0.8 + bi);
-          gfx.fillStyle(b.color, b.alpha * sh);
-          gfx.fillEllipse(sx + stepW * 0.5, sy, stepW * 1.65, b.h * 0.6);
-        }
-      }
-    } else if (this.activeTotemId === 'totem_sun' && this.currentMapId !== 'sunset_mirage') {
-      for (const [xFrac, w, phase] of [
-        [0.2, 48, 0.2],
-        [0.52, 60, 1.5],
-        [0.82, 46, 2.9],
-      ] as const) {
-        const sh = 0.65 + 0.35 * Math.sin(tSec * 1.3 + phase);
-        const topX = wv.x + wv.width * xFrac + Math.sin(tSec * 0.4 + phase) * 12;
-        const slant = wv.height * 0.52;
-        gfx.fillStyle(0xfef08a, 0.075 * sh);
-        gfx.beginPath();
-        gfx.moveTo(topX, wv.y - 24);
-        gfx.lineTo(topX + w, wv.y - 24);
-        gfx.lineTo(topX + w - slant, wv.bottom + 24);
-        gfx.lineTo(topX - slant, wv.bottom + 24);
-        gfx.closePath();
-        gfx.fillPath();
-      }
-    }
-
     // 1. Tia nắng chéo vàng-hồng lung linh xuyên màn sương trên Đảo Ảo Ảnh Hoàng Hôn ('sunset_mirage')
     if (this.currentMapId === 'sunset_mirage') {
       const shafts = [
@@ -10165,8 +10779,8 @@ export class WorldScene extends Phaser.Scene {
       return;
     }
 
-    // 2. Sao băng lướt ngang bầu trời tinh vân & phản chiếu lấp lánh trên mặt nước ('starfall_abyss' hoặc khi kích hoạt Vật Tổ Đêm Sao!)
-    if (this.currentMapId === 'starfall_abyss' || this.activeTotemId === 'totem_star') {
+    // 2. Sao băng lướt ngang bầu trời tinh vân & phản chiếu lấp lánh trên mặt nước ('starfall_abyss')
+    if (this.currentMapId === 'starfall_abyss') {
       if (!this.paused && time >= this.nextShootingStarAt) {
         this.nextShootingStarAt = time + Phaser.Math.Between(1400, 3100);
         const cols = [0x67e8f9, 0xe879f9, 0xfef08a, 0xffffff];
@@ -10452,21 +11066,32 @@ export class WorldScene extends Phaser.Scene {
       }
     }
 
-    const activeTotem = getActiveTotem(game(), now);
-    const totemId = activeTotem?.id ?? null;
-    this.activeTotemId = totemId;
-
     if (time > this.timers.env) {
       this.timers.env = time + 500;
       const baseNight = isNight(now);
-      const baseRain = isRaining(now);
-      this.nightNow = totemId === 'totem_star' ? true : totemId === 'totem_sun' ? false : baseNight;
-      this.rainNow = totemId === 'totem_rain' ? true : totemId === 'totem_sun' ? false : baseRain;
-      // Vật Tổ Mưa Rào ép mưa thật (trên aurora_fjord chuyển thành bão tuyết); mặc định Sunset/Starfall trời quang!
-      this.rain.emitting =
-        totemId === 'totem_rain'
-          ? !isAuroraFjord
-          : this.rainNow && !isAuroraFjord && !isSunsetMirage && !isStarfallAbyss;
+      const effW = getEffectiveWeather(this.currentMapId, now, baseNight);
+      this.nightNow = effW.isNightNow;
+      this.rainNow = effW.isRainNow;
+      this.weatherNow = effW.id;
+      // Mưa Rào & Giông Bão rơi hạt thật (trên aurora_fjord chuyển thành tuyết/bão tuyết!)
+      this.rain.emitting = this.rainNow && !isAuroraFjord;
+      if (this.weatherWindFx) {
+        this.weatherWindFx.emitting = effW.isWindyNow;
+      }
+      if (this.weatherFogRect) {
+        const fogTarget = effW.id === 'fog' ? (this.nightNow ? 0.16 : 0.14) : effW.id === 'storm' ? 0.07 : 0;
+        this.weatherFogRect.setFillStyle(this.nightNow ? 0x6366f1 : 0xdbeafe, fogTarget);
+      }
+      // Thông báo nhẹ mỗi khi thời tiết tự nhiên chuyển đợt trên bản đồ đang đứng
+      const announceKey = `${this.currentMapId}:${effW.id}`;
+      if (this.lastAnnouncedWeatherKey && this.lastAnnouncedWeatherKey !== announceKey) {
+        useGame
+          .getState()
+          .toast(
+            `${effW.displayEmoji} Thời tiết chuyển sang ${effW.displayName}! (${effW.def.summary})`,
+          );
+      }
+      this.lastAnnouncedWeatherKey = announceKey;
       this.updateFrenzyState(now);
     }
 
@@ -10477,20 +11102,27 @@ export class WorldScene extends Phaser.Scene {
     const inMistSwamp = !isCoral && !isLanternTown && !isAuroraFjord && !isSunsetMirage && !isStarfallAbyss && zoneId === 4;
 
     this.rain.setPosition(wv.x, wv.y);
-
-    // Hạt riêng cho Vật Tổ Đêm Sao & Vật Tổ Bão Đột Biến
-    if (this.totemStarMotes) {
-      this.totemStarMotes.emitting = totemId === 'totem_star';
-      if (totemId === 'totem_star') this.totemStarMotes.setPosition(this.player.x, this.player.y);
+    if (this.weatherWindFx && this.weatherWindFx.emitting) {
+      this.weatherWindFx.setPosition(this.player.x, this.player.y);
     }
-    if (this.totemMutationMotes) {
-      this.totemMutationMotes.emitting = totemId === 'totem_mutation';
-      if (totemId === 'totem_mutation') this.totemMutationMotes.setPosition(this.player.x, this.player.y);
+    if (this.weatherFogRect) {
+      this.weatherFogRect.setPosition(this.scale.width * 0.5, this.scale.height * 0.5);
+    }
+    if (this.stormFlashRect) {
+      this.stormFlashRect.setPosition(this.scale.width * 0.5, this.scale.height * 0.5);
+      if (this.weatherNow === 'storm' && time > this.nextStormFlashAt) {
+        this.nextStormFlashAt = time + 7500 + Math.random() * 6500;
+        this.stormFlashRect.setAlpha(0.2);
+        this.tweens.add({ targets: this.stormFlashRect, alpha: 0, duration: 260, ease: 'Quad.easeOut' });
+      }
     }
 
     // Mưa tạo gợn nước nhỏ ngẫu nhiên trên hồ
     if (
-      (totemId === 'totem_rain' ? !isAuroraFjord : this.rainNow && !isAuroraFjord && !isSunsetMirage && !isStarfallAbyss) &&
+      this.rainNow &&
+      !isAuroraFjord &&
+      !isSunsetMirage &&
+      !isStarfallAbyss &&
       time > this.timers.ripple
     ) {
       this.timers.ripple = time + 140;
@@ -10659,20 +11291,11 @@ export class WorldScene extends Phaser.Scene {
       em.setPosition(wv.x, wv.y);
     }
 
-    // Nắng vàng hoàng hôn / bình minh ấm áp (Golden Hour) + sắc thái khí quyển nhẹ đặc trưng từng thế giới & Vật Tổ Thời Tiết
+    // Nắng vàng hoàng hôn / bình minh ấm áp (Golden Hour) + sắc thái khí quyển nhẹ đặc trưng từng thế giới
     const h = gameHour(now);
     let warmAlpha = 0;
     let warmCol = 0xff8a3d;
-    if (totemId === 'totem_sun') {
-      warmAlpha = 0.135 + Math.sin(time * 0.0012) * 0.018;
-      warmCol = 0xffb74d;
-    } else if (totemId === 'totem_mutation') {
-      warmAlpha = 0.11 + Math.sin(time * 0.0015) * 0.025;
-      warmCol = 0xc026d3;
-    } else if (totemId === 'totem_rain') {
-      warmAlpha = 0.095;
-      warmCol = 0x3b82f6;
-    } else if (isSunsetMirage) {
+    if (isSunsetMirage) {
       // Đảo Ảo Ảnh Hoàng Hôn luôn tắm trong ánh hoàng hôn vàng hồng dịu ngọt!
       warmAlpha = 0.145 + Math.sin(time * 0.0008) * 0.02;
       warmCol = 0xff7854;
@@ -10695,7 +11318,7 @@ export class WorldScene extends Phaser.Scene {
       warmCol = 0xf59e0b;
     }
     const M = 48;
-    if (warmAlpha > 0.01 && (!this.rainNow || isSunsetMirage || totemId !== null)) {
+    if (warmAlpha > 0.01 && (!this.rainNow || isSunsetMirage)) {
       this.tintRect
         .setVisible(true)
         .setPosition(wv.x - M, wv.y - M)
@@ -10707,43 +11330,30 @@ export class WorldScene extends Phaser.Scene {
 
     // Màn đêm trăng thanh & ánh sáng đèn lồng êm dịu (alpha <= 0.34, tách lớp mặt đất nên KHÔNG bao giờ làm chói mặt Chibi!)
     const globalDark = darkness(now);
-    const dark =
-      totemId === 'totem_sun'
-        ? 0
-        : totemId === 'totem_star'
-          ? 0.36
-          : totemId === 'totem_mutation'
-            ? 0.22
-            : isSunsetMirage
-              ? Math.min(0.16, globalDark * 0.25)
-              : isStarfallAbyss
-                ? Math.max(0.24, Math.min(0.36, globalDark * 0.55 + 0.18))
-                : Math.min(0.56, globalDark * 0.9 + (this.rainNow ? 0.1 : 0));
+    const dark = isSunsetMirage
+      ? Math.min(0.16, globalDark * 0.25)
+      : isStarfallAbyss
+        ? Math.max(0.24, Math.min(0.36, globalDark * 0.55 + 0.18))
+        : Math.min(0.56, globalDark * 0.9 + (this.rainNow ? 0.1 : 0));
     let used = 0;
     let usedGround = 0;
     if (dark >= 0.02 || inMistSwamp || isSunsetMirage || isStarfallAbyss || this.playerCampfires.length > 0) {
-      const effDark =
-        totemId === 'totem_sun'
-          ? 0
-          : isSunsetMirage
-            ? Math.max(0.06, dark)
-            : isStarfallAbyss || totemId === 'totem_star' || totemId === 'totem_mutation'
-              ? dark
-              : Math.max(dark, inMistSwamp ? 0.14 : 0);
-      const nightTint =
-        totemId === 'totem_star' || isStarfallAbyss
-          ? 0x120c38
-          : totemId === 'totem_mutation'
-            ? 0x260c42
-            : isSunsetMirage
-              ? 0x2e1222
-              : inMistSwamp && dark < 0.25
-                ? 0x1e1642
-                : isAuroraFjord
-                  ? 0x071836
-                  : isLanternTown
-                    ? 0x16122c
-                    : 0x0c1638;
+      const effDark = isSunsetMirage
+        ? Math.max(0.06, dark)
+        : isStarfallAbyss
+          ? dark
+          : Math.max(dark, inMistSwamp ? 0.14 : 0);
+      const nightTint = isStarfallAbyss
+        ? 0x120c38
+        : isSunsetMirage
+          ? 0x2e1222
+          : inMistSwamp && dark < 0.25
+            ? 0x1e1642
+            : isAuroraFjord
+              ? 0x071836
+              : isLanternTown
+                ? 0x16122c
+                : 0x0c1638;
       if (effDark >= 0.02) {
         this.nightRect
           .setVisible(true)
@@ -10758,7 +11368,7 @@ export class WorldScene extends Phaser.Scene {
         1,
         Math.max(
           effDark * 1.4,
-          isStarfallAbyss || totemId === 'totem_star' ? 0.85 : isSunsetMirage || totemId === 'totem_mutation' ? 0.65 : this.playerCampfires.length > 0 ? 0.48 : 0,
+          isStarfallAbyss ? 0.85 : isSunsetMirage ? 0.65 : this.playerCampfires.length > 0 ? 0.48 : 0,
         ),
       );
       const light = (x: number, y: number, r: number, tint: number, a = 1, maxAlpha = 0.34) => {
@@ -10893,39 +11503,440 @@ export class WorldScene extends Phaser.Scene {
     this.tweens.add({ targets: cam, zoom: this.baseZoom, duration: 180, ease: 'Sine.easeOut' });
   };
 
-  private clearWalkTarget() {
-    this.walkTarget = null;
-    this.pointerHeld = false;
-    this.walkPointerId = null;
-    this.walkBlockedMs = 0;
+  private destroyPropColliders() {
+    if (this.playerPropCollider) {
+      if (this.playerPropCollider.world) {
+        this.playerPropCollider.destroy();
+      }
+      this.playerPropCollider = null;
+    }
+    if (this.propColliders) {
+      // Trên sự kiện shutdown/restart đổi bản đồ, Phaser hủy StaticGroup trước cleanup() nên cần kiểm tra `.children` & `.scene`
+      if (this.propColliders.children) {
+        this.propColliders.clear(true, true);
+        if (this.propColliders.scene) {
+          this.propColliders.destroy();
+        }
+      }
+      this.propColliders = null;
+    }
   }
 
-  private setWalkTargetFromPointer(pointer: Phaser.Input.Pointer, spawnRing: boolean) {
-    const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+  private bindPlayerPropCollider() {
+    if (this.playerPropCollider) {
+      if (this.playerPropCollider.world) {
+        this.playerPropCollider.destroy();
+      }
+      this.playerPropCollider = null;
+    }
+    if (!this.player?.body || !this.propColliders?.children) return;
+    this.playerPropCollider = this.physics.add.collider(this.player, this.propColliders);
+    this.playerPropCollider.active = !this.inBoat;
+  }
+
+  private rebuildPropColliders() {
+    this.destroyPropColliders();
+    if (!this.physics?.add) return;
+    const group = this.physics.add.staticGroup();
+    for (const r of this.landObstacleRects) {
+      const rw = Math.max(2, r.x1 - r.x0);
+      const rh = Math.max(2, r.y1 - r.y0);
+      const zone = this.add.zone(r.x0 + rw * 0.5, r.y0 + rh * 0.5, rw, rh);
+      group.add(zone);
+      const body = zone.body as Phaser.Physics.Arcade.StaticBody | null;
+      body?.setSize(rw, rh, true);
+      body?.updateFromGameObject();
+    }
+    this.propColliders = group;
+    this.bindPlayerPropCollider();
+  }
+
+  private rebuildLandNavAndColliders(repathIfBlocked = false) {
+    if (!this.m) return;
+    const W = this.m.info.w;
+    const H = this.m.info.h;
+
+    let skipDynamicOverlap: ObstacleRect | null = null;
+    if (this.player?.body && !this.inBoat) {
+      const b = this.player.body;
+      skipDynamicOverlap = {
+        x0: b.left - 1.5,
+        y0: b.top - 1.5,
+        x1: b.right + 1.5,
+        y1: b.bottom + 1.5,
+      };
+      for (const cf of this.playerCampfires) {
+        cf.colliderDeferred =
+          skipDynamicOverlap.x1 > cf.x - 7 &&
+          skipDynamicOverlap.x0 < cf.x + 7 &&
+          skipDynamicOverlap.y1 > cf.y - 5 &&
+          skipDynamicOverlap.y0 < cf.y + 5;
+      }
+    }
+
+    this.landObstacleRects = collectMapLandObstacles(this.m, this.playerCampfires, skipDynamicOverlap);
+    this.landObstacleIndex = new SpatialObstacleIndex(W * T, H * T, this.landObstacleRects);
+    const landClear = createLandClearChecker(this.m, this.landObstacleIndex, LAND_NAV_PAD_X, LAND_NAV_PAD_Y);
+    const landSegClear = createLandSegmentChecker(this.m, this.landObstacleIndex, LAND_NAV_PAD_X, LAND_NAV_PAD_Y);
+    this.landNavGrid = buildFineNavGrid(W, H, landClear, 0.08, landSegClear);
+    this.rebuildPropColliders();
+
+    if (
+      repathIfBlocked &&
+      !this.inBoat &&
+      this.walkPath.length > 0 &&
+      this.walkPathIdx < this.walkPath.length &&
+      this.walkGoalRaw &&
+      this.landNavGrid
+    ) {
+      let prev = this.navCenter();
+      let blockedAhead = false;
+      for (let i = this.walkPathIdx; i < this.walkPath.length; i++) {
+        const next = this.walkPath[i];
+        if (!hasThickLineOfSight(this.landNavGrid, prev.x, prev.y, next.x, next.y, LAND_NAV_PAD_X, LAND_NAV_PAD_Y)) {
+          blockedAhead = true;
+          break;
+        }
+        prev = next;
+      }
+      if (blockedAhead) {
+        const goal = this.walkGoalRaw;
+        this.navigateToWorldPoint(goal.x, goal.y, {
+          spawnRing: false,
+          sprint: this.walkPathSprint,
+          pendingInteract: this.pendingInteract,
+          interactDist: this.pendingInteractDist,
+          faceTarget: this.pendingFaceTarget,
+          repath: true,
+        });
+      }
+    }
+  }
+
+  private rebuildBoatNavAndObstacles() {
+    if (!this.m) return;
+    const W = this.m.info.w;
+    const H = this.m.info.h;
+    this.boatObstacleRects = collectMapBoatObstacles(this.m, this.boardedMooredIndex);
+    this.boatObstacleIndex = new SpatialObstacleIndex(W * T, H * T, this.boatObstacleRects);
+    const boatClear = createBoatClearChecker(this.m, this.waterSet, this.boatObstacleIndex, BOAT_NAV_PAD_X, BOAT_NAV_PAD_Y);
+    const boatSegClear = createBoatSegmentChecker(this.m, this.waterSet, this.boatObstacleIndex, BOAT_NAV_PAD_X, BOAT_NAV_PAD_Y);
+    this.boatHullClearFn = createBoatClearChecker(this.m, this.waterSet, this.boatObstacleIndex, BOAT_HULL_PAD_X, BOAT_HULL_PAD_Y);
+    this.boatNavGrid = buildFineNavGrid(W, H, boatClear, 0.18, boatSegClear);
+  }
+
+  private rebuildNavGrids() {
+    this.rebuildLandNavAndColliders(false);
+    this.rebuildBoatNavAndObstacles();
+  }
+
+  private syncMinimapWalkPath() {
+    if (this.walkPath.length === 0 || this.walkPathIdx >= this.walkPath.length) {
+      worldInfo.walkPath = undefined;
+      worldInfo.walkPathExact = true;
+      return;
+    }
+    const pts: { x: number; y: number }[] = [];
+    for (let i = this.walkPathIdx; i < this.walkPath.length; i++) {
+      pts.push({ x: this.walkPath[i].x / T, y: this.walkPath[i].y / T });
+    }
+    worldInfo.walkPath = pts;
+    worldInfo.walkPathExact = this.walkReachedExact;
+  }
+
+  private faceTowardsPoint(targetX: number, targetY: number) {
+    const dx = targetX - this.player.x;
+    const dy = targetY - this.footY();
+    if (Math.hypot(dx, dy) < 1) return;
+    if (dy < 0 && Math.abs(dy) >= Math.abs(dx) * 0.72) {
+      this.facing = 'up';
+      this.moveDir = 'up';
+    } else if (dy > 0 && Math.abs(dy) >= Math.abs(dx) * 0.72) {
+      this.facing = 'down';
+      this.moveDir = 'down';
+    } else if (dx < 0) {
+      this.facing = 'left';
+      this.moveDir = 'left';
+      if (this.inBoat) this.boatFlipX = true;
+    } else {
+      this.facing = 'right';
+      this.moveDir = 'right';
+      if (this.inBoat) this.boatFlipX = false;
+    }
+    if (this.isChibiPlayer()) {
+      this.player.setFlipX(this.facing === 'left');
+    }
+  }
+
+  private clearWalkTarget() {
+    this.walkTarget = null;
+    this.walkPath = [];
+    this.walkPathIdx = 0;
+    this.walkGoalRaw = null;
+    this.walkReachedExact = true;
+    this.walkPathSprint = false;
+    this.walkRepathCount = 0;
+    this.pendingInteract = null;
+    this.pendingInteractDist = 26;
+    this.pendingFaceTarget = null;
+    this.pointerHeld = false;
+    this.walkPointerId = null;
+    this.holdPointer = null;
+    this.pointerDragged = false;
+    this.walkBlockedMs = 0;
+    worldInfo.walkPath = undefined;
+    worldInfo.walkPathExact = true;
+  }
+
+  private finishWalkArrival() {
+    const interact = this.pendingInteract;
+    const interactDist = this.pendingInteractDist;
+    const face = this.pendingFaceTarget;
+    this.clearWalkTarget();
+    this.curVx = 0;
+    this.curVy = 0;
+    if (this.player?.body) {
+      this.player.setVelocity(0, 0);
+    }
+    if (face) {
+      this.faceTowardsPoint(face.x, face.y);
+      this.scanWater();
+    }
+    if (interact && !this.paused && !this.fishGear && !this.switchingMap && !this.photoModeActive) {
+      const navPos = this.navCenter();
+      const dist = Math.hypot(interact.x - navPos.x, interact.y - navPos.y);
+      if (dist <= interactDist + 14) {
+        interact.run();
+      }
+    }
+  }
+
+  /**
+   * Dò xem người chơi có click trực tiếp vào NPC, Cửa tiệm, Thuyền neo, Bến phà hay Biển chỉ dẫn không
+   * để tự động tìm đường ngắn nhất tới đúng cửa/mép bờ rồi tương tác luôn.
+   */
+  private findClickableInteractableAt(
+    wx: number,
+    wy: number,
+  ): { targetX: number; targetY: number; rawX: number; rawY: number; it: Interactable; interactDist: number } | null {
+    // 1. Bến Phà liên đảo
+    if (this.ferryIt && !this.switchingMap) {
+      const fx = this.ferryIt.x;
+      const fy = this.ferryIt.y;
+      if (Math.hypot(wx - fx, wy - (fy - 8)) <= 20) {
+        return {
+          targetX: fx,
+          targetY: fy,
+          rawX: fx,
+          rawY: fy,
+          it: this.ferryIt,
+          interactDist: 30,
+        };
+      }
+    }
+
+    if (this.inBoat) return null;
+
+    // 2. NPC cốt truyện chính (Ông Năm, Cô Linh, Trưởng Làng...)
+    for (const actor of this.storyNpcs) {
+      const s = actor.sprite;
+      if (!s?.active) continue;
+      if (Math.abs(wx - s.x) <= 14 && wy >= s.y - 30 && wy <= s.y + 6) {
+        return {
+          targetX: actor.it.x,
+          targetY: actor.it.y,
+          rawX: s.x,
+          rawY: s.y - 8,
+          it: actor.it,
+          interactDist: Math.min(actor.it.r, 22),
+        };
+      }
+    }
+
+    // 3. Dân làng / cần thủ NPC tản bộ
+    for (const f of this.folks) {
+      const s = f.sprite;
+      if (!s?.active) continue;
+      if (Math.abs(wx - s.x) <= 13 && wy >= s.y - 28 && wy <= s.y + 6) {
+        return {
+          targetX: f.it.x,
+          targetY: f.it.y,
+          rawX: s.x,
+          rawY: s.y - 8,
+          it: f.it,
+          interactDist: Math.min(f.it.r, 22),
+        };
+      }
+    }
+
+    // 4. Thuyền neo gần bờ → khớp đúng thân thuyền 40×20px để click mặt nước sát bên vẫn bám bờ khô thay vì vô tình lên thuyền!
+    for (const b of this.m.lakeLife.moored) {
+      const bx = b.x * T;
+      const by = b.y * T;
+      if (Math.abs(wx - bx) <= 20 && wy >= by - 14 && wy <= by + 6) {
+        return {
+          targetX: bx,
+          targetY: by,
+          rawX: bx,
+          rawY: by,
+          it: {
+            x: bx,
+            y: by,
+            r: 34,
+            label: () => '⛵ Lên thuyền chèo ra hồ',
+            run: () => this.boardBoat(bx, by),
+          },
+          interactDist: 34,
+        };
+      }
+    }
+
+    // 5. Cửa tiệm / công trình → đi đường ngắn nhất tới đúng cửa `s.door` rồi mở bảng!
+    for (const s of this.m.structures) {
+      const x0 = s.tx * T - 2;
+      const x1 = (s.tx + s.tw) * T + 2;
+      const y0 = (s.ty - 1.2) * T;
+      const y1 = (s.ty + s.th) * T + 2;
+      if (wx >= x0 && wx <= x1 && wy >= y0 && wy <= y1) {
+        const doorX = s.door[0] * T;
+        const doorY = s.door[1] * T;
+        return {
+          targetX: doorX,
+          targetY: doorY,
+          rawX: doorX,
+          rawY: doorY - 12,
+          it: {
+            x: doorX,
+            y: doorY,
+            r: 22,
+            label: () => s.label,
+            run: () => {
+              sfx.open();
+              bus.emit('panel', s.panel);
+            },
+          },
+          interactDist: 20,
+        };
+      }
+    }
+
+    // 6. Biển chỉ dẫn
+    for (const sg of this.m.signs) {
+      const gx = sg.x * T;
+      const gy = sg.y * T;
+      if (Math.abs(wx - gx) <= 10 && wy >= gy - 18 && wy <= gy + 4) {
+        return {
+          targetX: gx,
+          targetY: gy,
+          rawX: gx,
+          rawY: gy,
+          it: {
+            x: gx,
+            y: gy,
+            r: 18,
+            label: () => '🪧 Đọc biển chỉ dẫn',
+            run: () => {
+              sfx.click();
+              useGame.getState().toast(sg.text);
+            },
+          },
+          interactDist: 18,
+        };
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Tính đường đi ngắn nhất (A* + làm mượt LOS) tới tọa độ thế giới (wx, wy)
+   * cho cả chế độ đi bộ (tránh nhà/cây/nước) và chế độ chèo thuyền (tránh đảo/đá ngầm).
+   */
+  private navigateToWorldPoint(
+    wx: number,
+    wy: number,
+    opts?: {
+      spawnRing?: boolean;
+      sprint?: boolean;
+      pendingInteract?: Interactable | null;
+      interactDist?: number;
+      faceTarget?: Point2D | null;
+      smooth?: boolean;
+      repath?: boolean;
+    },
+  ) {
+    if (!this.landNavGrid || !this.boatNavGrid) this.rebuildNavGrids();
     const maxW = (this.m.info.w - 1) * T;
     const maxH = (this.m.info.h - 1) * T;
-    const tx = Phaser.Math.Clamp(wp.x, T, maxW);
-    const ty = Phaser.Math.Clamp(wp.y, T, maxH);
-    this.walkTarget = { x: tx, y: ty };
+    const tx = Phaser.Math.Clamp(wx, T, maxW);
+    const ty = Phaser.Math.Clamp(wy, T, maxH);
+
+    const grid = this.inBoat ? this.boatNavGrid! : this.landNavGrid!;
+    const startPos = this.navCenter();
+    const res = findShortestPath(grid, startPos.x, startPos.y, tx, ty, {
+      padX: this.inBoat ? BOAT_NAV_PAD_X : LAND_NAV_PAD_X,
+      padY: this.inBoat ? BOAT_NAV_PAD_Y : LAND_NAV_PAD_Y,
+      snapRadius: this.inBoat ? 14 : 15,
+      smooth: opts?.smooth !== false,
+    });
+
+    this.walkPath = res.points;
+    this.walkPathIdx = 0;
+    this.walkTarget = res.points.length > 0 ? res.destination : null;
+    this.walkGoalRaw = { x: tx, y: ty };
+    this.walkReachedExact = res.reachedExact;
+    this.walkPathSprint = Boolean(opts?.sprint);
+    this.pendingInteract = opts?.pendingInteract ?? null;
+    this.pendingInteractDist = opts?.interactDist ?? 26;
+    this.pendingFaceTarget = opts?.faceTarget ?? (!res.reachedExact ? { x: tx, y: ty } : null);
     this.walkBlockedMs = 0;
-    if (spawnRing) {
-      this.walkMarkerRings.push({ x: tx, y: ty, born: this.time.now });
-      if (this.walkMarkerRings.length > 8) this.walkMarkerRings.shift();
+    if (!opts?.repath) {
+      this.walkRepathCount = 0;
     }
+
+    this.syncMinimapWalkPath();
+
+    if (opts?.spawnRing) {
+      const ringPt = res.points.length > 0 ? res.destination : { x: tx, y: ty };
+      const ringColor = opts?.pendingInteract || opts?.sprint ? 0xfacc15 : undefined;
+      this.walkMarkerRings.push({ x: ringPt.x, y: ringPt.y, born: this.time.now, color: ringColor });
+      if (this.walkMarkerRings.length > 8) this.walkMarkerRings.shift();
+      if (opts?.sprint && res.points.length > 0 && !this.inBoat) {
+        this.puffs(this.player.x, this.player.y + 1, 3);
+      }
+    }
+
+    if (res.points.length === 0) {
+      this.finishWalkArrival();
+    }
+  }
+
+  private setHoldSteeringFromPointer(pointer: Phaser.Input.Pointer, spawnRing: boolean) {
+    const now = this.time.now;
+    const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+    if (now - this.lastHoldPathAt < 120 && this.walkPath.length > 0) return;
+    this.lastHoldPathAt = now;
+    this.navigateToWorldPoint(wp.x, wp.y, {
+      spawnRing,
+      sprint: this.walkPathSprint,
+      pendingInteract: null,
+      faceTarget: null,
+    });
   }
 
   private onWorldPointerDown = (pointer: Phaser.Input.Pointer, currentlyOver: Phaser.GameObjects.GameObject[] = []) => {
     if (this.paused || this.fishGear || this.photoModeActive) return;
-    if (pointer.button !== 0) return;
+    if (!pointer.wasTouch && pointer.button !== 0) return;
     if (currentlyOver.length > 0) return;
     if (Math.abs(controls.joyX) > 0.08 || Math.abs(controls.joyY) > 0.08) return;
     const domTarget = pointer.event?.target;
     if (domTarget && domTarget !== this.game.canvas) return;
 
+    const cam = this.cameras.main;
+    const wp = cam.getWorldPoint(pointer.x, pointer.y);
+
     // Kiểm tra bấm trực tiếp vào người chơi trực tuyến khác để mở Thẻ Hồ Sơ & Giao Lưu!
     if (this.remotePlayers.size > 0) {
-      const cam = this.cameras.main;
-      const wp = cam.getWorldPoint(pointer.x, pointer.y);
       let hitPeer: RemotePlayerActor | null = null;
       let hitDist = Infinity;
       for (const actor of this.remotePlayers.values()) {
@@ -10949,45 +11960,108 @@ export class WorldScene extends Phaser.Scene {
       }
     }
 
+    const now = this.time.now;
+    const isDoubleClick =
+      now - this.lastClickWalkAt <= 360 &&
+      Math.hypot(wp.x - this.lastClickWalkPos.x, wp.y - this.lastClickWalkPos.y) <= 28;
+    this.lastClickWalkAt = now;
+    this.lastClickWalkPos = { x: wp.x, y: wp.y };
+
+    // Kiểm tra bấm trực tiếp vào Cửa tiệm / NPC / Thuyền neo / Bến phà / Biển chỉ dẫn
+    const hitInteract = this.findClickableInteractableAt(wp.x, wp.y);
+    if (hitInteract) {
+      const distNow = Math.hypot(hitInteract.it.x - this.player.x, hitInteract.it.y - this.footY());
+      if (distNow <= hitInteract.interactDist) {
+        this.clearWalkTarget();
+        this.faceTowardsPoint(hitInteract.rawX, hitInteract.rawY);
+        hitInteract.it.run();
+        return;
+      }
+      this.pointerHeld = true;
+      this.walkPointerId = pointer.id;
+      this.holdPointer = pointer;
+      this.pointerDownAt = now;
+      this.pointerDownScreen = { x: pointer.x, y: pointer.y };
+      this.pointerDragged = false;
+      this.lastHoldRingAt = now;
+      this.lastHoldPathAt = now;
+      this.navigateToWorldPoint(hitInteract.targetX, hitInteract.targetY, {
+        spawnRing: true,
+        sprint: isDoubleClick,
+        pendingInteract: hitInteract.it,
+        interactDist: hitInteract.interactDist,
+        faceTarget: { x: hitInteract.rawX, y: hitInteract.rawY },
+      });
+      return;
+    }
+
     this.pointerHeld = true;
     this.walkPointerId = pointer.id;
-    this.lastHoldRingAt = this.time.now;
-    this.setWalkTargetFromPointer(pointer, true);
+    this.holdPointer = pointer;
+    this.pointerDownAt = now;
+    this.pointerDownScreen = { x: pointer.x, y: pointer.y };
+    this.pointerDragged = false;
+    this.lastHoldRingAt = now;
+    this.lastHoldPathAt = now;
+    this.navigateToWorldPoint(wp.x, wp.y, {
+      spawnRing: true,
+      sprint: isDoubleClick,
+    });
   };
 
   private onWorldPointerMove = (pointer: Phaser.Input.Pointer) => {
     if (!this.pointerHeld && !pointer.wasTouch && !this.paused && !this.fishGear && !this.photoModeActive && this.game.canvas) {
+      const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+      let overClickable = false;
       if (this.remotePlayers.size > 0) {
-        const wp = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
-        let overPeer = false;
         for (const actor of this.remotePlayers.values()) {
           const s = actor.sprite;
           if (!s?.active) continue;
           if (Math.abs(wp.x - s.x) <= 16 && Math.abs(wp.y - (s.y - 16)) <= 22) {
-            overPeer = true;
+            overClickable = true;
             break;
           }
         }
-        this.game.canvas.style.cursor = overPeer ? 'pointer' : '';
-      } else if (this.game.canvas.style.cursor === 'pointer') {
-        this.game.canvas.style.cursor = '';
       }
+      if (!overClickable && this.findClickableInteractableAt(wp.x, wp.y)) {
+        overClickable = true;
+      }
+      this.game.canvas.style.cursor = overClickable ? 'pointer' : '';
     }
     if (!this.pointerHeld || this.walkPointerId !== pointer.id || !pointer.isDown || this.paused || this.fishGear || this.photoModeActive) return;
     if (Math.abs(controls.joyX) > 0.08 || Math.abs(controls.joyY) > 0.08) {
       this.clearWalkTarget();
       return;
     }
-    const now = this.time.now;
-    const emitRing = now - this.lastHoldRingAt > 240;
-    if (emitRing) this.lastHoldRingAt = now;
-    this.setWalkTargetFromPointer(pointer, emitRing);
+    this.holdPointer = pointer;
+    if (
+      !this.pointerDragged &&
+      Math.hypot(pointer.x - this.pointerDownScreen.x, pointer.y - this.pointerDownScreen.y) >= 14
+    ) {
+      this.pointerDragged = true;
+      this.pendingInteract = null;
+    }
+    if (this.pointerDragged) {
+      const now = this.time.now;
+      const emitRing = now - this.lastHoldRingAt > 280;
+      if (emitRing) this.lastHoldRingAt = now;
+      this.setHoldSteeringFromPointer(pointer, emitRing);
+    }
   };
 
-  private onWorldPointerUp = (pointer: Phaser.Input.Pointer) => {
-    if (this.walkPointerId === null || this.walkPointerId === pointer.id) {
+  private onWorldPointerUp = (pointer?: Phaser.Input.Pointer) => {
+    const pid = pointer && typeof pointer.id === 'number' ? pointer.id : null;
+    if (pid === null || this.walkPointerId === null || this.walkPointerId === pid) {
+      const wasHoldSteering = this.pointerHeld && (this.pointerDragged || this.time.now - this.pointerDownAt >= 420);
       this.pointerHeld = false;
       this.walkPointerId = null;
+      this.holdPointer = null;
+      this.pointerDragged = false;
+      // Nếu vừa nhấn giữ/kéo điều hướng liên tục → thả tay dừng ngay mượt mà;
+      // nếu click/chạm thông thường → tiếp tục tự đi trọn tuyến A* ngắn nhất tới đích!
+      if (wasHoldSteering) {
+        this.clearWalkTarget();
+      }
     }
   };
 
@@ -11094,22 +12168,106 @@ export class WorldScene extends Phaser.Scene {
   private updateWalkMarker(time: number) {
     const g = this.walkMarkerGfx;
     g.clear();
-    const ringCol =
-      this.currentMapId === 'sunset_mirage'
+    const isSpecialWalk = Boolean(this.pendingInteract || this.walkPathSprint);
+    const ringCol = isSpecialWalk
+      ? 0xfacc15
+      : this.currentMapId === 'sunset_mirage'
         ? 0xfdba74
         : this.currentMapId === 'starfall_abyss'
           ? 0xa78bfa
           : this.currentMapId === 'lantern_town'
             ? 0xfde047
-            : 0x38bdf8;
-    const coreCol =
-      this.currentMapId === 'sunset_mirage'
+            : this.currentMapId === 'aurora_fjord'
+              ? 0x34d399
+              : 0x38bdf8;
+    const coreCol = isSpecialWalk
+      ? 0xfef9c3
+      : this.currentMapId === 'sunset_mirage'
         ? 0xfef3c7
         : this.currentMapId === 'starfall_abyss'
           ? 0x67e8f9
           : 0xe0faff;
 
-    // Vòng la bàn đa tầng xoay nhẹ & mờ dần khi đến đích click-to-walk
+    // 1. Tuyến dẫn đường ngắn nhất (A*) phát sáng dịu theo từng bước chân / mũi thuyền
+    if (this.walkPath.length > 0 && this.walkPathIdx < this.walkPath.length && !this.paused && !this.fishGear) {
+      const startPt = this.navCenter();
+      const pts: Point2D[] = [startPt];
+      for (let i = this.walkPathIdx; i < this.walkPath.length; i++) {
+        pts.push(this.walkPath[i]);
+      }
+
+      // Sợi chỉ dẫn mảnh mờ nối mượt các khúc cua quanh nhà, cầu & đảo
+      let totalLen = 0;
+      for (let i = 1; i < pts.length; i++) {
+        totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+      }
+
+      if (totalLen > 12) {
+        g.lineStyle(2.4, ringCol, 0.16);
+        g.beginPath();
+        g.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+        g.strokePath();
+
+        g.lineStyle(1.0, coreCol, 0.34);
+        g.beginPath();
+        g.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+        g.strokePath();
+
+        // Chuỗi hạt sáng trôi nhẹ về phía đích (animated breadcrumb trail)
+        const spacing = 11.5;
+        const flowOffset = (time * 0.022) % spacing;
+        let walked = 0;
+        let nextMark = Math.max(10, flowOffset);
+
+        for (let i = 1; i < pts.length; i++) {
+          const ax = pts[i - 1].x;
+          const ay = pts[i - 1].y;
+          const bx = pts[i].x;
+          const by = pts[i].y;
+          const segLen = Math.hypot(bx - ax, by - ay);
+          if (segLen < 0.5) continue;
+
+          while (nextMark <= walked + segLen && nextMark < totalLen - 7) {
+            const t = (nextMark - walked) / segLen;
+            const mx = ax + (bx - ax) * t;
+            const my = ay + (by - ay) * t;
+            const edgeFade = Phaser.Math.Clamp((nextMark - 8) / 14, 0, 1) * Phaser.Math.Clamp((totalLen - nextMark) / 14, 0.25, 1);
+            const pulse = 0.72 + 0.28 * Math.sin(time * 0.008 - nextMark * 0.14);
+
+            g.fillStyle(ringCol, 0.44 * edgeFade * pulse);
+            g.fillEllipse(mx, my, 4.2, 2.4);
+            g.fillStyle(coreCol, 0.88 * edgeFade * pulse);
+            g.fillEllipse(mx, my, 2.2, 1.25);
+
+            nextMark += spacing;
+          }
+          walked += segLen;
+        }
+      }
+
+      // Nếu click vào ô bị chặn/mặt nước/đảo tách biệt → vẽ dấu nối mờ từ mép bờ gần nhất tới điểm click gốc
+      const dest = pts[pts.length - 1];
+      if (!this.walkReachedExact && this.walkGoalRaw && !this.pendingInteract) {
+        const raw = this.walkGoalRaw;
+        const gap = Math.hypot(raw.x - dest.x, raw.y - dest.y);
+        if (gap > 12) {
+          const steps = Math.min(10, Math.max(2, Math.floor(gap / 10)));
+          for (let s = 1; s < steps; s++) {
+            const k = s / steps;
+            const dx = dest.x + (raw.x - dest.x) * k;
+            const dy = dest.y + (raw.y - dest.y) * k;
+            g.fillStyle(0xfbbf24, 0.32 * (1 - k * 0.45));
+            g.fillCircle(dx, dy, 1.0);
+          }
+          g.lineStyle(0.95, 0xfbbf24, 0.42);
+          g.strokeEllipse(raw.x, raw.y, 7.2, 3.8);
+        }
+      }
+    }
+
+    // 2. Vòng la bàn đa tầng xoay nhẹ & mờ dần khi đến đích click-to-walk
     if (this.walkTarget && !this.paused && !this.fishGear) {
       const pulse = 0.5 + 0.5 * Math.sin(time * 0.0085);
       const { x, y } = this.walkTarget;
@@ -11140,7 +12298,7 @@ export class WorldScene extends Phaser.Scene {
       g.fillEllipse(x, y, 2.8, 1.5);
     }
 
-    // Vòng sóng lan tỏa 2 tầng sắc nét tại mỗi điểm click chuột
+    // 3. Vòng sóng lan tỏa 2 tầng sắc nét tại mỗi điểm click chuột
     const LIFE = 520;
     for (let i = this.walkMarkerRings.length - 1; i >= 0; i--) {
       const r = this.walkMarkerRings[i];
@@ -11149,11 +12307,12 @@ export class WorldScene extends Phaser.Scene {
         this.walkMarkerRings.splice(i, 1);
         continue;
       }
+      const rCol = r.color ?? ringCol;
       const ease = 1 - Math.pow(1 - k, 2);
       const alpha = (1 - k) * 0.85;
       const rx = 3 + ease * 12;
       const ry = rx * 0.54;
-      g.lineStyle(1.4 * (1 - k * 0.45), ringCol, alpha);
+      g.lineStyle(1.4 * (1 - k * 0.45), rCol, alpha);
       g.strokeEllipse(r.x, r.y, rx * 2, ry * 2);
       if (k > 0.12) {
         const k2 = (k - 0.12) / 0.88;
@@ -11167,7 +12326,14 @@ export class WorldScene extends Phaser.Scene {
   private isSolidAt(px: number, py: number) {
     const tx = Math.floor(px / T);
     const ty = Math.floor(py / T);
-    return this.solid[ty]?.[tx] ?? true;
+    if (this.solid[ty]?.[tx] ?? true) return true;
+    return this.landObstacleIndex ? this.landObstacleIndex.containsPoint(px, py) : false;
+  }
+
+  /** Kiểm tra thân thuyền 4 góc + 4 trung điểm cạnh có thông thoáng trên mặt nước & tránh mọi thuyền neo khác không */
+  private isBoatHullClearAt(px: number, py: number): boolean {
+    if (this.boatHullClearFn) return this.boatHullClearFn(px, py);
+    return this.isOpenBoatWater(Math.floor(px / T), Math.floor(py / T));
   }
 
   /** Kiểm tra ô trống cho NPC tản bộ */
@@ -11194,7 +12360,6 @@ export class WorldScene extends Phaser.Scene {
     this.updateHotspots(time);
     this.updatePhase7WorldEvents(time);
     this.updateCrabBuoys(time);
-    this.updateBoatSonar(time);
     this.updateCampfires(time);
     this.updateBoatWake(time);
     this.updateAtmosphere(time);
@@ -11208,19 +12373,19 @@ export class WorldScene extends Phaser.Scene {
     this.updateFishing(time, delta);
     this.updateHeld(time);
 
-    // Nhãn tên & danh hiệu gọn gàng ngay trên đỉnh mũ Chibi (nameTag: p.y - 36, titleTag: p.y - 43)
+    // Nhãn tên & danh hiệu gọn gàng ngay trên đỉnh mũ Chibi (hạ thấp vừa khít khi ngồi trong lòng thuyền!)
     const p = this.player;
     const isChibi = this.isChibiPlayer();
-    const top = isChibi ? p.y - 36 : p.y - 19;
+    const boatBobTag = this.inBoat ? Math.sin(time / 230) * 1.2 : 0;
+    const top = isChibi ? (this.inBoat ? p.y - 30.5 + boatBobTag : p.y - 36) : p.y - 19;
     this.nameTag.setPosition(p.x, top);
-    this.titleTag.setPosition(p.x, isChibi ? p.y - 43 : top - 7);
+    this.titleTag.setPosition(p.x, top - 7);
     if (this.heroEmoteBubble?.active) {
-      this.heroEmoteBubble.setPosition(p.x, isChibi ? p.y - 49 : p.y - 30);
+      this.heroEmoteBubble.setPosition(p.x, isChibi ? top - 13 : p.y - 30);
     }
-    if (this.tagMythic && time - this.tagHueAt > 80) {
+    if (this.tagMythic && time - this.tagHueAt > 60) {
       this.tagHueAt = time;
-      const hue = Math.floor(time / 8) % 360;
-      this.titleTag.setColor(`hsl(${hue}, 100%, 70%)`).setShadow(0, 0, `hsl(${(hue + 180) % 360}, 100%, 60%)`, 4, false, true);
+      this.titleTag.setTint(this.computeTitleTagTint(this.tagStyle, time));
     }
 
     worldInfo.px = p.x / T;
@@ -11304,12 +12469,13 @@ export class WorldScene extends Phaser.Scene {
     if (!isChibi) return;
     const hasSheet = this.isChibiSheetPlayer();
     const baseChibiScale = hasSheet ? this.CHIBI_SCALE : this.STATIC_CHIBI_SCALE;
-    const boatScale = this.inBoat ? baseChibiScale * 0.96 : baseChibiScale;
-    const bob = this.inBoat ? Math.sin(time / 230) * 1.3 : 0;
+    const boatScale = this.inBoat ? baseChibiScale * this.BOAT_HERO_SCALE_MULT : baseChibiScale;
+    const bob = this.inBoat ? Math.sin(time / 230) * 1.2 : 0;
+    const rock = this.inBoat ? Math.sin(time / 340) * 1.65 : 0;
     let celebrateHop = 0;
     if (time < this.celebrateUntil) {
       const prog = Phaser.Math.Clamp((time - this.celebrateStart) / 960, 0, 1);
-      celebrateHop = Math.abs(Math.sin(prog * Math.PI * 2)) * (1 - prog * 0.35) * 0.09;
+      celebrateHop = Math.abs(Math.sin(prog * Math.PI * 2)) * (1 - prog * 0.35) * (this.inBoat ? 0.055 : 0.09);
     }
 
     if (hasSheet) {
@@ -11319,7 +12485,7 @@ export class WorldScene extends Phaser.Scene {
       } else if (gear.phase === 'wait' || gear.phase === 'catch') {
         const upWait = gear.phase === 'wait' && this.facing === 'up';
         if (upWait) p.setFlipX(false);
-        this.playHeroChibiAnim(upWait ? 'idle_up' : 'idle');
+        this.playHeroChibiAnim(this.inBoat ? (upWait ? 'boat_up' : 'boat') : upWait ? 'idle_up' : 'idle');
         p.anims.timeScale = 1;
       }
       const lean =
@@ -11336,17 +12502,29 @@ export class WorldScene extends Phaser.Scene {
               : gear.phase === 'catch'
                 ? Math.sin(time * 0.022) * 3.2
                 : 0;
-      const oy = (this.inBoat ? 0.86 - bob * 0.02 : 0.945) + celebrateHop;
-      p.setScale(boatScale).setAngle(lean).setOrigin(0.5, oy);
+      const oy = (this.inBoat ? this.BOAT_HERO_ORIGIN_Y - bob / 33 : 0.945) + celebrateHop;
+      p.setScale(boatScale).setAngle(lean + rock * 0.7).setOrigin(0.5, oy);
       if (!this.inBoat && this.playerShadow?.visible) {
         const shMult = Math.max(0.68, 1 - celebrateHop * 2.4);
         this.playerShadow.setDisplaySize(24.5 * shMult, 8 * shMult).setAlpha(0.76 * shMult);
       }
     }
     if (this.inBoat && this.boatSprite) {
-      const rock = Math.sin(time / 340) * 1.8;
-      this.boatSprite.setPosition(p.x, p.y + 2 + bob).setFlipX(this.boatFlipX).setAngle(rock).setDepth(p.depth - 1);
-      this.boatShadow?.setPosition(p.x, p.y + 4 + bob * 0.6).setDepth(p.depth - 2);
+      this.syncBoatAssembly(
+        p.x,
+        p.y,
+        p.depth,
+        this.boatFlipX,
+        bob,
+        rock,
+        this.boatRowPhase,
+        false,
+        true,
+        this.boatSprite,
+        this.boatFrontSprite,
+        this.boatOarSprite,
+        this.boatShadow,
+      );
     }
   }
 
@@ -11379,34 +12557,114 @@ export class WorldScene extends Phaser.Scene {
     let ix = 0;
     let iy = 0;
     let inputMag = 0;
+    let followingAutoPath = false;
 
     if (manualLen > 0.15) {
-      // Nhấn bất kỳ phím WASD / mũi tên / joystick nào → hủy ngay điểm click-to-walk!
-      if (this.walkTarget) this.clearWalkTarget();
+      // Nhấn bất kỳ phím WASD / mũi tên nào → hủy ngay tuyến tìm đường click-to-walk!
+      if (this.walkTarget || this.walkPath.length > 0) this.clearWalkTarget();
       ix = mix / manualLen;
       iy = miy / manualLen;
       inputMag = Math.min(1, manualLen);
-    } else if (this.walkTarget) {
-      const dx = this.walkTarget.x - p.x;
-      const dy = this.walkTarget.y - this.footY();
-      const d = Math.hypot(dx, dy);
-      if (d <= 7) {
-        this.walkTarget = null;
-        this.walkBlockedMs = 0;
-      } else {
-        const moved = Math.hypot(p.x - this.walkLastPos.x, p.y - this.walkLastPos.y);
-        if (moved < 0.35 && Math.hypot(this.curVx, this.curVy) > 14) {
-          this.walkBlockedMs += delta;
-        } else {
-          this.walkBlockedMs = 0;
+    } else {
+      // Chỉ bật chế độ giữ-kéo liên tục khi người chơi kéo tay (>=14px) hoặc giữ lâu (>=420ms);
+      // click nhanh giữ nguyên trọn tuyến đường ngắn nhất A*!
+      if (this.pointerHeld && this.holdPointer) {
+        if (!this.holdPointer.isDown) {
+          this.onWorldPointerUp(this.holdPointer);
+        } else if (this.pointerDragged || time - this.pointerDownAt >= 420) {
+          const emitRing = time - this.lastHoldRingAt > 320;
+          if (emitRing) this.lastHoldRingAt = time;
+          this.setHoldSteeringFromPointer(this.holdPointer, emitRing);
         }
-        if (this.walkBlockedMs > 400) {
-          this.walkTarget = null;
-          this.walkBlockedMs = 0;
+      }
+
+      if (this.walkPath.length > 0 && this.walkPathIdx < this.walkPath.length) {
+        const navPos = this.navCenter();
+        const prevIdx = this.walkPathIdx;
+        const activeGrid = this.inBoat ? this.boatNavGrid : this.landNavGrid;
+        const activePadX = this.inBoat ? BOAT_NAV_PAD_X : LAND_NAV_PAD_X;
+        const activePadY = this.inBoat ? BOAT_NAV_PAD_Y : LAND_NAV_PAD_Y;
+
+        // Bám khít các điểm cua tối ưu của lưới 8px (chỉ nhảy tiếp khi thật gần hoặc có LOS thoáng tới điểm sau, không cắt góc!)
+        while (this.walkPathIdx < this.walkPath.length - 1) {
+          const wp = this.walkPath[this.walkPathIdx];
+          const arriveR = this.inBoat ? 7.5 : 4.5;
+          const dw = Math.hypot(wp.x - navPos.x, wp.y - navPos.y);
+          if (dw <= arriveR) {
+            this.walkPathIdx += 1;
+            this.walkBlockedMs = 0;
+            continue;
+          }
+          const nextWp = this.walkPath[this.walkPathIdx + 1];
+          const segDx = nextWp.x - wp.x;
+          const segDy = nextWp.y - wp.y;
+          if (dw <= arriveR + 3 && segDx * segDx + segDy * segDy > 1) {
+            const dot = (navPos.x - wp.x) * segDx + (navPos.y - wp.y) * segDy;
+            if (
+              dot > 0 &&
+              (!activeGrid || hasThickLineOfSight(activeGrid, navPos.x, navPos.y, nextWp.x, nextWp.y, activePadX, activePadY))
+            ) {
+              this.walkPathIdx += 1;
+              this.walkBlockedMs = 0;
+              continue;
+            }
+          }
+          break;
+        }
+        if (this.walkPathIdx !== prevIdx) {
+          this.syncMinimapWalkPath();
+        }
+
+        const curWp = this.walkPath[this.walkPathIdx];
+        const isLastWp = this.walkPathIdx === this.walkPath.length - 1;
+        const dx = curWp.x - navPos.x;
+        const dy = curWp.y - navPos.y;
+        const d = Math.hypot(dx, dy);
+        const stopR = this.pointerHeld ? 9 : this.inBoat ? 7.0 : 4.0;
+
+        if (
+          this.pendingInteract &&
+          !this.pointerHeld &&
+          Math.hypot(this.pendingInteract.x - navPos.x, this.pendingInteract.y - navPos.y) <= this.pendingInteractDist
+        ) {
+          this.finishWalkArrival();
+        } else if (isLastWp && d <= stopR) {
+          if (!this.pointerHeld) {
+            this.finishWalkArrival();
+          }
         } else {
-          ix = dx / d;
-          iy = dy / d;
-          inputMag = d < 18 ? Phaser.Math.Clamp(d / 18, 0.45, 1) : 1;
+          const moved = Math.hypot(p.x - this.walkLastPos.x, p.y - this.walkLastPos.y);
+          if (!this.pointerHeld) {
+            if (moved < 0.35) {
+              this.walkBlockedMs += delta;
+            } else {
+              this.walkBlockedMs = 0;
+            }
+          } else {
+            this.walkBlockedMs = 0;
+          }
+
+          if (!this.pointerHeld && this.walkBlockedMs > 260 && this.walkRepathCount < 2 && this.walkGoalRaw) {
+            // Tự tính lại đường ngắn nhất nếu vô tình vướng góc (lần 2 tắt làm mượt để đi đúng từng nút 8px)
+            this.walkRepathCount += 1;
+            const retryGoal = this.walkGoalRaw;
+            this.navigateToWorldPoint(retryGoal.x, retryGoal.y, {
+              spawnRing: false,
+              sprint: this.walkPathSprint,
+              pendingInteract: this.pendingInteract,
+              interactDist: this.pendingInteractDist,
+              faceTarget: this.pendingFaceTarget,
+              smooth: this.walkRepathCount === 1,
+              repath: true,
+            });
+          } else if (!this.pointerHeld && this.walkBlockedMs > 460) {
+            this.clearWalkTarget();
+          } else if (d > 0.01) {
+            ix = dx / d;
+            iy = dy / d;
+            inputMag = isLastWp && d < 16 ? Phaser.Math.Clamp(d / 16, 0.45, 1) : 1;
+            followingAutoPath = !this.pointerHeld;
+          }
         }
       }
     }
@@ -11434,14 +12692,22 @@ export class WorldScene extends Phaser.Scene {
       const fyPx = this.footY();
       const curTx = Math.floor(p.x / T);
       const curTy = Math.floor(fyPx / T);
-      const nextTx = Math.floor((p.x + (this.curVx > 0 ? 11 : -11)) / T);
-      const nextTy = Math.floor((fyPx + (this.curVy > 0 ? 11 : -11)) / T);
+      // Kiểm tra va chạm đồng bộ cả 4 góc + 4 trung điểm thân thuyền (pad 9.5×8.5px) với bờ nước, đá ngầm & thuyền neo khác
+      const probeX = p.x + this.curVx * dt + Math.sign(this.curVx) * 0.8;
+      const probeY = fyPx + this.curVy * dt + Math.sign(this.curVy) * 0.8;
+      const curClear = this.isBoatHullClearAt(p.x, fyPx);
 
-      const canX = Math.abs(this.curVx) < 1 || this.isOpenBoatWater(nextTx, curTy);
-      const canY = Math.abs(this.curVy) < 1 || this.isOpenBoatWater(curTx, nextTy);
+      const canX =
+        Math.abs(this.curVx) < 1 ||
+        this.isBoatHullClearAt(probeX, fyPx) ||
+        (!curClear && this.isOpenBoatWater(Math.floor((p.x + Math.sign(this.curVx) * 10) / T), curTy));
+      const canY =
+        Math.abs(this.curVy) < 1 ||
+        this.isBoatHullClearAt(p.x, probeY) ||
+        (!curClear && this.isOpenBoatWater(curTx, Math.floor((fyPx + Math.sign(this.curVy) * 10) / T)));
       if (!canX) this.curVx = 0;
       if (!canY) this.curVy = 0;
-      if (canX && canY && Math.abs(this.curVx) >= 1 && Math.abs(this.curVy) >= 1 && !this.isOpenBoatWater(nextTx, nextTy)) {
+      if (canX && canY && Math.abs(this.curVx) >= 1 && Math.abs(this.curVy) >= 1 && !this.isBoatHullClearAt(probeX, probeY)) {
         if (Math.abs(this.curVx) >= Math.abs(this.curVy)) this.curVy = 0;
         else this.curVx = 0;
       }
@@ -11544,33 +12810,59 @@ export class WorldScene extends Phaser.Scene {
         }
       }
 
-      const bob = Math.sin(time / 230) * 1.3;
-      const rock = Math.sin(time / 340) * 1.8;
+      const bob = Math.sin(time / 230) * 1.2;
+      const rock = Math.sin(time / 340) * 1.65;
+      const isRowing = spd > 10;
+      if (isRowing) {
+        this.boatRowPhase += dt * (4.6 + Math.min(4.8, spd * 0.03));
+      }
       if (isChibi) {
-        const boatScale = baseChibiScale * 0.96;
+        const boatScale = baseChibiScale * this.BOAT_HERO_SCALE_MULT;
         const isUp = this.moveDir === 'up';
         p.setFlipX(isUp ? false : this.boatFlipX);
         if (hasSheet) {
-          this.playHeroChibiAnim(isUp ? 'idle_up' : 'idle');
+          this.playHeroChibiAnim(isUp ? 'boat_up' : 'boat');
           p.anims.timeScale = 1;
-          p.setScale(boatScale).setAngle(rock * 0.85).setOrigin(0.5, 0.86 - bob * 0.02);
+          p.setScale(boatScale).setAngle(rock * 0.88).setOrigin(0.5, this.BOAT_HERO_ORIGIN_Y - bob / 33);
         } else {
           const br = Math.sin(time * 0.0038);
           p.setScale(boatScale * (1 - br * 0.014), boatScale * (1 + br * 0.02));
-          p.setAngle(rock).setOrigin(0.5, 0.86 - bob * 0.02);
+          p.setAngle(rock).setOrigin(0.5, this.BOAT_HERO_ORIGIN_Y - bob / 33);
         }
         if (this.boatSprite) {
-          this.boatSprite.setPosition(p.x, p.y + 2 + bob).setFlipX(this.boatFlipX).setAngle(rock).setDepth(p.depth - 1);
-          this.boatShadow?.setPosition(p.x, p.y + 4 + bob * 0.6).setDepth(p.depth - 2);
+          this.syncBoatAssembly(
+            p.x,
+            p.y,
+            p.depth,
+            this.boatFlipX,
+            bob,
+            rock,
+            this.boatRowPhase,
+            isRowing,
+            true,
+            this.boatSprite,
+            this.boatFrontSprite,
+            this.boatOarSprite,
+            this.boatShadow,
+          );
         }
       } else {
         if (this.boatSprite) {
-          this.boatSprite
-            .setPosition(p.x, p.y + 4 + bob)
-            .setFlipX(this.boatFlipX)
-            .setAngle(rock)
-            .setDepth(p.depth - 1);
-          this.boatShadow?.setPosition(p.x, p.y + 6 + bob * 0.6).setDepth(p.depth - 2);
+          this.syncBoatAssembly(
+            p.x,
+            p.y,
+            p.depth,
+            this.boatFlipX,
+            bob,
+            rock,
+            this.boatRowPhase,
+            isRowing,
+            false,
+            this.boatSprite,
+            this.boatFrontSprite,
+            this.boatOarSprite,
+            this.boatShadow,
+          );
         }
         p.setFlipX(this.facing === 'left').setFrame(`${this.animDir()}_0`);
       }
@@ -11585,7 +12877,13 @@ export class WorldScene extends Phaser.Scene {
       this.idleSinceMs = 0;
     }
     const joySprint = Math.hypot(controls.joyX, controls.joyY) >= 0.88;
-    const sprinting = hasInput && (Boolean(k.SHIFT?.isDown) || this.doubleTapSprinting || joySprint);
+    const touchHoldSprint =
+      this.pointerHeld &&
+      this.walkTarget !== null &&
+      Math.hypot(this.walkTarget.x - p.x, this.walkTarget.y - this.footY()) >= 64;
+    const sprinting =
+      hasInput &&
+      (Boolean(k.SHIFT?.isDown) || this.doubleTapSprinting || joySprint || touchHoldSprint || this.walkPathSprint);
     const baseSpeed = PLAYER_SPEED * this.stats.speed;
     const targetSpeed = baseSpeed * (sprinting ? 1.3 : 1);
     const targetVx = hasInput ? ix * targetSpeed * inputMag : 0;
@@ -11596,8 +12894,8 @@ export class WorldScene extends Phaser.Scene {
     const prevBodyVy = p.body.velocity.y;
     const blocked = p.body.blocked;
 
-    // Dừng chặt hơn lúc tăng tốc giúp không bị trượt khỏi mép cầu khi căn quăng cần vào Điểm Sủi Bọt!
-    const rate = hasInput ? 14 : 23;
+    // Dừng chặt hơn lúc tăng tốc + phản hồi cua sắc nét khi đang tự bám tuyến A* (không trượt rộng ra góc ghế/mép sông!)
+    const rate = hasInput ? (followingAutoPath ? 20 : 14) : 23;
     const blend = 1 - Math.exp(-rate * dt);
     this.curVx += (targetVx - this.curVx) * blend;
     this.curVy += (targetVy - this.curVy) * blend;
@@ -11606,11 +12904,13 @@ export class WorldScene extends Phaser.Scene {
       this.curVy = 0;
     }
 
-    // Tự động trượt góc thông minh (Smart Multi-Probe Corner-Sliding): lách êm qua góc cầu gỗ, cột đèn & cửa nhà!
+    // Tự động trượt góc thông minh (Smart Multi-Probe Corner-Sliding): chỉ bật khi điều khiển tay WASD / giữ-kéo;
+    // TẮT hoàn toàn khi tự bám tuyến A* để tránh đẩy lệch nhân vật khỏi hành lang tối ưu!
     let slideVx = 0;
     let slideVy = 0;
     const fy = this.footY();
     if (
+      !followingAutoPath &&
       hasInput &&
       Math.abs(ix) > 0.45 &&
       Math.abs(iy) < 0.35 &&
@@ -11627,6 +12927,7 @@ export class WorldScene extends Phaser.Scene {
       if (upOpen && !downOpen) slideVy = sprinting ? -64 : -52;
       else if (downOpen && !upOpen) slideVy = sprinting ? 64 : 52;
     } else if (
+      !followingAutoPath &&
       hasInput &&
       Math.abs(iy) > 0.45 &&
       Math.abs(ix) < 0.35 &&

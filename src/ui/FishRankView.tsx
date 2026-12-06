@@ -8,10 +8,11 @@ import { ROD_BY_ID } from '../game/config/shops';
 import {
   BOARDS,
   COUNT_TITLES,
+  PRESTIGE_TITLES,
   SIZE_TITLES,
   SUPER_FISH_TITLES,
-  TIER_COLOR,
   TITLE_BY_ID,
+  TOP_TITLE_COUNT,
   topTitleId,
 } from '../game/config/titles';
 import {
@@ -22,6 +23,7 @@ import {
 import { giveReward, rewardText } from '../game/logic/core';
 import { FISH_WEEK_REWARDS, fishRewardTier } from '../game/logic/fishrank';
 import { claimDerbyMilestone, ensureDerbyState } from '../game/logic/life';
+import { dailyCatchesToday } from '../game/logic/meta';
 import { gainXp, resolveProfileChibiId } from '../game/logic/player';
 import { setTitle } from '../game/logic/titles';
 import {
@@ -39,7 +41,6 @@ import {
   acceptFriendRequest,
   anglerToAvatarLook,
   fetchRichLeaderboard,
-  selectSocialAlertCount,
   sendFriendRequest,
   useSocialStore,
   type PublicAnglerSummary,
@@ -50,8 +51,8 @@ import { useGame } from '../store';
 import { bus } from '../world/bus';
 import { sfx } from '../world/sfx';
 import { AvatarView } from './AvatarView';
-import { FriendsHubView } from './FriendsHubView';
 import { PlayerInspectModal } from './PlayerInspectModal';
+import { TitleBadge } from './TitleBadge';
 import { CosmeticThumb } from './WardrobeView';
 
 const MEDALS = ['🥇', '🥈', '🥉'];
@@ -106,15 +107,14 @@ const BOARD_TABS: readonly {
   { id: 'biggest', icon: '🐋', label: 'Cá To Nhất', accent: '#38bdf8', stageTitle: 'KỶ LỤC CỰ NGƯ (CM)' },
   { id: 'rare', icon: '✨', label: 'Săn Cá Hiếm', accent: '#c084fc', stageTitle: 'THỢ SĂN THẦN NGƯ' },
   { id: 'species', icon: '📖', label: 'Bách Khoa', accent: '#2dd4bf', stageTitle: 'NHÀ SƯU TẬP LOÀI CÁ' },
-  { id: 'level', icon: '⭐', label: 'Cấp Độ', accent: '#fb7185', stageTitle: 'CAO THỦ CẤP ĐỘ' },
 ];
 
 // ============================================================================
-// GIẢI ĐẤU CÂU CÁ TRỰC TIẾP 15 PHÚT (LIVE 15-MINUTE SPRINT CUP)
+// GIẢI ĐẤU CÂU CÁ TRỰC TIẾP 2 GIỜ (LIVE 2-HOUR SPRINT CUP — CHỐNG FARM LẠM PHÁT)
 // ============================================================================
 
-const DERBY_WINDOW_MS = 15 * 60_000;
-const DERBY_STORAGE_KEY = 'ho-thanh-binh:fish-derby:v1';
+const DERBY_WINDOW_MS = 120 * 60_000;
+const DERBY_STORAGE_KEY = 'ho-thanh-binh:fish-derby:v2';
 
 interface DerbyThemeDef {
   id: string;
@@ -183,12 +183,12 @@ interface DerbyRivalDef {
 }
 
 const DERBY_RIVALS: DerbyRivalDef[] = [
-  { id: 'ong_nam', name: 'Ông Năm', chibiId: 'm_angler', basePower: 0.92 },
-  { id: 'chi_ha', name: 'Chị Hà Đảo Ngọc', chibiId: 'f_lotus', basePower: 0.98 },
-  { id: 'thuyen_truong', name: 'Thuyền Trưởng Hải Tặc', chibiId: 'm_captain', basePower: 1.08 },
-  { id: 'tien_nu', name: 'Tiên Nữ Ngọc Trai', chibiId: 'f_sailor', basePower: 1.02 },
-  { id: 'co_ut', name: 'Cô Út Phố Hội', chibiId: 'f_kimono', basePower: 0.88 },
-  { id: 'an_si', name: 'Ẩn Sĩ Nguyệt Hồ', chibiId: 'm_sailor', basePower: 1.12 },
+  { id: 'ong_nam', name: 'Ông Năm', chibiId: 'm_angler', basePower: 1.08 },
+  { id: 'chi_ha', name: 'Chị Hà Đảo Ngọc', chibiId: 'f_lotus', basePower: 1.14 },
+  { id: 'thuyen_truong', name: 'Thuyền Trưởng Hải Tặc', chibiId: 'm_captain', basePower: 1.24 },
+  { id: 'tien_nu', name: 'Tiên Nữ Ngọc Trai', chibiId: 'f_sailor', basePower: 1.18 },
+  { id: 'co_ut', name: 'Cô Út Phố Hội', chibiId: 'f_kimono', basePower: 1.05 },
+  { id: 'an_si', name: 'Ẩn Sĩ Nguyệt Hồ', chibiId: 'm_sailor', basePower: 1.28 },
 ];
 
 interface DerbyTierDef {
@@ -207,12 +207,12 @@ const DERBY_TIERS: DerbyTierDef[] = [
     id: 'bronze',
     name: 'Đồng',
     medal: '🥉',
-    points: 100,
-    reward: { gold: 1200, gems: 15, items: { bait_shrimp: 6 } },
-    xp: 60,
+    points: 450,
+    reward: { gold: 250, gems: 1, items: { bait_shrimp: 2 } },
+    xp: 40,
     chips: [
-      { label: '🪙 1.2K', tone: 'gold' },
-      { label: '💎 15', tone: 'gem' },
+      { label: '🪙 250', tone: 'gold' },
+      { label: '💎 1', tone: 'gem' },
     ],
     visual: { kind: 'bait', id: 'bait_shrimp' },
   },
@@ -220,41 +220,40 @@ const DERBY_TIERS: DerbyTierDef[] = [
     id: 'silver',
     name: 'Bạc',
     medal: '🥈',
-    points: 400,
-    reward: { gold: 3500, gems: 40, items: { bait_gold: 4 } },
-    xp: 150,
+    points: 1500,
+    reward: { gold: 450, gems: 2, shells: 1, items: { bait_shrimp: 3 } },
+    xp: 90,
     chips: [
-      { label: '🪙 3.5K', tone: 'gold' },
-      { label: '💎 40', tone: 'gem' },
+      { label: '🪙 450', tone: 'gold' },
+      { label: '💎 2 · 🐚1', tone: 'gem' },
     ],
-    visual: { kind: 'bait', id: 'bait_gold' },
+    visual: { kind: 'bait', id: 'bait_shrimp' },
   },
   {
     id: 'gold',
     name: 'Vàng',
     medal: '🥇',
-    points: 1000,
-    reward: { gold: 10000, gems: 100, items: { bait_dragon_blood: 3, bait_abyss: 1 } },
-    xp: 350,
+    points: 3500,
+    reward: { gold: 700, gems: 4, shells: 1, items: { bait_glow: 2 } },
+    xp: 180,
     chips: [
-      { label: '🪙 10K', tone: 'gold' },
-      { label: '💎 100', tone: 'gem' },
+      { label: '🪙 700', tone: 'gold' },
+      { label: '💎 4 · 🐚1', tone: 'gem' },
     ],
-    visual: { kind: 'bait', id: 'bait_abyss' },
+    visual: { kind: 'bait', id: 'bait_glow' },
   },
   {
     id: 'emperor',
     name: 'Thần Vương',
     medal: '👑',
-    points: 2000,
-    reward: { gold: 25000, gems: 200, bobber: 'bobber_dragon' },
-    xp: 600,
+    points: 7000,
+    reward: { gold: 1000, gems: 5, shells: 2, items: { bait_glow: 3 } },
+    xp: 300,
     chips: [
-      { label: '🪙 25K', tone: 'gold' },
-      { label: '💎 200', tone: 'gem' },
-      { label: '🎈 Long Vương', tone: 'rare' },
+      { label: '🪙 1K', tone: 'gold' },
+      { label: '💎 5 · 🐚2', tone: 'rare' },
     ],
-    visual: { kind: 'bobber', id: 'bobber_dragon' },
+    visual: { kind: 'bait', id: 'bait_glow' },
   },
 ];
 
@@ -344,9 +343,9 @@ function buildNpcDerbyEntries(derbyId: number, elapsedFrac: number, theme: Derby
   return DERBY_RIVALS.map((npc) => {
     const rnd = mulberry32(hashStr(`derby-v1:${derbyId}:${npc.id}`));
     const favored = theme.favoredRivals.includes(npc.id);
-    const totalCatches = 5 + Math.floor(rnd() * 6);
-    const mood = 0.72 + rnd() * 0.56;
-    const scale = npc.basePower * mood * (favored ? 1.18 : 1);
+    const totalCatches = 7 + Math.floor(rnd() * 7);
+    const mood = 0.78 + rnd() * 0.56;
+    const scale = npc.basePower * mood * (favored ? 1.22 : 1);
 
     let score = 0;
     let catches = 0;
@@ -356,8 +355,8 @@ function buildNpcDerbyEntries(derbyId: number, elapsedFrac: number, theme: Derby
     for (let i = 0; i < totalCatches; i++) {
       const slotCenter = (i + 0.35 + rnd() * 0.55) / totalCatches;
       const catchAtFrac = Math.min(0.985, Math.max(0.015, slotCenter));
-      const pts = Math.round((52 + rnd() * 128) * scale);
-      const cm = Math.round(24 + rnd() * 118 * Math.min(1.3, scale));
+      const pts = Math.round((85 + rnd() * 195) * scale);
+      const cm = Math.round(28 + rnd() * 124 * Math.min(1.35, scale));
 
       if (f >= catchAtFrac) {
         score += pts;
@@ -393,12 +392,10 @@ const PODIUM_SPEC: Record<1 | 2 | 3, { roman: string; label: string; scale: numb
 function SocialTop3Podium({
   rows,
   stageTitle,
-  sourceTag,
   onInspect,
 }: {
   rows: RichLeaderboardRow[];
   stageTitle: string;
-  sourceTag: string;
   onInspect: (row: RichLeaderboardRow) => void;
 }) {
   const slots: { rank: 1 | 2 | 3; row: RichLeaderboardRow | null }[] = [
@@ -411,7 +408,6 @@ function SocialTop3Podium({
     <section className="frx-podium" aria-label="Bục Vinh Quang Top 3">
       <div className="frx-podium-head">
         <span className="frx-podium-eyebrow">🏛️ {stageTitle}</span>
-        <span className="frx-podium-hint">👆 Chạm cần thủ bất kỳ để xem đồ &amp; kết bạn · {sourceTag}</span>
       </div>
 
       <div className="frx-podium-grid">
@@ -471,14 +467,11 @@ function SocialTop3Podium({
                     </div>
 
                     {titleDef ? (
-                      <span
-                        className="frx-pod-title"
-                        style={{ color: TIER_COLOR[titleDef.tier] }}
-                      >
-                        🏷️ {titleDef.name}
-                      </span>
+                      <div className="frx-pod-title">
+                        <TitleBadge title={titleDef} size="xs" />
+                      </div>
                     ) : (
-                      <span className="frx-pod-lv">Lv.{row.level}</span>
+                      <span className="frx-pod-lv">🐟 {fmt(row.fishCount)} cá</span>
                     )}
 
                     <div className="frx-pod-score frx-num">
@@ -516,7 +509,7 @@ function SocialTop3Podium({
 // MAIN VIEW: ĐẠI HỘI NGƯ VƯƠNG — 4-TAB SOCIAL LEADERBOARD & VISUAL ARENA
 // ============================================================================
 
-type MainTab = 'rank' | 'races' | 'rewards' | 'friends';
+type MainTab = 'rank' | 'races' | 'rewards';
 
 const HOURLY_MEDALS = ['🥉', '🥈', '🥇'] as const;
 
@@ -535,12 +528,10 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
 
   // Social leaderboard state
   const [boardRows, setBoardRows] = useState<RichLeaderboardRow[]>([]);
-  const [boardSource, setBoardSource] = useState<'db' | 'hybrid' | 'local'>('local');
   const [boardLoading, setBoardLoading] = useState(true);
 
-  // Live synced Friends store
+  // Live synced Friends store (dùng lọc BXH bạn bè & nút kết bạn trên bảng)
   const storeFriends = useSocialStore((s) => s.friends);
-  const socialAlertCount = useSocialStore(selectSocialAlertCount);
   const storeSocialRev = useSocialStore((s) => s.rev);
 
   // Inline busy & confirm flags
@@ -574,22 +565,22 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
   const playerLook = useMemo(() => heroLook(g), [g]);
   const hourlyDerby = useMemo(() => getHourlyDerby(currentNow), [currentNow]);
 
-  // Đồng bộ trạng thái tuần giải đấu & giải đấu theo giờ
+  // Đồng bộ trạng thái tuần giải đấu & giải đấu theo giờ (dùng currentNow đồng nhất để không lặp vô hạn #185)
   useEffect(() => {
     if (g.weeklyTournament?.weekKey !== wk) {
       apply((state) => {
-        ensureWeeklyTournament(state, Date.now());
+        ensureWeeklyTournament(state, currentNow);
       });
     }
-  }, [g.weeklyTournament?.weekKey, wk, apply]);
+  }, [g.weeklyTournament?.weekKey, wk, currentNow, apply]);
 
   useEffect(() => {
     if (g.derby?.hourKey !== hourlyDerby.hourKey) {
       apply((state) => {
-        ensureDerbyState(state, Date.now());
+        ensureDerbyState(state, currentNow);
       });
     }
-  }, [g.derby?.hourKey, hourlyDerby.hourKey, apply]);
+  }, [g.derby?.hourKey, hourlyDerby.hourKey, currentNow, apply]);
 
   // Tải BXH giàu thông tin (`fetchRichLeaderboard`)
   useEffect(() => {
@@ -599,7 +590,6 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
       .then((res) => {
         if (!alive) return;
         setBoardRows(res.rows);
-        setBoardSource(res.source);
         // Nếu đang xem Điểm Tuần và server có điểm tuần cao hơn cục bộ, đồng bộ nhẹ vào state
         if (boardKind === 'points' && res.source !== 'local') {
           const me = res.rows.find((r) => r.isSelf);
@@ -614,6 +604,9 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
             });
           }
         }
+      })
+      .catch((e) => {
+        if (import.meta.env.DEV) console.warn('[FishRankView] Tải BXH lỗi:', e);
       })
       .finally(() => {
         if (alive) setBoardLoading(false);
@@ -699,7 +692,8 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
     [myWeeklyPoints, tourneyView.claimedTiers],
   );
 
-  const canDailyCheckIn = tourneyView.registered && !tourneyView.checkedInToday;
+  const todayCatches = dailyCatchesToday(g, currentNow);
+  const canDailyCheckIn = tourneyView.registered && !tourneyView.checkedInToday && todayCatches >= 10;
   const rewardsAlertCount = (!tourneyView.registered ? 1 : 0) + (canDailyCheckIn ? 1 : 0) + weeklyClaimableCount;
 
   const myWeeklyRank = useMemo(() => {
@@ -784,21 +778,28 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
     persistTournamentSync();
   };
 
-  // --- Trạng thái Race 1: Đua 15 Phút (Live Sprint Cup) ---
+  // --- Trạng thái Race 1: Cúp Đua 2 Giờ (Live Sprint Cup — dấu nhận lưu trong GameState!) ---
   const playerKey = (g.profile?.name || 'angler').trim().toLowerCase() || 'angler';
   const derbyId = Math.floor(currentNow / DERBY_WINDOW_MS);
+  const derbyWindowKey = String(derbyId);
   const derbyStartMs = derbyId * DERBY_WINDOW_MS;
   const derbyEndMs = derbyStartMs + DERBY_WINDOW_MS;
   const derbyRemainingMs = Math.max(0, derbyEndMs - currentNow);
   const derbyElapsedFrac = Math.min(1, Math.max(0, (currentNow - derbyStartMs) / DERBY_WINDOW_MS));
   const theme = DERBY_THEMES[((derbyId % DERBY_THEMES.length) + DERBY_THEMES.length) % DERBY_THEMES.length];
-  const derbyDisplayNo = (derbyId % 96) + 1;
+  const derbyDisplayNo = (derbyId % 12) + 1;
 
   const [roundState, setRoundState] = useState<DerbyStoredRound>(() => loadDerbyRound(playerKey, derbyId));
 
   useEffect(() => {
     setRoundState(loadDerbyRound(playerKey, derbyId));
   }, [playerKey, derbyId]);
+
+  const claimedSprintTiers = useMemo(() => {
+    const fromState =
+      g.claimedSprintTiers?.windowKey === derbyWindowKey ? g.claimedSprintTiers.tiers : [];
+    return [...new Set<string>([...fromState, ...roundState.claimed])];
+  }, [g.claimedSprintTiers, derbyWindowKey, roundState.claimed]);
 
   const derbyCatches = useMemo(() => {
     const bag = g.fishing?.fishBag ?? [];
@@ -855,11 +856,12 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
   const derbyLeaderScore = Math.max(1, derbyBoard[0]?.score ?? 1);
   const playerDerbyRank = derbyBoard.findIndex((e) => e.isPlayer) + 1;
   const derbyAboveEntry = playerDerbyRank > 1 ? derbyBoard[playerDerbyRank - 2] : null;
+  const derbyMaxPoints = DERBY_TIERS[DERBY_TIERS.length - 1].points;
   const derbyClaimableCount = DERBY_TIERS.filter(
-    (t) => playerDerbyScore >= t.points && !roundState.claimed.includes(t.id),
+    (t) => playerDerbyScore >= t.points && !claimedSprintTiers.includes(t.id),
   ).length;
   const totalSprintClaimable = derbyClaimableCount + hourlyClaimableCount;
-  const derbyPct = Math.min(100, Math.round((playerDerbyScore / 2000) * 100));
+  const derbyPct = Math.min(100, Math.round((playerDerbyScore / derbyMaxPoints) * 100));
 
   const derbyTop5 = useMemo(() => {
     const top5 = derbyBoard.slice(0, 5);
@@ -871,15 +873,19 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
   }, [derbyBoard]);
 
   const claimDerbyTier = (tier: DerbyTierDef) => {
-    if (playerDerbyScore < tier.points || roundState.claimed.includes(tier.id)) return;
+    if (playerDerbyScore < tier.points || claimedSprintTiers.includes(tier.id)) return;
     const ok = act((state) => {
+      const prev =
+        state.claimedSprintTiers?.windowKey === derbyWindowKey ? state.claimedSprintTiers.tiers : [];
+      if (prev.includes(tier.id)) return;
+      state.claimedSprintTiers = { windowKey: derbyWindowKey, tiers: [...prev, tier.id] };
       giveReward(state, tier.reward);
-      const ups = gainXp(state, tier.xp);
-      return `🏆 Đua 15p · ${tier.name}: Nhận ${rewardText(tier.reward)} · +${tier.xp} XP!${ups > 0 ? ' ⬆️ Lên cấp!' : ''}`;
+      gainXp(state, tier.xp);
+      return `🏆 Cúp 2 Giờ · ${tier.name}: Nhận ${rewardText(tier.reward)}!`;
     });
     if (!ok) return;
     const next: DerbyStoredRound = {
-      claimed: [...roundState.claimed, tier.id],
+      claimed: [...new Set([...roundState.claimed, tier.id])],
       peakScore: Math.max(roundState.peakScore, playerDerbyScore),
     };
     setRoundState(next);
@@ -892,18 +898,18 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
   const fishBoardDef = useMemo(() => BOARDS.find((b) => b.id === 'fish')!, []);
   const ownedTitleSet = useMemo(() => new Set(g.titles?.owned ?? []), [g.titles?.owned]);
   const allTournamentTitles = useMemo(() => {
-    const top5 = fishBoardDef.titles.map((name, idx) => {
+    const top3 = fishBoardDef.titles.slice(0, TOP_TITLE_COUNT).map((name, idx) => {
       const id = topTitleId('fish', idx + 1);
       const def = TITLE_BY_ID[id];
-      return { id, name, tier: def?.tier ?? 'common', hint: `Top ${idx + 1} Tuần` };
+      return { id, name, tier: def?.tier ?? 'legend', hint: def?.desc ?? `Top ${idx + 1} Tuần` };
     });
-    const extra = [...COUNT_TITLES, ...SIZE_TITLES, ...SUPER_FISH_TITLES].map((t) => ({
+    const extra = [...PRESTIGE_TITLES, ...COUNT_TITLES, ...SIZE_TITLES, ...SUPER_FISH_TITLES].map((t) => ({
       id: t.id,
       name: t.name,
       tier: t.tier,
       hint: TITLE_BY_ID[t.id]?.desc ?? t.name,
     }));
-    return [...top5, ...extra];
+    return [...top3, ...extra];
   }, [fishBoardDef]);
 
   const ownedTitlesCount = useMemo(
@@ -933,12 +939,7 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
       ? theme.accent
       : tab === 'rewards'
         ? '#10b981'
-        : tab === 'friends'
-          ? '#38bdf8'
-          : activeBoardMeta.accent;
-
-  const sourceTag =
-    boardSource === 'db' ? 'Liên Server' : boardSource === 'hybrid' ? 'Liên Server · Mở rộng' : 'Thanh Bình';
+        : activeBoardMeta.accent;
 
   const openInspect = (userId: string, hint?: Partial<PublicAnglerSummary>) => {
     setInspectTarget({ userId, hint });
@@ -1020,24 +1021,6 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
               <em className="frx-tab-badge is-emerald frx-num">{rewardsAlertCount}</em>
             )}
           </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'friends'}
-            className={`frx-tab-btn ${tab === 'friends' ? 'on is-friends' : ''}`}
-            onClick={() => {
-              sfx.click();
-              setTab('friends');
-            }}
-          >
-            <span>👥 Bạn Bè</span>
-            {socialAlertCount > 0 ? (
-              <em className="frx-tab-badge is-rose frx-num">{socialAlertCount > 9 ? '9+' : socialAlertCount}</em>
-            ) : storeFriends.length > 0 ? (
-              <em className="frx-tab-rank frx-num">{storeFriends.length}</em>
-            ) : null}
-          </button>
         </nav>
 
         <div className="frx-cmd-right">
@@ -1095,7 +1078,7 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
                     setRankScope('all');
                   }}
                 >
-                  🌍 Toàn Server
+                  🌍 Toàn Bảng
                 </button>
                 <button
                   type="button"
@@ -1127,7 +1110,6 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
           <SocialTop3Podium
             rows={displayedRows}
             stageTitle={activeBoardMeta.stageTitle}
-            sourceTag={sourceTag}
             onInspect={(row) => openInspect(row.userId, row)}
           />
 
@@ -1162,7 +1144,7 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
                   className="frx-cta-gold"
                   onClick={handleRegisterWeekly}
                 >
-                  ⚡ Ghi Danh (+15%)
+                  ⚡ Ghi Danh (+10%)
                 </button>
               )}
               <button
@@ -1189,16 +1171,16 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
               <div className="frx-empty-box">
                 <span className="frx-empty-emoji">👥</span>
                 <b>Chưa có bạn bè nào trên bảng này!</b>
-                <p>Chuyển sang tab Bạn Bè hoặc nhấn ➕ ở bảng Toàn Server để kết bạn &amp; so kè thành tích.</p>
+                <p>Kết bạn để cùng so kè thành tích tại bảng này.</p>
                 <button
                   type="button"
                   className="frx-cta-sky"
                   onClick={() => {
-                    sfx.click();
-                    setTab('friends');
+                    sfx.open();
+                    bus.emit('panel', 'friends');
                   }}
                 >
-                  🔍 Tìm &amp; Kết Bạn Ngay
+                  🤝 Tới Hội Bạn Bè
                 </button>
               </div>
             ) : (
@@ -1241,17 +1223,11 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
                           <b className="frx-row-name" title={row.name}>
                             {row.name}
                           </b>
-                          <span className="frx-row-lv frx-num">Lv.{row.level}</span>
                           {row.isSelf && <em className="frx-me-tag">BẠN</em>}
                         </div>
                         <div className="frx-row-sub-line">
                           {titleDef ? (
-                            <span
-                              className="frx-row-title"
-                              style={{ color: TIER_COLOR[titleDef.tier] }}
-                            >
-                              🏷️ {titleDef.name}
-                            </span>
+                            <TitleBadge title={titleDef} size="xs" />
                           ) : (
                             <span className="frx-row-muted">
                               {fishDef ? `${fishDef.emoji} ${row.biggestCm}cm` : `🐟 ${fmt(row.fishCount)} cá`}
@@ -1368,7 +1344,7 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
                   <div>
                     <div className="frx-race-eyebrow">
                       <i className="frx-live-dot" aria-hidden="true" />
-                      <span>ĐUA 15 PHÚT · LƯỢT #{derbyDisplayNo}</span>
+                      <span>CÚP ĐUA 2 GIỜ · LƯỢT #{derbyDisplayNo}</span>
                     </div>
                     <h3>{theme.name}</h3>
                   </div>
@@ -1392,7 +1368,7 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
               <div className="frx-chests-block">
                 <div className="frx-bar-head">
                   <span>🎁 4 Rương Mốc Điểm (Nhận ngay)</span>
-                  <b className="frx-num">{fmt(playerDerbyScore)} / 2.000đ</b>
+                  <b className="frx-num">{fmt(playerDerbyScore)} / {fmt(derbyMaxPoints)}đ</b>
                 </div>
                 <div className="frx-progress-rail">
                   <div className="frx-progress-fill" style={{ width: `${derbyPct}%` }} />
@@ -1401,7 +1377,7 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
                 <div className="frx-chest-grid-4">
                   {DERBY_TIERS.map((tier) => {
                     const reached = playerDerbyScore >= tier.points;
-                    const claimed = roundState.claimed.includes(tier.id);
+                    const claimed = claimedSprintTiers.includes(tier.id);
                     const canClaim = reached && !claimed;
 
                     return (
@@ -1499,7 +1475,7 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
                 <span className="frx-race-gap">
                   {derbyAboveEntry
                     ? `🎯 Cần +${fmt(Math.max(1, derbyAboveEntry.score - playerDerbyScore + 1))}đ vượt ${derbyAboveEntry.name}`
-                    : '👑 Bạn đang dẫn đầu lượt đua 15 phút!'}
+                    : '👑 Bạn đang dẫn đầu lượt Cúp 2 Giờ!'}
                 </span>
                 <button
                   type="button"
@@ -1612,7 +1588,7 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
               </div>
 
               <div className="frx-race-foot">
-                <span className="frx-race-gap">💡 Tự động tính điểm khi bạn câu cá ở mọi vùng!</span>
+                <span className="frx-race-gap" />
                 <button
                   type="button"
                   className="frx-cta-emerald"
@@ -1641,26 +1617,28 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
                 <span className="frx-step-num">1️⃣</span>
                 <div>
                   <h3>Ghi Danh Mùa Tuần</h3>
-                  <small>+15% điểm tuần + 5 Mồi + 1 Xô Mồi</small>
+                  <small>Kích hoạt +10% điểm tuần khi câu cá thật</small>
                 </div>
               </div>
               <div className="frx-step-actions">
                 {!tourneyView.registered ? (
                   <button type="button" className="frx-cta-gold is-full" onClick={handleRegisterWeekly}>
-                    ⚡ Ghi Danh Miễn Phí (+100đ)
+                    ⚡ Ghi Danh Mùa Tuần (+10% Điểm)
                   </button>
                 ) : (
                   <>
-                    <span className="frx-step-ok">✅ Đã Ghi Danh (+15% Điểm)</span>
+                    <span className="frx-step-ok">✅ Đã Ghi Danh (+10% Điểm)</span>
                     <button
                       type="button"
                       disabled={!canDailyCheckIn}
                       className={canDailyCheckIn ? 'frx-btn-claim is-full' : 'frx-btn-muted is-full'}
                       onClick={handleDailyCheckIn}
                     >
-                      {canDailyCheckIn
-                        ? `📅 Điểm Danh (+${TOURNAMENT_DAILY_CHECKIN_REWARD.points}đ · 🪙${TOURNAMENT_DAILY_CHECKIN_REWARD.gold})`
-                        : '✅ Đã Điểm Danh Hôm Nay'}
+                      {tourneyView.checkedInToday
+                        ? '✅ Đã Điểm Danh Hôm Nay'
+                        : todayCatches < 10
+                          ? `🎣 Câu đủ 10 cá (${todayCatches}/10) để Điểm Danh`
+                          : `📅 Điểm Danh (+🪙${TOURNAMENT_DAILY_CHECKIN_REWARD.gold} · +🐚${TOURNAMENT_DAILY_CHECKIN_REWARD.shells})`}
                     </button>
                   </>
                 )}
@@ -1893,12 +1871,11 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
                         type="button"
                         disabled={!owned}
                         className={`frx-title-chip ${active ? 'is-active' : owned ? 'is-owned' : 'is-locked'}`}
-                        style={{ ['--tc' as string]: TIER_COLOR[t.tier] } as CSSProperties}
                         title={t.hint}
                         onClick={() => handleEquipTitle(t.id)}
                       >
-                        <span>{active ? '✅' : owned ? '🏷️' : '🔒'}</span>
-                        <b>{t.name}</b>
+                        <TitleBadge title={t.id} size="xs" locked={!owned} />
+                        {active && <span className="frx-title-on-dot" aria-label="Đang đeo">✓</span>}
                       </button>
                     );
                   })}
@@ -1906,15 +1883,6 @@ export function FishRankView({ onClose }: { onClose?: () => void } = {}) {
               )}
             </div>
           </section>
-        </div>
-      )}
-
-      {/* ================================================================= */}
-      {/* TAB 4: 👥 BẠN BÈ — SEARCH, REQUESTS & FRIENDS SHOWCASE HUB        */}
-      {/* ================================================================= */}
-      {tab === 'friends' && (
-        <div className="frx-body">
-          <FriendsHubView embedded onClose={onClose} />
         </div>
       )}
 
@@ -2633,9 +2601,9 @@ const SOCIAL_ARENA_CSS = `
 
 .frx-root .frx-row {
   display: grid;
-  grid-template-columns: 42px 42px minmax(150px, 1.35fr) minmax(145px, 1.1fr) minmax(92px, 0.72fr) auto;
+  grid-template-columns: 38px 38px minmax(0, 1.35fr) minmax(0, 1.05fr) minmax(0, 0.72fr) auto;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 7px 10px;
   border-radius: 12px;
   background: rgba(15, 28, 52, 0.65);
@@ -2643,6 +2611,7 @@ const SOCIAL_ARENA_CSS = `
   cursor: pointer;
   transition: all 0.14s ease;
   min-width: 0;
+  max-width: 100%;
 }
 
 .frx-root .frx-row:hover {
@@ -3683,28 +3652,33 @@ const SOCIAL_ARENA_CSS = `
 .frx-root .frx-title-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
+  gap: 4px;
+  padding: 2px;
   border-radius: 999px;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  background: rgba(15, 23, 42, 0.72);
-  color: #94a3b8;
-  font-size: 11.5px;
-  font-weight: 700;
+  border: 1.5px solid transparent;
+  background: transparent;
   cursor: default;
+  transition: transform 0.12s ease, border-color 0.14s ease;
 }
 
 .frx-root .frx-title-chip.is-owned {
   cursor: pointer;
-  color: var(--tc, #f8fafc);
-  border-color: color-mix(in srgb, var(--tc, #fbbf24) 45%, transparent);
+}
+.frx-root .frx-title-chip.is-owned:hover {
+  transform: translateY(-1px);
 }
 
 .frx-root .frx-title-chip.is-active {
   cursor: pointer;
-  color: #0f172a;
-  background: var(--tc, #fbbf24);
-  border-color: var(--tc, #fbbf24);
+  border-color: #34d399;
+  background: rgba(16, 185, 129, 0.18);
+  padding-right: 7px;
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.3);
+}
+.frx-root .frx-title-on-dot {
+  font-size: 10px;
+  font-weight: 900;
+  color: #34d399;
 }
 
 /* ---------- 8. TAB 4: FRIENDS HUB ---------- */
@@ -4174,9 +4148,28 @@ const SOCIAL_ARENA_CSS = `
   }
 }
 
+@media (max-width: 880px) {
+  .frx-root .frx-row {
+    grid-template-columns: 34px 36px minmax(0, 1fr) auto;
+    row-gap: 6px;
+  }
+  .frx-root .frx-col-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+    padding-top: 6px;
+    border-top: 1px dashed rgba(148, 163, 184, 0.14);
+  }
+  .frx-root .frx-col-rod,
+  .frx-root .frx-col-score span {
+    display: none;
+  }
+}
+
 @media (max-width: 720px) {
   .frx-root .frx-tab-rail,
   .frx-root .frx-cat-pills {
+    max-width: 100%;
+    min-width: 0;
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
@@ -4254,6 +4247,11 @@ const SOCIAL_ARENA_CSS = `
 }
 
 @media (max-width: 440px) {
+  .frx-root .frx-tab-rail button,
+  .frx-root .frx-cat-pills button {
+    padding: 6px 10px;
+    font-size: 11.4px;
+  }
   .frx-root .frx-chest-grid-4,
   .frx-root .frx-top-prizes,
   .frx-root .frx-wk-chests,
@@ -4271,13 +4269,28 @@ const SOCIAL_ARENA_CSS = `
   .frx-root .frx-pod-plinth.rank-3 { min-height: 0; padding: 8px 10px; }
   .frx-root .frx-tab-rail,
   .frx-root .frx-cat-pills {
+    max-width: 100%;
+    min-width: 0;
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
+    touch-action: pan-x;
+    -webkit-overflow-scrolling: touch;
   }
   .frx-root .frx-tab-rail::-webkit-scrollbar,
   .frx-root .frx-cat-pills::-webkit-scrollbar { display: none; }
   .frx-root .frx-tab-rail > *,
   .frx-root .frx-cat-pills > * { flex-shrink: 0; }
+}
+@media (pointer: coarse) {
+  .frx-root .frx-btn-like,
+  .frx-root .frx-btn-unfriend {
+    min-height: 34px;
+    padding: 4px 10px;
+  }
+  .frx-root .frx-out-chip button {
+    min-width: 30px;
+    min-height: 30px;
+  }
 }
 `;

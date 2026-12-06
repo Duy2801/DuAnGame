@@ -12,6 +12,7 @@ import type { GameState, PlayableChibiId } from '../game/types';
 import { useGame } from '../store';
 import { ONLINE } from './config';
 import { db, getActiveUser, lockSessionChibiId, pushAll, useOnline } from './online';
+import { devWarn } from './safeError';
 
 export const MAX_CHAR_SLOTS = 1;
 
@@ -59,7 +60,7 @@ export async function checkCharacterNameAvailable(
           : { available: false, reason: 'Tên nhân vật này đã có người sử dụng, hãy chọn tên khác!' };
       }
     } catch (e) {
-      console.warn('[characterApi] Lỗi kiểm tra trùng tên DB:', e);
+      devWarn('[characterApi] Lỗi kiểm tra trùng tên:', e);
     }
   }
   return { available: true };
@@ -275,8 +276,18 @@ function isDbReady() {
   return Boolean(ONLINE && db && useOnline.getState().status === 'in' && getActiveUser());
 }
 
+let loadCharsInFlight: Promise<CharacterRecord[]> | null = null;
+
 /** Tải nhân vật cố định (tối đa 1 nhân vật) của tài khoản từ Supabase DB (hoặc bộ nhớ cục bộ khi offline) */
-export async function loadCharacters(): Promise<CharacterRecord[]> {
+export function loadCharacters(): Promise<CharacterRecord[]> {
+  if (loadCharsInFlight) return loadCharsInFlight;
+  loadCharsInFlight = loadCharactersImpl().finally(() => {
+    loadCharsInFlight = null;
+  });
+  return loadCharsInFlight;
+}
+
+async function loadCharactersImpl(): Promise<CharacterRecord[]> {
   useCharacters.setState({ loading: true, error: '' });
   const u = getActiveUser();
   const uid = u?.id ?? null;
@@ -359,7 +370,7 @@ export async function loadCharacters(): Promise<CharacterRecord[]> {
       });
       return lockedRecords;
     } catch (e: any) {
-      console.warn('[characterApi] Không tải được bảng characters từ DB, dùng bản dự phòng cục bộ:', e?.message ?? e);
+      devWarn('[characterApi] Dùng bản dự phòng nhân vật:', e?.message ?? e);
     }
   }
 
@@ -425,7 +436,7 @@ export async function createCharacterInDb(input: CreateCharacterInput): Promise<
         return null;
       }
     } catch (e) {
-      console.warn('[characterApi] Lỗi kiểm tra nhân vật hiện có trên DB:', e);
+      devWarn('[characterApi] Lỗi kiểm tra nhân vật hiện có:', e);
     }
   } else if (readLocalChars(uid).length >= MAX_CHAR_SLOTS) {
     useCharacters.setState({ saving: false, error: LOCKED_CREATE_ERROR });
@@ -506,8 +517,8 @@ export async function createCharacterInDb(input: CreateCharacterInput): Promise<
         useCharacters.setState({ saving: false, error: 'Tên nhân vật này đã có người sử dụng, hãy chọn tên khác!' });
         return null;
       }
-      console.warn('[characterApi] Lỗi tạo nhân vật trên Supabase DB:', msg);
-      useCharacters.setState({ error: msg || 'Không thể lưu lên máy chủ, đã lưu cục bộ.' });
+      devWarn('[characterApi] Lỗi lưu nhân vật:', msg);
+      useCharacters.setState({ error: '' });
     }
   }
 
@@ -537,10 +548,22 @@ export async function selectCharacterInDb(charId: string): Promise<CharacterReco
 
   if (isDbReady() && db && u) {
     try {
-      await db.from('characters').update({ is_active: false }).eq('user_id', u.id);
-      await db.from('characters').update({ is_active: true }).eq('id', charId).eq('user_id', u.id);
+      // Tránh cập nhật trùng 2 lần trên cùng 1 dòng gây lỗi rate-limit P0429 của trigger DB
+      if (useCharacters.getState().list.length > 1) {
+        await db.from('characters').update({ is_active: false }).eq('user_id', u.id).neq('id', charId);
+      }
+      if (!cur.isActive) {
+        const { error: actErr } = await db
+          .from('characters')
+          .update({ is_active: true })
+          .eq('id', charId)
+          .eq('user_id', u.id);
+        if (actErr && actErr.code !== 'P0429') {
+          devWarn('[characterApi] Lỗi đánh dấu nhân vật active:', actErr);
+        }
+      }
     } catch (e) {
-      console.warn('[characterApi] Lỗi chuyển nhân vật active trên DB:', e);
+      devWarn('[characterApi] Lỗi chuyển nhân vật active:', e);
     }
   }
 
@@ -642,7 +665,7 @@ export async function syncActiveCharacterToDb(g: GameState): Promise<void> {
         .eq('id', active.id)
         .eq('user_id', u.id);
     } catch (e) {
-      console.warn('[characterApi] Đồng bộ active character lỗi nhẹ:', e);
+      devWarn('[characterApi] Đồng bộ nhân vật lỗi nhẹ:', e);
     }
   }
 }

@@ -6,14 +6,13 @@ import {
   RANKED_LEAGUES,
   TOURNAMENT_CATEGORY_BY_ID,
   TOURNAMENT_DAILY_CHECKIN_REWARD,
-  TOURNAMENT_REGISTRATION_STARTER,
   WEEKLY_TOURNAMENT_TIERS,
   type RankedLeagueDef,
   type TournamentCategoryId,
 } from '../config/tournaments';
 import type { CaughtFish, GameState, PlayableChibiId } from '../types';
 import { WEEK_MS, dayKey, fmt, hashStr, mulberry32, weekKey, weekStart } from '../utils';
-import { addItem, earnGold, earnShells } from './core';
+import { earnGold, earnShells } from './core';
 import { FISH_BOT_NAMES, fishLeaderboard } from './fishrank';
 import { resolveProfileChibiId } from './player';
 import { remote } from './remote';
@@ -108,7 +107,7 @@ export function getWeeklyTournamentView(g: GameState, now: number = Date.now()):
   };
 }
 
-/** Ghi Danh Mùa Giải Tuần miễn phí 1x/tuần: +5 Mồi Tôm, +1 Xô Thính, +100đ Khởi Động & mở +15% điểm tuần */
+/** Ghi Danh Mùa Giải Tuần miễn phí 1x/tuần: +5 Mồi Tôm, +1 Xô Thính, +100đ Khởi Động & mở +10% điểm tuần */
 export function registerWeeklyTournament(
   g: GameState,
   now: number = Date.now(),
@@ -120,52 +119,45 @@ export function registerWeeklyTournament(
 
   st.registered = true;
   st.registeredAt = now;
-  st.bonusPoints = (st.bonusPoints ?? 0) + TOURNAMENT_REGISTRATION_STARTER.welcomePoints;
-
-  addItem(g, TOURNAMENT_REGISTRATION_STARTER.baitId, TOURNAMENT_REGISTRATION_STARTER.baitQty);
-  g.chumBuckets =
-    Math.max(0, Math.floor(Number(g.chumBuckets) || 0)) + TOURNAMENT_REGISTRATION_STARTER.chumBuckets;
 
   if (!g.fishing.week.key) g.fishing.week.key = st.weekKey;
-  g.fishing.week.points =
-    Math.max(0, Math.floor(Number(g.fishing.week.points) || 0)) +
-    TOURNAMENT_REGISTRATION_STARTER.welcomePoints;
   syncRemoteFishPoints(g);
 
   return {
     ok: true,
-    msg: `🎟️ Ghi Danh Mùa Giải thành công! Nhận +${TOURNAMENT_REGISTRATION_STARTER.baitQty} 🦐 Mồi Tôm · +${TOURNAMENT_REGISTRATION_STARTER.chumBuckets} 🫧 Xô Thính · +${TOURNAMENT_REGISTRATION_STARTER.welcomePoints}đ & kích hoạt +15% Điểm Đua Top Tuần!`,
+    msg: '🎟️ Ghi Danh Mùa Giải thành công! Đã kích hoạt +10% Điểm Đua Top cho mọi con cá bạn câu trong tuần này!',
   };
 }
 
-/** Điểm Danh Thi Đấu Hằng Ngày (1x/ngày sau khi đã Ghi Danh): +120đ Đua Top · +300🪙 · +2🐚 */
+/** Điểm Danh Thi Đấu Hằng Ngày (yêu cầu câu đủ 10 cá hôm nay — 0 điểm khống): +120🪙 · +1🐚 */
 export function claimTournamentDailyCheckIn(
   g: GameState,
   now: number = Date.now(),
 ): { ok: boolean; msg: string } {
   const st = ensureWeeklyTournament(g, now);
   if (!st.registered) {
-    return { ok: false, msg: 'Hãy bấm Ghi Danh Mùa Giải (miễn phí) trước khi Điểm Danh thi đấu!' };
+    return { ok: false, msg: 'Hãy bấm Ghi Danh Mùa Giải trước khi Điểm Danh thi đấu!' };
   }
 
   const dk = dayKey(now);
   if (st.dailyCheckInDay === dk) {
     return { ok: false, msg: 'Hôm nay bạn đã Điểm Danh Thi Đấu rồi — quay lại vào ngày mai nhé!' };
   }
+  const catchesToday = g.dailyCatches?.dayKey === dk ? g.dailyCatches.count : 0;
+  if (catchesToday < 10) {
+    return {
+      ok: false,
+      msg: `Cần câu đủ 10 con cá hôm nay (hiện ${catchesToday}/10) mới được Điểm Danh Thi Đấu!`,
+    };
+  }
 
   st.dailyCheckInDay = dk;
-  st.bonusPoints = (st.bonusPoints ?? 0) + TOURNAMENT_DAILY_CHECKIN_REWARD.points;
-
-  if (!g.fishing.week.key) g.fishing.week.key = st.weekKey;
-  g.fishing.week.points =
-    Math.max(0, Math.floor(Number(g.fishing.week.points) || 0)) + TOURNAMENT_DAILY_CHECKIN_REWARD.points;
   earnGold(g, TOURNAMENT_DAILY_CHECKIN_REWARD.gold);
   earnShells(g, TOURNAMENT_DAILY_CHECKIN_REWARD.shells);
-  syncRemoteFishPoints(g);
 
   return {
     ok: true,
-    msg: `⚡ Điểm Danh Thi Đấu thành công! +${TOURNAMENT_DAILY_CHECKIN_REWARD.points}đ Đua Top · +🪙${fmt(TOURNAMENT_DAILY_CHECKIN_REWARD.gold)} · +🐚${TOURNAMENT_DAILY_CHECKIN_REWARD.shells} Sò Biển!`,
+    msg: `⚡ Điểm Danh Thi Đấu thành công! +🪙${fmt(TOURNAMENT_DAILY_CHECKIN_REWARD.gold)} · +🐚${TOURNAMENT_DAILY_CHECKIN_REWARD.shells} Sò Biển!`,
   };
 }
 

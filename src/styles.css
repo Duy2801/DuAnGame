@@ -202,7 +202,7 @@ p { margin: 6px 0; }
   display: flex; align-items: flex-end; justify-content: center; animation: fade 0.15s;
 }
 .sheet {
-  width: 100%; max-width: 660px; max-height: 88vh; max-height: 88dvh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  width: 100%; max-width: 660px; max-height: 88vh; max-height: 88dvh; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
   background: var(--card); border-radius: 18px 18px 0 0; padding: 14px 16px calc(16px + env(safe-area-inset-bottom));
   animation: slide 0.2s ease-out; color: var(--ink);
 }

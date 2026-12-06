@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { COSMETICS, RODS } from '../game/config/shops';
 import { BOBBERS, type BobberDef } from '../game/config/tackle';
 import { drawRod } from '../art/rodArt';
-import { canvas, fillRoundRect, hdCanvas, linGrad, softCircle, softEllipse, type Ctx } from './textures';
+import { fillRoundRect, hdCanvas, linGrad, softCircle, softEllipse, type Ctx } from './textures';
 
 // Trang bị câu cá HD (50 cần câu, 10 phao câu chuyên biệt), cánh thời trang & thú cưng đồng hành
 
@@ -173,14 +173,25 @@ function drawBobberShape(c: Ctx, b: BobberDef) {
       softCircle(c, cx - 1.3, cy - 1.4, 1.2, '#ffffff');
       break;
     }
-    case 'galaxy': {
-      // Tinh cầu ngân hà có vành đai xoay
+    case 'galaxy':
+    case 'singularity': {
+      // Tinh cầu ngân hà / Lỗ đen có vành đai xoay
       c.strokeStyle = b.accent;
       c.lineWidth = 1.4;
       c.beginPath();
       c.ellipse(cx, cy, 5.8, 2.1, -0.38, Math.PI, Math.PI * 2);
       c.stroke();
-      softCircle(c, cx, cy, 3.8, linGrad(c, cx - 3, cy - 3, cx + 3, cy + 3, [[0, b.secondary], [0.5, b.primary], [1, '#3b3778']]), '#383268', 0.68);
+      softCircle(
+        c,
+        cx,
+        cy,
+        3.8,
+        b.shape === 'singularity'
+          ? '#020617'
+          : linGrad(c, cx - 3, cy - 3, cx + 3, cy + 3, [[0, b.secondary], [0.5, b.primary], [1, '#3b3778']]),
+        b.shape === 'singularity' ? b.secondary : '#383268',
+        0.75,
+      );
       c.strokeStyle = b.secondary;
       c.lineWidth = 1.35;
       c.beginPath();
@@ -190,13 +201,136 @@ function drawBobberShape(c: Ctx, b: BobberDef) {
       softCircle(c, cx + 1.5, cy + 1, 0.65, '#fde047');
       break;
     }
+    case 'cork': {
+      fillRoundRect(c, cx - 3.2, cy - 3.4, 6.4, 7.2, 1.2, b.primary, INK, 0.68);
+      fillRoundRect(c, cx - 3.2, cy - 3.4, 6.4, 2.2, 0.8, b.accent);
+      break;
+    }
+    case 'quill': {
+      softEllipse(c, cx, cy, 1.9, 5.2, b.primary, INK, 0.65);
+      fillRoundRect(c, cx - 1.6, cy - 2.6, 3.2, 1.3, 0.4, b.accent);
+      fillRoundRect(c, cx - 1.6, cy + 0.5, 3.2, 1.4, 0.4, b.secondary);
+      break;
+    }
+    case 'leaf': {
+      softEllipse(c, cx, cy, 3.2, 4.4, b.primary, '#14532d', 0.68);
+      c.strokeStyle = b.secondary;
+      c.lineWidth = 0.7;
+      c.beginPath();
+      c.moveTo(cx, cy - 3.4);
+      c.lineTo(cx, cy + 3.4);
+      c.stroke();
+      break;
+    }
+    case 'mushroom': {
+      fillRoundRect(c, cx - 2, cy, 4, 3.6, 0.8, b.secondary, INK, 0.6);
+      c.beginPath();
+      c.arc(cx, cy + 0.4, 4.6, Math.PI, 0);
+      c.closePath();
+      c.fillStyle = b.primary;
+      c.fill();
+      c.strokeStyle = '#7f1d1d';
+      c.lineWidth = 0.65;
+      c.stroke();
+      softCircle(c, cx - 1.8, cy - 1.6, 0.9, b.accent);
+      softCircle(c, cx + 1.5, cy - 2.1, 0.8, b.accent);
+      break;
+    }
+    case 'frog': {
+      softEllipse(c, cx, cy + 0.8, 4.4, 3.2, b.primary, '#14532d', 0.68);
+      softCircle(c, cx - 2.2, cy - 2.2, 1.6, b.primary, '#14532d', 0.55);
+      softCircle(c, cx + 2.2, cy - 2.2, 1.6, b.primary, '#14532d', 0.55);
+      softCircle(c, cx - 2.2, cy - 2.3, 0.7, '#0f172a');
+      softCircle(c, cx + 2.2, cy - 2.3, 0.7, '#0f172a');
+      break;
+    }
+    case 'shell':
+    case 'pearl': {
+      softEllipse(c, cx, cy + 0.5, 4.4, 3.6, b.secondary, '#0c4a6e', 0.68);
+      softCircle(c, cx, cy + 0.2, 2.3, b.primary, '#ffffff', 0.5);
+      softCircle(c, cx - 0.7, cy - 0.6, 0.8, '#ffffff');
+      break;
+    }
+    case 'bell': {
+      c.beginPath();
+      c.moveTo(cx, cy - 4.2);
+      c.quadraticCurveTo(cx + 4, cy - 2.5, cx + 4.4, cy + 2.8);
+      c.lineTo(cx - 4.4, cy + 2.8);
+      c.quadraticCurveTo(cx - 4, cy - 2.5, cx, cy - 4.2);
+      c.closePath();
+      c.fillStyle = b.primary;
+      c.fill();
+      c.strokeStyle = '#334155';
+      c.lineWidth = 0.68;
+      c.stroke();
+      fillRoundRect(c, cx - 3.6, cy + 1.6, 7.2, 1.2, 0.4, b.accent);
+      softCircle(c, cx, cy + 3.6, 1.1, b.secondary);
+      break;
+    }
+    case 'jelly': {
+      c.beginPath();
+      c.arc(cx, cy + 0.5, 4.2, Math.PI, 0);
+      c.closePath();
+      c.fillStyle = b.primary;
+      c.fill();
+      c.strokeStyle = '#ffffff';
+      c.lineWidth = 0.6;
+      c.stroke();
+      c.strokeStyle = b.secondary;
+      c.lineWidth = 0.75;
+      for (const dx of [-2.4, -0.8, 0.8, 2.4]) {
+        c.beginPath();
+        c.moveTo(cx + dx, cy + 0.8);
+        c.lineTo(cx + dx * 0.9, cy + 4.4);
+        c.stroke();
+      }
+      break;
+    }
+    case 'moon': {
+      softCircle(c, cx, cy, 4.1, b.primary, '#312e81', 0.65);
+      softCircle(c, cx + 1.8, cy - 0.6, 3.1, '#1e1b4b');
+      softCircle(c, cx + 2.4, cy - 1.2, 0.9, b.accent);
+      break;
+    }
+    case 'crown': {
+      c.beginPath();
+      c.moveTo(cx - 4.5, cy + 3);
+      c.lineTo(cx - 4, cy - 2.5);
+      c.lineTo(cx - 1.5, cy);
+      c.lineTo(cx, cy - 4.2);
+      c.lineTo(cx + 1.5, cy);
+      c.lineTo(cx + 4, cy - 2.5);
+      c.lineTo(cx + 4.5, cy + 3);
+      c.closePath();
+      c.fillStyle = b.primary;
+      c.fill();
+      c.strokeStyle = '#78350f';
+      c.lineWidth = 0.68;
+      c.stroke();
+      softCircle(c, cx, cy + 1, 1.1, b.accent);
+      break;
+    }
+    case 'thunder':
+    case 'magma':
+    case 'trident':
+    case 'valkyrie':
+    case 'genesis':
+    case 'chronos': {
+      softCircle(c, cx, cy, 4.2, b.primary, b.secondary, 0.85);
+      softCircle(c, cx, cy, 2.2, b.secondary);
+      softCircle(c, cx - 1, cy - 1.2, 1, b.accent);
+      break;
+    }
   }
 }
 
 function drawFishingGear(scene: Phaser.Scene) {
-  // Cần câu cầm tay (dùng rodArt cho đủ 50 cần câu)
+  // Cần câu cầm tay HD 3× (dùng drawRodHiRes mượt mà khớp hoàn hảo với Chibi & thuyền HD)
   for (const r of RODS) {
-    canvas(scene, `rodtex_${r.id}`, 24, 24, (c) => drawRod(c, r.id, 24, false));
+    hdCanvas(scene, `rodtex_${r.id}`, 24, 24, 3, (c) => {
+      c.scale(1 / 3, 1 / 3);
+      drawRod(c, r.id, 72, false);
+    });
   }
 
   // Tất cả 10 phao câu HD 3× từ BOBBERS
@@ -279,6 +413,11 @@ function drawCosmetics(scene: Phaser.Scene) {
   wing('wings_demon', '#881337', '#e11d48', '#1f0810', 'membrane');
   wing('wings_void', '#3b0764', '#c084fc', '#0f051d', 'fairy');
   wing('wings_rainbow', ['#ef4444', '#f59e0b', '#22c55e', '#38bdf8', '#a855f7'], '#ffffff', '#facc15');
+  wing('wings_sunburst', '#fb923c', '#fef08a', '#e11d48');
+  wing('wings_galaxy_ribbon', '#6366f1', '#67e8f9', '#e879f9', 'fairy');
+  wing('wings_leviathan_crest', '#0ea5e9', '#a5f3fc', '#1e3a8a', 'fairy');
+  wing('wings_phoenix_crown', '#f97316', '#fef08a', '#be123c');
+  wing('wings_celestial_seraph', '#fef9c3', '#67e8f9', '#eab308');
 
   // Thú cưng đồng hành 14×14 HD (2 khung nhảy nhót)
   const pet = (key: string, draw: (c: Ctx, ox: number, f: number) => void) =>
@@ -439,6 +578,9 @@ function drawCosmetics(scene: Phaser.Scene) {
   fox('pet_kitsune', '#facc15', '#ffffff', 3);
   dragon('pet_dragon', '#9333ea', '#c084fc', '#fde047');
   dragon('pet_dragon_dark', '#2e1f38', '#dc2626', '#ff4d4d', '#ef4444');
+  bird('pet_solar_phoenix', '#fb7185', '#fde047', '#fffbeb', '#f97316');
+  slime('pet_nebula_jelly', '#6366f1', '#67e8f9');
+  dragon('pet_celestial_dragon', '#10b981', '#fde047', '#d1fae5', '#34d399');
 }
 
 export function drawWorld2(scene: Phaser.Scene) {

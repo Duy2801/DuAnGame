@@ -3,6 +3,7 @@ import { BOBBER_BY_ID } from '../config/tackle';
 import {
   CUSTOM_BOAT_BY_ID,
   MYTHIC_FORGE_BY_ID,
+  PARTY_CHEST_MAX_PER_DAY,
   PET_EVO_CONFIG,
   PET_EVO_TIER1_LV,
   PET_EVO_TIER2_LV,
@@ -19,9 +20,10 @@ import type {
   RoomBlessingKind,
   RoomBlessingState,
 } from '../types';
-import { fmt } from '../utils';
+import { dayKey, fmt } from '../utils';
 import { addItem, earnGold } from './core';
 import { grantEventProgress } from './phase7Events';
+import { initFreshBobberDurability } from './rodUpgrade';
 
 // ============================================================================
 // Helpers kiểm tra & trừ tài nguyên chế tác chung (Vàng / Mảnh / Vảy / Sò)
@@ -250,6 +252,7 @@ export function craftMythicForgeItem(
   if (out.bobberId && BOBBER_BY_ID[out.bobberId]) {
     if (!g.fishingGear.bobbers) g.fishingGear.bobbers = ['bobber_classic', 'bobber_gourd'];
     if (!g.fishingGear.bobbers.includes(out.bobberId)) g.fishingGear.bobbers.push(out.bobberId);
+    initFreshBobberDurability(g, out.bobberId);
     g.fishingGear.bobber = out.bobberId;
   }
   if (out.blessingKind && (out.blessingQty ?? 0) > 0) {
@@ -306,11 +309,11 @@ export function getPetLevelInfo(g: GameState, petId: string): PetLevelInfo {
 
   // Bậc 1..10 tăng dần mượt + bước nhảy rõ tại mốc tiến hóa Lv.5 & Lv.10
   const lvGain = level - 1;
-  const tierBonus = evoTier === 2 ? 0.08 : evoTier === 1 ? 0.03 : 0;
-  const rareBonus = Number((lvGain * 0.025 + tierBonus).toFixed(3));
-  const sellBonus = Number((lvGain * 0.025 + tierBonus).toFixed(3));
-  const bossDmgBonus = Number((lvGain * 0.045 + (evoTier === 2 ? 0.15 : evoTier === 1 ? 0.06 : 0)).toFixed(3));
-  const chestBonus = Number((lvGain * 0.02 + (evoTier === 2 ? 0.06 : evoTier === 1 ? 0.02 : 0)).toFixed(3));
+  const tierBonus = evoTier === 2 ? 0.04 : evoTier === 1 ? 0.015 : 0;
+  const rareBonus = Number((lvGain * 0.013 + tierBonus).toFixed(3));
+  const sellBonus = Number((lvGain * 0.013 + tierBonus).toFixed(3));
+  const bossDmgBonus = Number((lvGain * 0.025 + (evoTier === 2 ? 0.08 : evoTier === 1 ? 0.03 : 0)).toFixed(3));
+  const chestBonus = Number((lvGain * 0.01 + (evoTier === 2 ? 0.03 : evoTier === 1 ? 0.01 : 0)).toFixed(3));
 
   return {
     petId,
@@ -384,7 +387,7 @@ export function upgradePetLevel(
   }
   const cur = getPetLevelInfo(g, petId);
   if (cur.isMax) {
-    return { ok: false, msg: `${pet.emoji} ${pet.name} đã đạt cấp tối đa Lv.${PET_MAX_LEVEL}!`, info: cur };
+    return { ok: false, msg: `${pet.emoji} ${pet.name} đã đạt bậc tối đa ★${PET_MAX_LEVEL}!`, info: cur };
   }
 
   if (mode === 'gold') {
@@ -434,7 +437,7 @@ export function upgradePetLevel(
 
   return {
     ok: true,
-    msg: `🐾 ${pet.emoji} ${pet.name} lên Lv.${nextLv}! (+${Math.round(nextInfo.rareBonus * 100)}% Hiếm · +${Math.round(nextInfo.bossDmgBonus * 100)}% Boss DMG)${evoTag}`,
+    msg: `🐾 ${pet.emoji} ${pet.name} tiến hóa lên ★${nextLv}! (+${Math.round(nextInfo.rareBonus * 100)}% Hiếm · +${Math.round(nextInfo.bossDmgBonus * 100)}% Boss DMG)${evoTag}`,
     info: nextInfo,
     evolved,
   };
@@ -449,21 +452,34 @@ export function claimPartyChestReward(
   memberCount: number = 1,
   now: number = Date.now(),
 ): { ok: boolean; msg: string; gold: number; gems: number; tokens: number } {
-  const teamMult = 1 + Math.max(0, Math.min(3, memberCount - 1)) * 0.2;
-  const gold = Math.round(1800 * teamMult);
-  const gems = Math.round(12 * teamMult);
-  const tokens = Math.round(25 * teamMult);
-  const points = 90;
+  const dk = dayKey(now);
+  const usedToday = g.partyChestDaily?.dayKey === dk ? g.partyChestDaily.count : 0;
+  if (usedToday >= PARTY_CHEST_MAX_PER_DAY) {
+    return {
+      ok: false,
+      msg: `🤝 Đã đạt giới hạn ${PARTY_CHEST_MAX_PER_DAY}/${PARTY_CHEST_MAX_PER_DAY} Rương Tổ Đội hôm nay — mai tiếp tục cùng đồng đội nhé!`,
+      gold: 0,
+      gems: 0,
+      tokens: 0,
+    };
+  }
+  g.partyChestDaily = { dayKey: dk, count: usedToday + 1 };
+
+  const teamMult = 1 + Math.max(0, Math.min(3, memberCount - 1)) * 0.15;
+  const gold = Math.round(450 * teamMult);
+  const gems = Math.round(2 * teamMult);
+  const tokens = Math.round(6 * teamMult);
+  const points = 25;
 
   earnGold(g, gold);
   g.gems = Math.max(0, Math.floor(Number(g.gems) || 0)) + gems;
-  addItem(g, 'bait_glow', 3);
+  addItem(g, 'bait_shrimp', 1);
   g.partyChestsClaimed = Math.max(0, Math.floor(Number(g.partyChestsClaimed) || 0)) + 1;
   grantEventProgress(g, points, tokens, now);
 
   return {
     ok: true,
-    msg: `🎁 Rương Tổ Đội: +${fmt(gold)}🪙 · +${gems}💎 · +${tokens}🎫 · +3 🪼 Mồi Sứa!`,
+    msg: `🎁 Rương Tổ Đội (${usedToday + 1}/${PARTY_CHEST_MAX_PER_DAY} hôm nay): +${fmt(gold)}🪙 · +${gems}💎 · +${tokens}🎫 · +1 🦐 Mồi Tôm!`,
     gold,
     gems,
     tokens,

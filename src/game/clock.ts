@@ -1,8 +1,9 @@
 import { seededRand } from './utils';
+import { getNaturalMapWeather } from './config/weather';
+import type { FishingMapId } from './types';
 
 /** 1 ngày trong game = 12 phút ngoài đời */
 export const DAY_CYCLE_MS = 12 * 60_000;
-const RAIN_SLOT_MS = 3 * 60_000;
 
 export const gameHour = (now: number) => ((now % DAY_CYCLE_MS) / DAY_CYCLE_MS) * 24;
 
@@ -18,8 +19,14 @@ export function darkness(now: number): number {
 
 export const isNight = (now: number) => darkness(now) > 0.3;
 
-/** Mưa theo từng khung 3 phút, cố định theo thời gian thực */
-export const isRaining = (now: number) => seededRand(`rain:${Math.floor(now / RAIN_SLOT_MS)}`) < 0.22;
+/** Đồng bộ trạng thái mưa (bao gồm cả Mưa Rào & Giông Bão) theo bản đồ hiện tại */
+export const isRaining = (now: number, mapId: FishingMapId = 'lake') => {
+  const w = getNaturalMapWeather(mapId, now).id;
+  return w === 'rain' || w === 'storm';
+};
+
+/** Giữ tương thích với các tiện ích dùng seededRand nếu cần */
+export const clockRand = seededRand;
 
 export function clockText(now: number): string {
   const h = gameHour(now);

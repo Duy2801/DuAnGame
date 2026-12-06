@@ -13,7 +13,7 @@ import { OddsBar, RARITY_NAME, RARITY_STARS } from './FishingShopView';
 import { HeroDoll } from './HeroDoll';
 
 // Tiệm Cánh / Thú Cưng / Thời Trang: không bán thẳng — mở hộp quà ngẫu nhiên, tỉ lệ công khai,
-// mở ×10 chắc chắn có ít nhất 1 món SR trở lên, trùng món đã có thì đổi vàng. Có phòng thử đồ để xem trước.
+// quay hộp thuần ngẫu nhiên (không bảo hiểm ×10), trùng món đã có thì đổi vàng. Có phòng thử đồ để xem trước.
 
 const INFO: Record<CosShop, { title: string; who: string; npc: string; quote: string; tabs: { label: string; kinds: CosmeticKind[] }[] }> = {
   wings: {
@@ -42,7 +42,7 @@ const INFO: Record<CosShop, { title: string; who: string; npc: string; quote: st
   },
   jewelry: {
     title: 'Tiệm Trang Sức Ông Kim', who: 'Ông Kim', npc: 'npc_jeweler',
-    quote: 'Trang sức không chỉ để ngắm — đeo vào là vàng với XP chảy về túi con.',
+    quote: 'Trang sức không chỉ để ngắm — đeo vào là tốc độ và vàng chảy về túi con.',
     tabs: [
       { label: '📿 Dây chuyền', kinds: ['neck'] },
       { label: '💎 Bông tai', kinds: ['ear'] },
@@ -56,7 +56,6 @@ export function bonusText(c: CosmeticDef) {
   if (c.speed) s.push(`👟 +${pct(c.speed)}`);
   if (c.def) s.push(`🛡️ +${c.def}`);
   if (c.goldBonus) s.push(`🪙 +${pct(c.goldBonus)}`);
-  if (c.xpBonus) s.push(`✨ +${pct(c.xpBonus)} XP`);
   return s.join(' · ');
 }
 
@@ -168,7 +167,7 @@ export function GachaShop({ shop }: { shop: CosShop }) {
           <p>"{info.quote}" — {info.who}</p>
           <div className="fshop-badges">
             <span>⏳ 3 Ngày (74%) · 7 Ngày (25%) · ♾️ Vĩnh Viễn (1%)</span>
-            <span>🎯 Mở ×10 chắc chắn có SR+</span>
+            <span>🎲 Quay thuần ngẫu nhiên · Đồ càng VIP càng hiếm</span>
             <span>♻️ Trùng Vĩnh Viễn đổi vàng</span>
           </div>
         </div>

@@ -10,58 +10,63 @@ import {
   RARITY_STARS,
   ROD_BOXES,
   RODS,
-  getBiteTier,
   type RodDef,
   type RodRarity,
 } from '../game/config/shops';
 import {
   DUP_PERM_ROD_SHELLS,
-  RESONANCE_MAX,
+  SHELL_EXCHANGE_BOBBERS,
+  SHELL_EXCHANGE_BOBBER_BY_ID,
   SHELL_EXCHANGE_BY_ID,
+  SHELL_EXCHANGE_REELS,
+  SHELL_EXCHANGE_REEL_BY_ID,
   SHELL_EXCHANGE_RODS,
   formatPermRatePct,
-  getRodShellBoxConfig,
+  getGearShellBoxConfig,
+  isGachaExclusiveBobber,
+  isGachaExclusiveReel,
   isGachaExclusiveRod,
+  isShellExchangeableBobber,
+  isShellExchangeableReel,
   isShellExchangeableRod,
+  totalDirectGearChance,
   type ShellDropAmount,
 } from '../game/config/shellShop';
-import { BOBBERS, REELS } from '../game/config/tackle';
+import {
+  BOBBERS,
+  BOBBER_BOXES,
+  REELS,
+  REEL_BOXES,
+  type BobberDef,
+  type GearBoxDef,
+  type GearBoxKind,
+  type ReelDef,
+} from '../game/config/tackle';
 import {
   CRAB_TRAP_TIERS,
   CRAB_TRAP_TIER_BY_NUM,
-  RELIC_PRICES,
-  ROD_ENCHANTS,
-  ROD_ENCHANT_BY_ID,
-  WEATHER_TOTEMS,
-  enchantOddsMap,
 } from '../game/config/enchants';
-import { formatEventCountdown } from '../game/config/events';
 import { CHUM_BUCKET_CONFIG } from '../game/config/fishingFeatures';
 import { buyChumBucket } from '../game/logic/fishingFeatures';
+import { GACHA_REPAIR_DROP_BY_TIER, getGachaBoxTier } from '../game/config/rodUpgrade';
+import { getBobberStatus, getReelStatus, getRodStatus } from '../game/logic/rodUpgrade';
 import { migratePhase4State, migrateShellRodState } from '../game/state';
 import { itemCount, spendGold, spendGems, addItem } from '../game/logic/core';
 import {
-  activateWeatherTotem,
   activeTackle,
   buyBait,
-  buyBaitBox,
-  buyBobber,
-  buyEnchantRelic,
-  buyReel,
-  buyWeatherTotem,
-  effectiveFishSellGold,
-  enchantRod,
+  buyBaitBoxMany,
   equipBobber,
   equipReel,
   equipRod,
+  exchangeBobberWithShells,
+  exchangeReelWithShells,
   exchangeRodWithShells,
-  getActiveTotem,
-  openRodBoxMany,
-  sellAllUnlockedFish,
+  getRodEnchantLines,
+  openGearBoxMany,
   upgradeCrabTrapTier,
   type BoxResult,
 } from '../game/logic/life';
-import type { RodEnchantId, WeatherTotemId } from '../game/types';
 import type { DurationRoll, DurationStatus } from '../game/logic/shop';
 import { fmt, pct } from '../game/utils';
 import { useGame } from '../store';
@@ -70,19 +75,17 @@ import { chestURL } from '../art/rodArt';
 import {
   BaitVisual,
   BobberVisual,
-  EnchantAltarArt,
   ReelVisual,
   RodEnchantBadge,
   RodVisual,
-  WeatherTotemBadge,
 } from '../art/fishingVisuals';
+import { EnchantAltarView } from './EnchantAltarView';
 import { bus } from '../world/bus';
 import {
   CHEST_SIZE,
   equip,
   loadCatalog,
   openChest,
-  refreshChest,
   slotOf,
   useChest,
   useServerFishing,
@@ -127,7 +130,7 @@ export function ServerBoxGrid({
   }, [kind]);
 
   if (!boxes.length) {
-    return <div className="gshop-empty">Đang tải danh sách hộp từ máy chủ...</div>;
+    return <div className="gshop-empty">Đang tải danh sách hộp…</div>;
   }
 
   return (
@@ -221,7 +224,7 @@ function StatBar({ label, value, color }: { label: string; value: number; color?
 }
 
 /** Biểu tượng Sò Biển Ngọc Trai phát sáng cho thẻ Gacha & Đổi Sò */
-function PearlShellArt({ amount, size = 56 }: { amount: number; size?: number }) {
+export function PearlShellArt({ amount, size = 56 }: { amount: number; size?: number }) {
   const isMax = amount >= 5;
   const uid = useId();
   return (
@@ -302,15 +305,93 @@ export function RodCard({
       {!small &&
         (owned ? (
           <div className="rstats">
-            <StatBar label="Cá hiếm" value={(rod.rare - 1) / 14} />
-            <StatBar label="Cá to" value={rod.size / 2.6} />
-            <StatBar label="Cắn nhanh" value={(1 - rod.bite) / 0.9} />
-            <StatBar label="Bền dây" value={(1 - rod.miss) / 0.98} />
+            <StatBar label="Cá hiếm" value={(rod.rare - 1) / 3.8} />
+            <StatBar label="Cá to" value={rod.size / 0.95} />
+            <StatBar label="Cắn nhanh" value={(1 - rod.bite) / 0.54} />
+            <StatBar label="Bền dây" value={(1 - rod.miss) / 0.75} />
           </div>
         ) : (
           <small className="rcard-hint">{RARITY_NAME[rod.rarity]} · Khai mở từ Hộp Quà</small>
         ))}
       {!small && owned && onUse && (using ? <span className="rcard-using">✔ Đang dùng</span> : <button className="btn sm" onClick={onUse}>Trang bị</button>)}
+    </div>
+  );
+}
+
+/** Thẻ Máy Câu kiểu thẻ bài (dùng trong hiệu ứng Mở Hộp Máy Câu) */
+function ReelCard({
+  reel,
+  using,
+  onUse,
+  small,
+  expText,
+}: {
+  reel: ReelDef;
+  using?: boolean;
+  onUse?: () => void;
+  small?: boolean;
+  expText?: string;
+}) {
+  const slowPct = Math.round((1 - reel.slowMult) * 100);
+  const snapPct = Math.round((1 - reel.snapMult) * 100);
+  return (
+    <div className={`rcard r-${reel.rarity} ${using ? 'using' : ''} ${small ? 'small' : ''}`}>
+      <div className="rcard-top">
+        <span className="rcard-rar">{reel.rarity}</span>
+        <span className="rcard-stars">{'★'.repeat(RARITY_STARS[reel.rarity] ?? 1)}</span>
+      </div>
+      <div className="rcard-art">
+        <ReelVisual reelId={reel.id} size={small ? 54 : 76} spinning />
+      </div>
+      <b className="rcard-name">{reel.name}</b>
+      <span className="dur-pill perm">{expText ?? '♾️ VĨNH VIỄN!'}</span>
+      {!small && (
+        <div className="rstats">
+          <StatBar label="Vùng xanh" value={reel.zoneBonus / 0.115} />
+          <StatBar label="Chậm kim" value={slowPct / 26} />
+          <StatBar label="Cá hiếm" value={(reel.rareMult - 1) / 0.8} />
+          <StatBar label="Bền dây" value={snapPct / 52} />
+        </div>
+      )}
+      {!small && onUse && (using ? <span className="rcard-using">✔ Đang dùng</span> : <button className="btn sm" onClick={onUse}>Trang bị</button>)}
+    </div>
+  );
+}
+
+/** Thẻ Phao Câu kiểu thẻ bài (dùng trong hiệu ứng Mở Hộp Phao Câu) */
+function BobberCard({
+  bobber,
+  using,
+  onUse,
+  small,
+  expText,
+}: {
+  bobber: BobberDef;
+  using?: boolean;
+  onUse?: () => void;
+  small?: boolean;
+  expText?: string;
+}) {
+  const bitePct = Math.round((1 - bobber.biteMult) * 100);
+  return (
+    <div className={`rcard r-${bobber.rarity} ${using ? 'using' : ''} ${small ? 'small' : ''}`}>
+      <div className="rcard-top">
+        <span className="rcard-rar">{bobber.rarity}</span>
+        <span className="rcard-stars">{'★'.repeat(RARITY_STARS[bobber.rarity] ?? 1)}</span>
+      </div>
+      <div className="rcard-art">
+        <BobberVisual bobberId={bobber.id} size={small ? 52 : 72} animated />
+      </div>
+      <b className="rcard-name">{bobber.name}</b>
+      <span className="dur-pill perm">{expText ?? '♾️ VĨNH VIỄN!'}</span>
+      {!small && (
+        <div className="rstats">
+          <StatBar label="Nhạy cắn" value={bitePct / 30} />
+          <StatBar label="Cá hiếm" value={(bobber.rareMult - 1) / 0.78} />
+          <StatBar label="Cỡ cá" value={bobber.sizeBonus / 0.4} />
+        </div>
+      )}
+      {!small && onUse && (using ? <span className="rcard-using">✔ Đang dùng</span> : <button className="btn sm" onClick={onUse}>Trang bị</button>)}
     </div>
   );
 }
@@ -327,18 +408,80 @@ export function OddsBar({ odds }: { odds: Partial<Record<RodRarity, number>> }) 
   );
 }
 
-/** 5 danh mục tinh gọn, trực quan cho Tiệm Câu Cá Ông Năm */
+/** Các tab trang bị & hộp quà dành riêng cho Quầy Hộp Báu & Đổi Sò */
+const GACHA_TABS = [
+  { id: 'box', label: '🎁 Mở Hộp Quà' },
+  { id: 'rods', label: '🎣 Đổi Sò · Cần' },
+  { id: 'reels', label: '⚙️ Đổi Sò · Máy' },
+  { id: 'bobbers', label: '🎈 Đổi Sò · Phao' },
+] as const;
+
 const TABS = [
-  { id: 'bait', label: '🪱 Mồi & Vật Phẩm' },
-  { id: 'rods', label: '🎣 Cần Câu & Đổi Sò' },
-  { id: 'tackle', label: '⚙️ Máy & Phao' },
-  { id: 'box', label: '🎁 Hộp Quà Cần' },
-  { id: 'magic', label: '🔮 Phù Phép & Vật Tổ' },
+  { id: 'bait', label: '🪱 Mồi & Hỗ Trợ' },
+  { id: 'rods', label: '🎣 Cần Câu' },
+  { id: 'reels', label: '⚙️ Máy Câu' },
+  { id: 'bobbers', label: '🎈 Phao Câu' },
+  { id: 'box', label: '🎁 Mở Hộp Quà' },
+  { id: 'magic', label: '🔮 Phù Phép' },
 ] as const;
 type Tab = (typeof TABS)[number]['id'];
+export type ShopStorefront = 'bait' | 'gacha' | 'enchant';
+type BaitPackMode = 1 | 5 | 10;
 type OriginFilter = 'all' | 'owned' | 'shell' | 'gacha';
-type TackleSub = 'reels' | 'bobbers';
-type MagicSub = 'enchant' | 'totems';
+type BobberOriginFilter = OriginFilter | 'forge';
+type BoxCategory = 'rod' | 'reel' | 'bobber' | 'bait';
+
+const BOX_CATEGORIES: {
+  id: BoxCategory;
+  icon: string;
+  label: string;
+  shortLabel: string;
+  accent: string;
+  tag: string;
+  warning: string;
+  bannerDesc: string;
+}[] = [
+  {
+    id: 'rod',
+    icon: '🎣',
+    label: 'Hộp Cần Câu',
+    shortLabel: 'Hộp Cần',
+    accent: '#f59e0b',
+    tag: 'CHỈ RƠI 🎣 CẦN CÂU',
+    warning: 'Hộp này CHỈ mở ra 🎣 CẦN CÂU (N → MYTHIC) & 🐚 Sò Biển — KHÔNG rơi Máy Câu hay Phao Câu.',
+    bannerDesc: '50 mẫu Cần Câu · Quay thuần ngẫu nhiên, cần càng VIP tỉ lệ càng hiếm',
+  },
+  {
+    id: 'reel',
+    icon: '⚙️',
+    label: 'Hộp Máy Câu',
+    shortLabel: 'Hộp Máy',
+    accent: '#38bdf8',
+    tag: 'CHỈ RƠI ⚙️ MÁY CÂU',
+    warning: 'Hộp này CHỈ mở ra ⚙️ MÁY CÂU (N → MYTHIC) & 🐚 Sò Biển — KHÔNG rơi Cần hay Phao Câu.',
+    bannerDesc: '30 mẫu Máy Câu · Quay thuần ngẫu nhiên, máy càng VIP tỉ lệ càng hiếm',
+  },
+  {
+    id: 'bobber',
+    icon: '🎈',
+    label: 'Hộp Phao Câu',
+    shortLabel: 'Hộp Phao',
+    accent: '#f472b6',
+    tag: 'CHỈ RƠI 🎈 PHAO CÂU',
+    warning: 'Hộp này CHỈ mở ra 🎈 PHAO CÂU (N → MYTHIC) & 🐚 Sò Biển — KHÔNG rơi Cần hay Máy Câu.',
+    bannerDesc: '30 mẫu Phao Hộp Quà · Quay thuần ngẫu nhiên, phao càng VIP tỉ lệ càng hiếm',
+  },
+  {
+    id: 'bait',
+    icon: '🪱',
+    label: 'Tráp Mồi Quà',
+    shortLabel: 'Hộp Mồi',
+    accent: '#34d399',
+    tag: 'CHỈ RƠI 🪱 MỒI CÂU',
+    warning: 'Tráp này CHỈ mở ra ngẫu nhiên 10 cấp 🪱 MỒI CÂU (từ Giun Đất tới Long Châu Thần Thoại).',
+    bannerDesc: 'Mỗi tráp rơi 6–14 viên mồi ngẫu nhiên · Cơ hội nổ Mồi Long Châu MYTHIC',
+  },
+];
 
 const RARITY_FILTERS = [
   { id: 'all', label: 'Tất cả' },
@@ -353,8 +496,7 @@ const RARITY_FILTERS = [
 interface ShopTabRoute {
   tab: Tab;
   origin?: OriginFilter;
-  tackleSub?: TackleSub;
-  magicSub?: MagicSub;
+  boxCategory?: BoxCategory;
 }
 
 function resolveShopTabRoute(raw?: string | null): ShopTabRoute | null {
@@ -368,26 +510,28 @@ function resolveShopTabRoute(raw?: string | null): ShopTabRoute | null {
     case 'shells':
       return { tab: 'rods', origin: 'shell' };
     case 'reels':
-      return { tab: 'tackle', tackleSub: 'reels' };
-    case 'bobbers':
-      return { tab: 'tackle', tackleSub: 'bobbers' };
     case 'tackle':
-      return { tab: 'tackle' };
+      return { tab: 'reels', origin: 'all' };
+    case 'bobbers':
+      return { tab: 'bobbers', origin: 'all' };
     case 'bait':
     case 'baits':
     case 'traps':
       return { tab: 'bait' };
     case 'box':
     case 'boxes':
-      return { tab: 'box' };
+    case 'rod_boxes':
+      return { tab: 'box', boxCategory: 'rod' };
+    case 'reel_boxes':
+      return { tab: 'box', boxCategory: 'reel' };
+    case 'bobber_boxes':
+      return { tab: 'box', boxCategory: 'bobber' };
+    case 'bait_boxes':
+      return { tab: 'box', boxCategory: 'bait' };
     case 'enchant':
     case 'enchants':
     case 'magic':
-      return { tab: 'magic', magicSub: 'enchant' };
-    case 'totems':
-    case 'totem':
-    case 'boat':
-      return { tab: 'magic', magicSub: 'totems' };
+      return { tab: 'magic' };
     default:
       return null;
   }
@@ -397,11 +541,22 @@ function normalizeShopTab(raw?: string | null): Tab | null {
   return resolveShopTabRoute(raw)?.tab ?? null;
 }
 
+interface PendingBoxConfirm {
+  kind: GearBoxKind;
+  boxId: string;
+  boxName: string;
+  count: number;
+  unitCost: number;
+  isGems: boolean;
+}
+
 export function FishingShop({
   initialTab,
+  storefront = 'bait',
   onClose: _onClose,
 }: {
   initialTab?: string;
+  storefront?: ShopStorefront;
   onClose?: () => void;
 } = {}) {
   const g = useGame((s) => s.game);
@@ -409,24 +564,42 @@ export function FishingShop({
   const apply = useGame((s) => s.apply);
   const nowTick = useGame((s) => s.now);
 
+  const defaultTabForStorefront = (sf: ShopStorefront): Tab =>
+    sf === 'gacha' ? 'box' : sf === 'enchant' ? 'magic' : 'bait';
+
+  const clampTabForStorefront = (candidate: Tab | null | undefined, sf: ShopStorefront): Tab => {
+    if (sf === 'bait') return 'bait';
+    if (sf === 'enchant') return 'magic';
+    if (candidate === 'box' || candidate === 'rods' || candidate === 'reels' || candidate === 'bobbers') {
+      return candidate;
+    }
+    return 'box';
+  };
+
   const initialRoute = resolveShopTabRoute(initialTab);
-  const [tab, setTab] = useState<Tab>(() => normalizeShopTab(initialTab) ?? 'bait');
+  const [tab, setTab] = useState<Tab>(() => clampTabForStorefront(normalizeShopTab(initialTab) ?? defaultTabForStorefront(storefront), storefront));
+  const [baitPack, setBaitPack] = useState<BaitPackMode>(1);
   const [originFilter, setOriginFilter] = useState<OriginFilter>(() => initialRoute?.origin ?? 'all');
-  const [tackleSub, setTackleSub] = useState<TackleSub>(() => initialRoute?.tackleSub ?? 'reels');
-  const [magicSub, setMagicSub] = useState<MagicSub>(() => initialRoute?.magicSub ?? 'enchant');
+  const [reelOrigin, setReelOrigin] = useState<OriginFilter>('all');
+  const [bobberOrigin, setBobberOrigin] = useState<BobberOriginFilter>('all');
+  const [boxCategory, setBoxCategory] = useState<BoxCategory>(() => initialRoute?.boxCategory ?? 'rod');
 
   const applyRoute = (raw?: string | null) => {
     const route = resolveShopTabRoute(raw);
     if (!route) return;
-    setTab(route.tab);
-    if (route.origin) setOriginFilter(route.origin);
-    if (route.tackleSub) setTackleSub(route.tackleSub);
-    if (route.magicSub) setMagicSub(route.magicSub);
+    setTab(clampTabForStorefront(route.tab, storefront));
+    if (route.origin) {
+      if (route.tab === 'reels') setReelOrigin(route.origin);
+      else if (route.tab === 'bobbers') setBobberOrigin(route.origin);
+      else setOriginFilter(route.origin);
+    }
+    if (route.boxCategory) setBoxCategory(route.boxCategory);
   };
 
   useEffect(() => {
+    setTab((cur) => clampTabForStorefront(normalizeShopTab(initialTab) ?? cur, storefront));
     applyRoute(initialTab);
-  }, [initialTab]);
+  }, [initialTab, storefront]);
 
   useEffect(() => {
     return bus.on('shop_tab', (nextTab) => {
@@ -436,19 +609,19 @@ export function FishingShop({
 
   useEffect(() => () => bus.emit('typing', false), []);
 
-  const [opening, setOpening] = useState<{ box: string; results: BoxResult[]; nonce: number } | null>(null);
+  const [opening, setOpening] = useState<{ kind: GearBoxKind; box: string; results: BoxResult[]; nonce: number } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingBoxConfirm | null>(null);
+  const [skipGoldConfirm, setSkipGoldConfirm] = useState<boolean>(false);
   const [rodFilter, setRodFilter] = useState<string>('all');
   const [rodSearch, setRodSearch] = useState<string>('');
+  const [reelFilter, setReelFilter] = useState<string>('all');
+  const [reelSearch, setReelSearch] = useState<string>('');
+  const [bobberFilter, setBobberFilter] = useState<string>('all');
+  const [bobberSearch, setBobberSearch] = useState<string>('');
   const [baitFilter, setBaitFilter] = useState<string>('all');
   const [baitSearch, setBaitSearch] = useState<string>('');
   const [expandedOdds, setExpandedOdds] = useState<Record<string, boolean>>({});
   const [hoverReel, setHoverReel] = useState<string | null>(null);
-
-  // Bệ Đá Phù Phép
-  const [enchantRodId, setEnchantRodId] = useState<string>(g.fishingGear.rod || 'rod_bamboo');
-  const [enchantFlash, setEnchantFlash] = useState<{ seq: number; id: RodEnchantId } | null>(null);
-  const [enchantSpinning, setEnchantSpinning] = useState(false);
-  const [codexCosmicOdds, setCodexCosmicOdds] = useState(false);
 
   const online = useServerFishing();
   const cat = useChest((s) => s.catalog);
@@ -472,72 +645,12 @@ export function FishingShop({
   );
   const tackle = activeTackle(g);
   const shells = g.shells ?? 0;
-  const enchantRelics = g.enchantRelics ?? 0;
-  const cosmicRelics = g.cosmicRelics ?? 0;
-  const activeTotem = getActiveTotem(g, nowTick);
   const crabTrapTierNum = Math.min(3, Math.max(1, g.crabTrapTier ?? 1));
   const crabTrapDef = CRAB_TRAP_TIER_BY_NUM[crabTrapTierNum] ?? CRAB_TRAP_TIERS[0];
   const nextCrabTrapDef = CRAB_TRAP_TIER_BY_NUM[crabTrapTierNum + 1] ?? null;
   const activeCrabTraps = g.crabTraps ?? [];
   const readyCrabTraps = activeCrabTraps.filter((t) => nowTick >= t.readyAt).length;
   const chumBuckets = g.chumBuckets ?? 0;
-  const resonance = Math.min(RESONANCE_MAX, Math.max(0, g.rodBoxResonance ?? 0));
-  const resonanceReady = resonance >= RESONANCE_MAX;
-
-  // Thống kê nhanh Giỏ Cá ngay tại Header Tiệm Ông Năm để bán cá 1 chạm
-  const fishBag = g.fishing?.fishBag ?? [];
-  const quickSellInfo = useMemo(() => {
-    let commonCount = 0;
-    let commonGold = 0;
-    let rareDownCount = 0;
-    let rareDownGold = 0;
-    let unlockedCount = 0;
-    let unlockedGold = 0;
-
-    for (const f of fishBag) {
-      if (f.locked || f.isSuperRare || f.rarity === 'mythic') continue;
-      const gold = effectiveFishSellGold(f, nowTick, g).finalGold;
-      unlockedCount++;
-      unlockedGold += gold;
-      const isSpecial = Boolean(f.mutation) || f.crown === 'king';
-      if (!isSpecial && f.rarity === 'common') {
-        commonCount++;
-        commonGold += gold;
-      }
-      if (!isSpecial && (f.rarity === 'common' || f.rarity === 'rare')) {
-        rareDownCount++;
-        rareDownGold += gold;
-      }
-    }
-
-    if (commonCount > 0) {
-      return { mode: 'common' as const, count: commonCount, gold: commonGold };
-    }
-    if (rareDownCount > 0) {
-      return { mode: 'rare_down' as const, count: rareDownCount, gold: rareDownGold };
-    }
-    if (unlockedCount > 0) {
-      return { mode: 'open_bag' as const, count: unlockedCount, gold: unlockedGold };
-    }
-    return { mode: 'empty' as const, count: 0, gold: 0 };
-  }, [fishBag, nowTick, g]);
-
-  const handleQuickSellHeader = () => {
-    if (quickSellInfo.mode === 'common' || quickSellInfo.mode === 'rare_down') {
-      const sellMode = quickSellInfo.mode;
-      act((st) => {
-        const res = sellAllUnlockedFish(st, true, nowTick, sellMode);
-        sfx.coin();
-        useGame.getState().toast(res.msg, 'ok');
-      });
-      useGame.getState().saveNow();
-      pushAllDebounced(300);
-      void refreshChest({ quiet: true, skipSync: true });
-      return;
-    }
-    sfx.open();
-    bus.emit('panel', 'fishbag');
-  };
 
   const rodList = useMemo(() => {
     if (!online || !cat?.rods.length) return RODS;
@@ -545,25 +658,12 @@ export function FishingShop({
     return RODS.map((r) => rodDefOf(r.id, serverMap.get(r.id)));
   }, [online, cat?.rods]);
 
-  const ownedRodList = useMemo(() => rodList.filter((r) => ownedRods.has(r.id)), [rodList, ownedRods]);
-  const selectedEnchantRod = useMemo(
-    () =>
-      ownedRodList.find((r) => r.id === enchantRodId) ??
-      ownedRodList.find((r) => r.id === g.fishingGear.rod) ??
-      ownedRodList[0] ??
-      RODS[0],
-    [ownedRodList, enchantRodId, g.fishingGear.rod],
-  );
-  const selectedRodEnchantId = g.rodEnchants?.[selectedEnchantRod.id];
-  const selectedRodEnchantDef = selectedRodEnchantId ? ROD_ENCHANT_BY_ID[selectedRodEnchantId] : null;
-  const codexOdds = useMemo(() => enchantOddsMap(codexCosmicOdds), [codexCosmicOdds]);
-
   useEffect(() => {
     const hasRodExp = Boolean(g.itemExpiry && Object.keys(g.itemExpiry).some((k) => k.startsWith('rod_')));
     if (
       hasRodExp ||
       typeof g.shells !== 'number' ||
-      typeof g.rodBoxResonance !== 'number' ||
+      !g.rodEnchantLines ||
       typeof g.enchantRelics !== 'number' ||
       typeof g.crabTrapTier !== 'number'
     ) {
@@ -572,18 +672,44 @@ export function FishingShop({
         migratePhase4State(st);
       });
     }
-  }, [g.itemExpiry, g.shells, g.rodBoxResonance, g.enchantRelics, g.crabTrapTier, apply]);
+  }, [g.itemExpiry, g.shells, g.rodEnchantLines, g.enchantRelics, g.crabTrapTier, apply]);
 
   useEffect(() => {
     if (!online) return;
     void loadCatalog();
   }, [online]);
 
-  const open = (boxId: string, n: number) => {
-    const results = apply((st) => openRodBoxMany(st, boxId, n));
+  const executeOpenBox = (kind: GearBoxKind, boxId: string, n: number) => {
+    const results = apply((st) => openGearBoxMany(st, kind, boxId, n));
     if (!results) return;
+    useGame.getState().saveNow();
     pushAllDebounced(300);
-    setOpening({ box: boxId, results, nonce: Date.now() });
+    setOpening({ kind, box: boxId, results, nonce: Date.now() });
+  };
+
+  const requestOpenBox = (kind: GearBoxKind, boxDef: Pick<GearBoxDef, 'id' | 'name' | 'price' | 'gems'>, n: number) => {
+    const isGems = Boolean(boxDef.gems && boxDef.gems > 0);
+    const unitCost = isGems ? boxDef.gems! : boxDef.price;
+    // Luôn xác nhận với hộp Kim Cương hoặc mở ×10; hộp vàng ×1 cũng xác nhận trừ khi người chơi bật mở nhanh
+    if (!isGems && n === 1 && skipGoldConfirm) {
+      executeOpenBox(kind, boxDef.id, n);
+      return;
+    }
+    sfx.click();
+    setPendingConfirm({
+      kind,
+      boxId: boxDef.id,
+      boxName: boxDef.name,
+      count: n,
+      unitCost,
+      isGems,
+    });
+  };
+
+  const jumpToBox = (catId: BoxCategory) => {
+    sfx.click();
+    setBoxCategory(catId);
+    setTab('box');
   };
 
   const pickRod = (id: string) => {
@@ -597,32 +723,49 @@ export function FishingShop({
     useGame.getState().toast(`🎣 Đã trang bị ${rodDefOf(id).name}!`, 'ok');
   };
 
+  const pickReel = (reelId: string) => {
+    act((st) => {
+      const msg = equipReel(st, reelId);
+      sfx.click();
+      useGame.getState().toast(msg, 'ok');
+    });
+    pushAllDebounced();
+  };
+
+  const pickBobber = (bobberId: string) => {
+    act((st) => {
+      const msg = equipBobber(st, bobberId);
+      sfx.click();
+      useGame.getState().toast(msg, 'ok');
+    });
+    pushAllDebounced();
+  };
+
   const handleExchangeRod = (rodId: string) => {
     const ok = act((st) => exchangeRodWithShells(st, rodId));
     if (ok) {
       sfx.levelUp();
+      useGame.getState().saveNow();
       pushAllDebounced(300);
     }
   };
 
-  const handleReelAction = (reelId: string, isOwned: boolean) => {
-    act((st) => {
-      const msg = isOwned ? equipReel(st, reelId) : buyReel(st, reelId);
-      if (isOwned) sfx.click();
-      else sfx.buy();
-      useGame.getState().toast(msg, 'ok');
-    });
-    pushAllDebounced();
+  const handleExchangeReel = (reelId: string) => {
+    const ok = act((st) => exchangeReelWithShells(st, reelId));
+    if (ok) {
+      sfx.levelUp();
+      useGame.getState().saveNow();
+      pushAllDebounced(300);
+    }
   };
 
-  const handleBobberAction = (bobberId: string, isOwned: boolean) => {
-    act((st) => {
-      const msg = isOwned ? equipBobber(st, bobberId) : buyBobber(st, bobberId);
-      if (isOwned) sfx.click();
-      else sfx.buy();
-      useGame.getState().toast(msg, 'ok');
-    });
-    pushAllDebounced();
+  const handleExchangeBobber = (bobberId: string) => {
+    const ok = act((st) => exchangeBobberWithShells(st, bobberId));
+    if (ok) {
+      sfx.levelUp();
+      useGame.getState().saveNow();
+      pushAllDebounced(300);
+    }
   };
 
   const handleBuyBaitBulk = (b: (typeof BAIT_SHOP)[0], packs = 5) => {
@@ -644,70 +787,6 @@ export function FishingShop({
     });
     useGame.getState().saveNow();
     pushAllDebounced();
-  };
-
-  const handleBuyRelic = (kind: 'normal' | 'cosmic', currency: 'gold' | 'shells') => {
-    const res = apply((st) => buyEnchantRelic(st, kind, currency));
-    if (!res) return;
-    if (res.ok) {
-      sfx.buy();
-      useGame.getState().toast(res.msg, 'ok');
-      useGame.getState().saveNow();
-      pushAllDebounced();
-    } else {
-      useGame.getState().toast(res.msg, 'err');
-    }
-  };
-
-  const handleEnchantRod = (useCosmic: boolean) => {
-    if (enchantSpinning) return;
-    const targetId = selectedEnchantRod.id;
-    const res = apply((st) => enchantRod(st, targetId, useCosmic));
-    if (!res) return;
-    if (!res.ok) {
-      useGame.getState().toast(res.msg, 'err');
-      return;
-    }
-    setEnchantSpinning(true);
-    window.setTimeout(() => setEnchantSpinning(false), 520);
-    if (res.enchantId) {
-      const def = ROD_ENCHANT_BY_ID[res.enchantId];
-      setEnchantFlash({ seq: Date.now(), id: res.enchantId });
-      if (def && (def.rarity === 'SSR' || def.rarity === 'UR' || def.rarity === 'MYTHIC')) {
-        sfx.levelUp();
-      } else {
-        sfx.coin();
-      }
-    }
-    useGame.getState().toast(res.msg, 'ok');
-    useGame.getState().saveNow();
-    pushAllDebounced();
-  };
-
-  const handleBuyTotem = (totemId: WeatherTotemId, currency: 'gold' | 'shells') => {
-    const res = apply((st) => buyWeatherTotem(st, totemId, currency));
-    if (!res) return;
-    if (res.ok) {
-      sfx.buy();
-      useGame.getState().toast(res.msg, 'ok');
-      useGame.getState().saveNow();
-      pushAllDebounced();
-    } else {
-      useGame.getState().toast(res.msg, 'err');
-    }
-  };
-
-  const handleActivateTotem = (totemId: WeatherTotemId) => {
-    const res = apply((st, now) => activateWeatherTotem(st, totemId, now));
-    if (!res) return;
-    if (res.ok) {
-      sfx.levelUp();
-      useGame.getState().toast(res.msg, 'ok');
-      useGame.getState().saveNow();
-      pushAllDebounced();
-    } else {
-      useGame.getState().toast(res.msg, 'err');
-    }
   };
 
   const handleUpgradeCrabTrap = () => {
@@ -773,15 +852,85 @@ export function FishingShop({
     return list;
   }, [rodList, originFilter, ownedRods, rodFilter, rodSearch]);
 
+  const filteredReels = useMemo(() => {
+    const q = normalizeSearch(reelSearch.trim());
+    const list = REELS.filter((r) => {
+      if (reelOrigin === 'owned' && !ownedReels.has(r.id)) return false;
+      if (reelOrigin === 'shell' && !isShellExchangeableReel(r.id)) return false;
+      if (reelOrigin === 'gacha' && !isGachaExclusiveReel(r.id)) return false;
+      if (reelFilter !== 'all' && r.rarity !== reelFilter) return false;
+      if (q) {
+        const hay = normalizeSearch(`${r.name} ${r.rarity} ${RARITY_NAME[r.rarity]}`);
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (reelOrigin === 'shell') {
+      return [...list].sort((a, b) => {
+        const ca = SHELL_EXCHANGE_REEL_BY_ID[a.id]?.costShells ?? 0;
+        const cb = SHELL_EXCHANGE_REEL_BY_ID[b.id]?.costShells ?? 0;
+        return ca - cb;
+      });
+    }
+    return list;
+  }, [reelOrigin, ownedReels, reelFilter, reelSearch]);
+
+  const filteredBobbers = useMemo(() => {
+    const q = normalizeSearch(bobberSearch.trim());
+    const list = BOBBERS.filter((b) => {
+      if (bobberOrigin === 'owned' && !ownedBobbers.has(b.id)) return false;
+      if (bobberOrigin === 'shell' && !isShellExchangeableBobber(b.id)) return false;
+      if (bobberOrigin === 'gacha' && !isGachaExclusiveBobber(b.id)) return false;
+      if (bobberOrigin === 'forge' && !b.craftOnly) return false;
+      if (bobberFilter !== 'all' && b.rarity !== bobberFilter) return false;
+      if (q) {
+        const hay = normalizeSearch(`${b.name} ${b.rarity} ${RARITY_NAME[b.rarity]}`);
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (bobberOrigin === 'shell') {
+      return [...list].sort((a, b) => {
+        const ca = SHELL_EXCHANGE_BOBBER_BY_ID[a.id]?.costShells ?? 0;
+        const cb = SHELL_EXCHANGE_BOBBER_BY_ID[b.id]?.costShells ?? 0;
+        return ca - cb;
+      });
+    }
+    return list;
+  }, [bobberOrigin, ownedBobbers, bobberFilter, bobberSearch]);
+
   const ownedExchangeCount = useMemo(
     () => SHELL_EXCHANGE_RODS.filter((e) => ownedRods.has(e.rodId)).length,
     [ownedRods],
+  );
+  const ownedReelExchangeCount = useMemo(
+    () => SHELL_EXCHANGE_REELS.filter((e) => ownedReels.has(e.id)).length,
+    [ownedReels],
+  );
+  const ownedBobberExchangeCount = useMemo(
+    () => SHELL_EXCHANGE_BOBBERS.filter((e) => ownedBobbers.has(e.id)).length,
+    [ownedBobbers],
   );
 
   const affordableExchangeCount = useMemo(
     () => SHELL_EXCHANGE_RODS.filter((e) => !ownedRods.has(e.rodId) && shells >= e.costShells).length,
     [ownedRods, shells],
   );
+  const affordableReelExchangeCount = useMemo(
+    () => SHELL_EXCHANGE_REELS.filter((e) => !ownedReels.has(e.id) && shells >= e.costShells).length,
+    [ownedReels, shells],
+  );
+  const affordableBobberExchangeCount = useMemo(
+    () => SHELL_EXCHANGE_BOBBERS.filter((e) => !ownedBobbers.has(e.id) && shells >= e.costShells).length,
+    [ownedBobbers, shells],
+  );
+  const forgeBobberCount = useMemo(() => BOBBERS.filter((b) => b.craftOnly).length, []);
+  const gachaExclusiveReelCount = useMemo(() => REELS.filter((r) => isGachaExclusiveReel(r.id)).length, []);
+  const gachaExclusiveBobberCount = useMemo(() => BOBBERS.filter((b) => isGachaExclusiveBobber(b.id)).length, []);
+
+  const mythicRods = useMemo(() => rodList.filter((r) => r.rarity === 'MYTHIC'), [rodList]);
+  const mythicReels = useMemo(() => REELS.filter((r) => r.rarity === 'MYTHIC'), []);
+  const mythicGachaBobbers = useMemo(() => BOBBERS.filter((b) => b.rarity === 'MYTHIC' && !b.craftOnly), []);
 
   const switchTab = (next: Tab) => {
     sfx.click();
@@ -794,189 +943,196 @@ export function FishingShop({
   };
 
   return (
-    <div className="fs-root">
+    <div className={`fs-root is-sf-${storefront}`}>
       <style>{FISHING_SHOP_CSS}</style>
 
-      {/* ==================== 1. CLEAN COMPACT STOREFRONT HEADER ==================== */}
-      <header className="fs-header">
+      {/* ==================== 1. HEADER CHUYÊN BIỆT THEO TỪNG CỬA HÀNG ==================== */}
+      <header className={`fs-header sf-${storefront}`}>
         <div className="fs-brand">
           <div className="fs-avatar">
-            <AvatarView look={NPC_LOOKS.npc_fisher} head scale={2.0} animate={false} />
+            <AvatarView
+              look={
+                storefront === 'bait'
+                  ? NPC_LOOKS.npc_fisher
+                  : storefront === 'gacha'
+                    ? NPC_LOOKS.npc_gachamaster
+                    : NPC_LOOKS.npc_enchanter
+              }
+              head
+              scale={2.0}
+              animate={false}
+            />
           </div>
           <div className="fs-heading">
-            <h2>Tiệm Câu Cá Ông Năm</h2>
-            <div className="fs-wallet">
-              <span className="fs-cur gold" title="Vàng hiện có">
-                🪙 {fmt(g.gold)}
-              </span>
-              <span className="fs-cur gem" title="Kim cương hiện có">
-                💎 {fmt(g.gems)}
-              </span>
-              <button
-                type="button"
-                className={`fs-cur shell ${affordableExchangeCount > 0 ? 'ready' : ''}`}
-                onClick={() => {
-                  sfx.click();
-                  setTab('rods');
-                  setOriginFilter('shell');
-                  setRodFilter('all');
-                }}
-                title="Sò Biển hiện có — bấm để lọc 16 Cần Đổi Sò"
-              >
-                🐚 {fmt(shells)}
-              </button>
-              <button
-                type="button"
-                className={`fs-cur relic ${enchantRelics + cosmicRelics > 0 ? 'ready' : ''}`}
-                onClick={() => {
-                  sfx.click();
-                  setTab('magic');
-                  setMagicSub('enchant');
-                }}
-                title={`Cổ Vật Phù Phép: ${enchantRelics} · Vũ Trụ: ${cosmicRelics}`}
-              >
-                🔮 {enchantRelics}
-                {cosmicRelics > 0 ? ` · 🌌${cosmicRelics}` : ''}
-              </button>
-              {online && (
-                <button
-                  type="button"
-                  className="fs-chest-pill"
-                  onClick={openChest}
-                  title="Mở rương máy chủ"
-                >
-                  🧰 {used}/{CHEST_SIZE}
-                </button>
-              )}
-            </div>
+            <span className="fs-sf-eyebrow">
+              {storefront === 'bait'
+                ? 'TIỆM VẬT PHẨM TIÊU HAO HẰNG NGÀY'
+                : storefront === 'gacha'
+                  ? 'SẢNH RƯƠNG KHO BÁU & QUẦY ĐỔI SÒ BIỂN · BÁC BẢY'
+                  : 'BỆ ĐÁ CỔ NGỮ · PHÁP SƯ NGUYỆT MINH'}
+            </span>
+            <h2>
+              {storefront === 'bait'
+                ? 'Tiệm Mồi & Hỗ Trợ Ông Năm'
+                : storefront === 'gacha'
+                  ? 'Quầy Hộp Báu & Đổi Sò Bác Bảy'
+                  : 'Đài Phù Phép Cần Câu'}
+            </h2>
           </div>
         </div>
 
-        {/* Instant Quick-Sell Fish Counter right in Header */}
-        <div className="fs-quick-trade">
-          {quickSellInfo.mode !== 'empty' && (
+        <div className="fs-wallet">
+          <span className="fs-cur gold" title="Vàng hiện có">
+            🪙 {fmt(g.gold)}
+          </span>
+          <span className="fs-cur gem" title="Kim cương hiện có">
+            💎 {fmt(g.gems)}
+          </span>
+          {(storefront === 'gacha' || storefront === 'bait') && (
+            <span className={`fs-cur shell ${storefront === 'gacha' && affordableExchangeCount > 0 ? 'ready' : ''}`} title="Sò Biển hiện có">
+              🐚 {fmt(shells)}
+            </span>
+          )}
+          {storefront === 'gacha' && online && (
             <button
               type="button"
-              className={`fs-qsell-btn ${quickSellInfo.mode === 'open_bag' ? 'review' : ''}`}
-              onClick={handleQuickSellHeader}
-              title={
-                quickSellInfo.mode === 'common'
-                  ? `Bán nhanh ${quickSellInfo.count} cá Thường chưa khóa (an toàn, chừa cá quý & đột biến)`
-                  : quickSellInfo.mode === 'rare_down'
-                  ? `Bán nhanh ${quickSellInfo.count} cá Hiếm trở xuống chưa khóa (chừa Sử Thi+, đột biến & vương miện)`
-                  : 'Chỉ còn cá quý chưa khóa — mở Kho Cá để xem trước khi bán'
-              }
+              className="fs-chest-pill"
+              onClick={openChest}
+              title="Mở rương đồ"
             >
-              {quickSellInfo.mode === 'common'
-                ? `💰 Bán nhanh cá thường (+🪙 ${fmt(quickSellInfo.gold)})`
-                : quickSellInfo.mode === 'rare_down'
-                ? `💰 Bán nhanh cá hiếm↓ (+🪙 ${fmt(quickSellInfo.gold)})`
-                : `💰 Xem bán cá quý (+🪙 ${fmt(quickSellInfo.gold)})`}
+              🧰 {used}/{CHEST_SIZE}
             </button>
           )}
-          <button
-            type="button"
-            className="fs-bag-jump-btn"
-            onClick={() => {
-              sfx.open();
-              bus.emit('panel', 'fishbag');
-            }}
-            title="Mở Kho Cá & Quầy Thu Mua Cá"
-          >
-            🐟 Kho Cá{fishBag.length > 0 ? ` (${fishBag.length})` : ''}
-          </button>
         </div>
       </header>
 
-      {/* ==================== 2. SLIM 3-SLOT EQUIPPED LOADOUT BAR ==================== */}
-      <section className="fs-loadout" aria-label="Bộ đồ câu đang trang bị">
-        <button
-          type="button"
-          className={`fs-slot ${tab === 'rods' ? 'active' : ''}`}
-          style={{ ['--rc' as string]: RARITY_COLOR[tackle.rod.rarity] }}
-          onClick={() => switchTab('rods')}
-        >
-          <div className="fs-slot-art">
-            <RodVisual rodId={tackle.rod.id} rarity={tackle.rod.rarity} reelId={tackle.reel.id} width={54} height={28} />
-          </div>
-          <div className="fs-slot-info">
-            <span className="fs-slot-k">Cần</span>
-            <b className="fs-slot-name">
-              {tackle.rod.name}
-              {tackle.enchant && <RodEnchantBadge enchantId={tackle.enchant.id} size="xs" style={{ marginLeft: 5 }} />}
-            </b>
-          </div>
-        </button>
+      {/* ==================== 2. LOADOUT & TAB CHỈ HIỆN ĐÚNG Ở QUẦY HỘP BÁU & ĐỔI SÒ ==================== */}
+      {storefront === 'gacha' && (
+        <>
+          <section className="fs-loadout" aria-label="Bộ đồ câu đang trang bị">
+            <button
+              type="button"
+              className={`fs-slot ${tab === 'rods' ? 'active' : ''}`}
+              style={{ ['--rc' as string]: RARITY_COLOR[tackle.rod.rarity] }}
+              onClick={() => switchTab('rods')}
+            >
+              <div className="fs-slot-art">
+                <RodVisual rodId={tackle.rod.id} rarity={tackle.rod.rarity} reelId={tackle.reel.id} width={54} height={28} />
+              </div>
+              <div className="fs-slot-info">
+                <span className="fs-slot-k">
+                  Cần
+                  {tackle.upgradePlus > 0 ? ` +${tackle.upgradePlus}` : ''} · 🛡️ {tackle.durability.curDur}/
+                  {tackle.durability.maxDur}
+                </span>
+                <b className="fs-slot-name">
+                  {tackle.rod.name}
+                  {(tackle.enchantLines.length > 0 || tackle.enchant) && (
+                    <RodEnchantBadge
+                      lines={tackle.enchantLines}
+                      enchantId={tackle.enchant?.id}
+                      size="xs"
+                      style={{ marginLeft: 5 }}
+                    />
+                  )}
+                </b>
+              </div>
+            </button>
 
-        <button
-          type="button"
-          className={`fs-slot ${tab === 'tackle' && tackleSub === 'reels' ? 'active' : ''}`}
-          style={{ ['--rc' as string]: RARITY_COLOR[tackle.reel.rarity] }}
-          onClick={() => {
-            sfx.click();
-            setTab('tackle');
-            setTackleSub('reels');
-          }}
-        >
-          <div className="fs-slot-art sm">
-            <ReelVisual reelId={tackle.reel.id} size={28} />
-          </div>
-          <div className="fs-slot-info">
-            <span className="fs-slot-k">Máy</span>
-            <b className="fs-slot-name">{tackle.reel.name}</b>
-          </div>
-        </button>
+            <button
+              type="button"
+              className={`fs-slot ${tab === 'reels' ? 'active' : ''}`}
+              style={{ ['--rc' as string]: RARITY_COLOR[tackle.reel.rarity] }}
+              onClick={() => switchTab('reels')}
+            >
+              <div className="fs-slot-art sm">
+                <ReelVisual reelId={tackle.reel.id} size={28} />
+              </div>
+              <div className="fs-slot-info">
+                <span className="fs-slot-k">Máy</span>
+                <b className="fs-slot-name">{tackle.reel.name}</b>
+              </div>
+            </button>
 
-        <button
-          type="button"
-          className={`fs-slot ${tab === 'tackle' && tackleSub === 'bobbers' ? 'active' : ''}`}
-          style={{ ['--rc' as string]: RARITY_COLOR[tackle.bobber.rarity] }}
-          onClick={() => {
-            sfx.click();
-            setTab('tackle');
-            setTackleSub('bobbers');
-          }}
-        >
-          <div className="fs-slot-art sm">
-            <BobberVisual bobberId={tackle.bobber.id} size={28} />
-          </div>
-          <div className="fs-slot-info">
-            <span className="fs-slot-k">Phao</span>
-            <b className="fs-slot-name">{tackle.bobber.name}</b>
-          </div>
-        </button>
-      </section>
+            <button
+              type="button"
+              className={`fs-slot ${tab === 'bobbers' ? 'active' : ''}`}
+              style={{ ['--rc' as string]: RARITY_COLOR[tackle.bobber.rarity] }}
+              onClick={() => switchTab('bobbers')}
+            >
+              <div className="fs-slot-art sm">
+                <BobberVisual bobberId={tackle.bobber.id} size={28} />
+              </div>
+              <div className="fs-slot-info">
+                <span className="fs-slot-k">Phao</span>
+                <b className="fs-slot-name">{tackle.bobber.name}</b>
+              </div>
+            </button>
+          </section>
 
-      {/* ==================== 3. 5 CLEAR CATEGORY TABS ==================== */}
-      <nav className="fs-tabs" role="tablist" aria-label="Danh mục tiệm câu cá">
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === t.id}
-            className={`fs-tab ${tab === t.id ? 'on' : ''}`}
-            onClick={() => switchTab(t.id)}
-          >
-            <span>{t.label}</span>
-            {t.id === 'rods' && affordableExchangeCount > 0 && (
-              <em className="fs-tab-badge mint">🐚{affordableExchangeCount}</em>
-            )}
-            {t.id === 'box' && resonanceReady && <em className="fs-tab-badge gold">🌟100%</em>}
-            {t.id === 'magic' && activeTotem ? (
-              <em className="fs-tab-badge sky">ON</em>
-            ) : t.id === 'magic' && enchantRelics + cosmicRelics > 0 ? (
-              <em className="fs-tab-badge violet">{enchantRelics + cosmicRelics}</em>
-            ) : null}
-          </button>
-        ))}
-      </nav>
+          <nav className="fs-tabs is-gacha-4" role="tablist" aria-label="Danh mục Quầy Hộp Báu và Đổi Sò">
+            {GACHA_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                className={`fs-tab ${t.id === 'box' ? 'is-box-tab' : ''} ${tab === t.id ? 'on' : ''}`}
+                onClick={() => switchTab(t.id)}
+              >
+                <span>{t.label}</span>
+                {t.id === 'rods' && affordableExchangeCount > 0 && (
+                  <em className="fs-tab-badge mint">🐚{affordableExchangeCount}</em>
+                )}
+                {t.id === 'reels' && affordableReelExchangeCount > 0 && (
+                  <em className="fs-tab-badge mint">🐚{affordableReelExchangeCount}</em>
+                )}
+                {t.id === 'bobbers' && affordableBobberExchangeCount > 0 && (
+                  <em className="fs-tab-badge mint">🐚{affordableBobberExchangeCount}</em>
+                )}
+              </button>
+            ))}
+          </nav>
+        </>
+      )}
 
-      {/* ==================== 4. TAB CONTENT ==================== */}
+      {/* ==================== 3. NỘI DUNG TỪNG CỬA HÀNG ==================== */}
       <div className="fs-body">
-        {/* ---------- TAB 1: 🪱 MỒI & VẬT PHẨM ---------- */}
-        {tab === 'bait' && (
+        {/* ---------- TIỆM MỒI & HỖ TRỢ ÔNG NĂM (BỐ CỤC KỆ HÀNG NGANG + CHỌN GÓI MUA CHUNG) ---------- */}
+        {storefront === 'bait' && tab === 'bait' && (
           <div className="fs-section">
+            {/* Bộ chọn Gói Mua Chung (Pack Selector) — Cách mua riêng biệt của Tiệm Mồi! */}
+            <div className="fs-bait-pack-bar">
+              <div className="fs-pack-copy">
+                <b>📦 Chọn Quy Cách Mua Mồi</b>
+                <small>Chọn mua lẻ hoặc mua thùng sỉ tiết kiệm tới 12% cho cả kệ hàng bên dưới</small>
+              </div>
+              <div className="fs-pack-seg" role="radiogroup" aria-label="Chọn quy cách gói mồi">
+                {(
+                  [
+                    { mult: 1 as const, label: '📦 Gói ×10', sub: 'Giá chuẩn' },
+                    { mult: 5 as const, label: '🧺 Sỉ ×50', sub: 'Giảm 5%' },
+                    { mult: 10 as const, label: '🪵 Thùng ×100', sub: 'Giảm 12%' },
+                  ] as const
+                ).map((pk) => (
+                  <button
+                    key={pk.mult}
+                    type="button"
+                    role="radio"
+                    aria-checked={baitPack === pk.mult}
+                    className={`fs-pack-btn ${baitPack === pk.mult ? 'on' : ''}`}
+                    onClick={() => {
+                      sfx.click();
+                      setBaitPack(pk.mult);
+                    }}
+                  >
+                    <b>{pk.label}</b>
+                    <span>{pk.sub}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="fs-toolbar">
               <div className="fs-pills">
                 {RARITY_FILTERS.map((f) => (
@@ -1026,20 +1182,30 @@ export function FishingShop({
             {filteredBaits.length === 0 ? (
               <div className="fs-empty">Không tìm thấy loại mồi nào khớp bộ lọc.</div>
             ) : (
-              <div className="fs-grid">
+              <div className="fs-bait-shelf">
                 {filteredBaits.map((b) => {
                   const count = itemCount(g, b.id) + (chestBaitQty[b.id] ?? 0);
                   const def = BAITS.find((x) => x.id === b.id) ?? BAITS[0];
                   const rar = def.rarity ?? 'N';
                   const rCol = RARITY_COLOR[rar];
-                  const cost50Gold = Math.round(b.price * 4.75);
-                  const cost100Gold = Math.round(b.price * 8.8);
-                  const cost50Gems = b.gems ? Math.max(1, Math.round(b.gems * 4.8)) : 0;
-                  const cost100Gems = b.gems ? Math.max(1, Math.round(b.gems * 9)) : 0;
-                  const canBuy10 = b.gems ? g.gems >= b.gems : g.gold >= b.price;
-                  const canBuy50 = b.gems ? g.gems >= cost50Gems : g.gold >= cost50Gold;
-                  const canBuy100 = b.gems ? g.gems >= cost100Gems : g.gold >= cost100Gold;
-                  const short10 = b.gems ? Math.max(0, b.gems - g.gems) : Math.max(0, b.price - g.gold);
+                  const qtyTotal = b.qty * baitPack;
+                  const unitCostGold =
+                    baitPack === 10
+                      ? Math.round(b.price * 8.8)
+                      : baitPack === 5
+                        ? Math.round(b.price * 4.75)
+                        : b.price;
+                  const unitCostGems = b.gems
+                    ? baitPack === 10
+                      ? Math.max(1, Math.round(b.gems * 9))
+                      : baitPack === 5
+                        ? Math.max(1, Math.round(b.gems * 4.8))
+                        : b.gems
+                    : 0;
+                  const canBuy = b.gems ? g.gems >= unitCostGems : g.gold >= unitCostGold;
+                  const shortfall = b.gems
+                    ? Math.max(0, unitCostGems - g.gems)
+                    : Math.max(0, unitCostGold - g.gold);
 
                   const sizePct = Math.round(def.size * 100);
                   const bitePct = Math.round((1 - def.bite) * 100);
@@ -1047,91 +1213,61 @@ export function FishingShop({
                   return (
                     <article
                       key={b.id}
-                      className="fs-card"
+                      className="fs-shelf-row"
                       style={{ ['--rc' as string]: rCol }}
-                      title={`${b.name} (${RARITY_NAME[rar]}) — ${def.target}${def.desc ? ` · ${def.desc}` : ''}`}
                     >
-                      <div className="fs-card-top">
-                        <span className="fs-rar" style={{ color: rCol, borderColor: `${rCol}66` }} title={RARITY_NAME[rar]}>
-                          <i className="fs-rar-dot" style={{ background: rCol }} />
-                          {rar}
-                        </span>
-                        <span className={`fs-status ${count > 0 ? 'owned' : 'unowned'}`}>
-                          ×{fmt(count)}
-                        </span>
+                      <div className="fs-shelf-art">
+                        <BaitVisual baitId={b.id} size={44} />
                       </div>
 
-                      <div className="fs-art">
-                        <BaitVisual baitId={b.id} size={54} />
-                      </div>
-
-                      <h4 className="fs-name">{b.name}</h4>
-
-                      <div className="fs-stat-pills cols-2">
-                        <div className="fs-stat-pill">
-                          <span>Hiếm</span>
-                          <b className="c-amber">×{def.rare}</b>
+                      <div className="fs-shelf-main">
+                        <div className="fs-shelf-title">
+                          <span className="fs-rar" style={{ color: rCol, borderColor: `${rCol}66` }}>
+                            <i className="fs-rar-dot" style={{ background: rCol }} />
+                            {rar}
+                          </span>
+                          <h4>{b.name}</h4>
+                          <span className={`fs-status ${count > 0 ? 'owned' : 'unowned'}`}>
+                            Đang có ×{fmt(count)}
+                          </span>
                         </div>
-                        {sizePct > 0 ? (
-                          <div className="fs-stat-pill">
-                            <span>Cỡ</span>
-                            <b className="c-mint">+{sizePct}%</b>
-                          </div>
-                        ) : (
-                          <div className="fs-stat-pill">
-                            <span>Cắn</span>
-                            <b className="c-sky">{bitePct > 0 ? `+${bitePct}%` : 'Chuẩn'}</b>
-                          </div>
-                        )}
+                        <p className="fs-shelf-desc">{def.target}{def.desc ? ` · ${def.desc}` : ''}</p>
+                        <div className="fs-shelf-tags">
+                          <span className="c-amber">✨ Hiếm ×{def.rare}</span>
+                          {sizePct > 0 && <span className="c-mint">📏 Cỡ +{sizePct}%</span>}
+                          {bitePct > 0 && <span className="c-sky">⚡ Cắn +{bitePct}%</span>}
+                        </div>
                       </div>
 
-                      <div className="fs-card-foot fs-bait-actions">
+                      <div className="fs-shelf-buy">
                         <button
                           type="button"
-                          className={`fs-act ${!canBuy10 ? 'shortfall' : b.gems ? 'gem' : 'gold'}`}
-                          disabled={!canBuy10}
-                          title={
-                            canBuy10
-                              ? `Mua ${b.qty} viên ${b.name}`
-                              : `Giá ${b.gems ? `${b.gems} 💎` : `${fmt(b.price)} 🪙`} — còn thiếu ${b.gems ? `${short10} 💎` : `${fmt(short10)} 🪙`}`
-                          }
+                          className={`fs-shelf-cta ${!canBuy ? 'shortfall' : b.gems ? 'gem' : 'gold'}`}
+                          disabled={!canBuy}
                           onClick={() => {
-                            act((st) => {
-                              buyBait(st, b.id);
-                              sfx.buy();
-                              useGame.getState().toast(`Đã mua +${b.qty} ${b.name}!`, 'ok');
-                            });
-                            useGame.getState().saveNow();
-                            pushAllDebounced();
+                            if (baitPack === 1) {
+                              act((st) => {
+                                buyBait(st, b.id);
+                                sfx.buy();
+                                useGame.getState().toast(`Đã mua +${b.qty} ${b.name}!`, 'ok');
+                              });
+                              useGame.getState().saveNow();
+                              pushAllDebounced();
+                            } else {
+                              handleBuyBaitBulk(b, baitPack);
+                            }
                           }}
                         >
-                          {canBuy10
-                            ? `Mua ×${b.qty} · ${b.gems ? `💎 ${b.gems}` : `🪙 ${fmt(b.price)}`}`
-                            : `Thiếu ${b.gems ? `💎 ${fmt(short10)}` : `🪙 ${fmt(short10)}`}`}
+                          <b>
+                            {canBuy
+                              ? `Mua ×${qtyTotal}`
+                              : `Thiếu ${b.gems ? `💎 ${fmt(shortfall)}` : `🪙 ${fmt(shortfall)}`}`}
+                          </b>
+                          <span>
+                            {b.gems ? `💎 ${fmt(unitCostGems)}` : `🪙 ${fmt(unitCostGold)}`}
+                            {baitPack === 5 ? ' · -5%' : baitPack === 10 ? ' · -12%' : ''}
+                          </span>
                         </button>
-
-                        <div className="fs-bulk-row">
-                          <button
-                            type="button"
-                            className="fs-bulk-btn"
-                            disabled={!canBuy50}
-                            onClick={() => handleBuyBaitBulk(b, 5)}
-                            title="Mua sỉ 50 viên giảm 5%"
-                          >
-                            <span>×50 (-5%)</span>
-                            <b>{b.gems ? `💎${cost50Gems}` : `🪙${fmt(cost50Gold)}`}</b>
-                          </button>
-                          <button
-                            type="button"
-                            className="fs-bulk-btn"
-                            disabled={!canBuy100}
-                            onClick={() => handleBuyBaitBulk(b, 10)}
-                            title="Mua thùng 100 viên giảm 12%"
-                          >
-                            <span>×100 (-12%)</span>
-                            <b>{b.gems ? `💎${cost100Gems}` : `🪙${fmt(cost100Gold)}`}</b>
-                          </button>
-                        </div>
                       </div>
                     </article>
                   );
@@ -1139,12 +1275,12 @@ export function FishingShop({
               </div>
             )}
 
-            {/* Secondary Section: Xô Thính + Tráp Mồi Bách Bảo */}
+            {/* Secondary Section: Xô Thính & Lồng Bắt Cua */}
             <div className="fs-sub-divider">
-              <span>✨ Vật Phẩm Hỗ Trợ &amp; Lồng Bắt Cua</span>
+              <span>🫧 Xô Thính Dụ Cá &amp; 🦀 Nâng Cấp Lồng Cua</span>
             </div>
 
-            <div className="fs-supply-grid">
+            <div className="fs-supply-grid is-single">
               {/* 🫧 Xô Thính Dụ Cá */}
               <article className="fs-supply-card chum" title={CHUM_BUCKET_CONFIG.desc}>
                 <div className="fs-supply-head">
@@ -1156,7 +1292,7 @@ export function FishingShop({
                         ×{chumBuckets}
                       </span>
                     </div>
-                    <p>⏱ {Math.round(CHUM_BUCKET_CONFIG.durationMs / 60_000)}p · +40% Hiếm · Cắn nhanh</p>
+                    <p>⏱ {Math.round(CHUM_BUCKET_CONFIG.durationMs / 60_000)}p · +22% Hiếm · -18% Chờ cắn · Rải tạo Điểm Sủi Bọt ngay trước mặt</p>
                   </div>
                 </div>
                 <div className="fs-supply-actions">
@@ -1179,42 +1315,6 @@ export function FishingShop({
                     {shells >= CHUM_BUCKET_CONFIG.costShells
                       ? `Đổi · 🐚 ${CHUM_BUCKET_CONFIG.costShells}`
                       : `Thiếu 🐚 ${CHUM_BUCKET_CONFIG.costShells - shells}`}
-                  </button>
-                </div>
-              </article>
-
-              {/* 🎁 Tráp Mồi Bách Bảo */}
-              <article className="fs-supply-card box" title="Ngẫu nhiên đủ 10 cấp mồi, cơ hội nhận Mồi Kim Thiền & Long Châu Thần Thoại.">
-                <div className="fs-supply-head">
-                  <span className="fs-supply-ico">🎁</span>
-                  <div className="fs-supply-copy">
-                    <div className="fs-supply-title-row">
-                      <h4>Tráp Mồi Bách Bảo</h4>
-                      <span className="fs-status perm">
-                        {BAIT_BOX.min}–{BAIT_BOX.max} viên
-                      </span>
-                    </div>
-                    <p>Ngẫu nhiên 10 cấp mồi · Cơ hội Long Châu</p>
-                  </div>
-                </div>
-                <div className="fs-supply-actions">
-                  <button
-                    type="button"
-                    className={`fs-act ${g.gold >= BAIT_BOX.price ? 'gold' : 'shortfall'}`}
-                    disabled={g.gold < BAIT_BOX.price}
-                    onClick={() => {
-                      act((st) => {
-                        const msg = buyBaitBox(st);
-                        sfx.buy();
-                        useGame.getState().toast(msg, 'ok');
-                      });
-                      useGame.getState().saveNow();
-                      pushAllDebounced();
-                    }}
-                  >
-                    {g.gold >= BAIT_BOX.price
-                      ? `🎁 Mở Tráp · 🪙 ${fmt(BAIT_BOX.price)}`
-                      : `Thiếu 🪙 ${fmt(BAIT_BOX.price - g.gold)}`}
                   </button>
                 </div>
               </article>
@@ -1308,25 +1408,29 @@ export function FishingShop({
           </div>
         )}
 
-        {/* ---------- TAB 2: 🎣 CẦN CÂU & ĐỔI SÒ (UNIFIED CATALOG) ---------- */}
+        {/* ---------- TAB 2: 🎣 CẦN CÂU (MỤC RIÊNG — CHỈ MỞ HỘP / ĐỔI SÒ, KHÔNG BÁN THẲNG!) ---------- */}
         {tab === 'rods' && (
           <div className="fs-section">
-            {/* Slim Shell Helper Banner when filtering 🐚 Đổi Sò */}
-            {originFilter === 'shell' && (
-              <div className="fs-shell-slim">
-                <div className="fs-shell-slim-left">
+            <div className="fs-shell-slim" style={{ borderColor: 'rgba(245, 158, 11, 0.45)' }}>
+              <div className="fs-shell-slim-left">
+                {originFilter === 'shell' ? (
                   <PearlShellArt amount={5} size={34} />
-                  <div className="fs-shell-slim-copy">
-                    <b>
-                      🐚 {fmt(shells)} Sò · {ownedExchangeCount}/{SHELL_EXCHANGE_RODS.length} mẫu · 🌟 {resonance}/{RESONANCE_MAX}
-                    </b>
-                  </div>
+                ) : (
+                  <span style={{ fontSize: 28, lineHeight: 1 }} aria-hidden="true">🎣</span>
+                )}
+                <div className="fs-shell-slim-copy">
+                  <b>
+                    Bộ Sưu Tập Cần Câu ({ownedRods.size}/{rodList.length})
+                  </b>
+                  <span>
+                    Mở 🎁 Hộp Cần Câu hoặc tích 🐚 Sò ({fmt(shells)}) đổi {SHELL_EXCHANGE_RODS.length} mẫu tuyển chọn ({ownedExchangeCount}/{SHELL_EXCHANGE_RODS.length}).
+                  </span>
                 </div>
-                <button type="button" className="fs-act gold fs-banner-btn" onClick={() => switchTab('box')}>
-                  🎁 Mở Hộp
-                </button>
               </div>
-            )}
+              <button type="button" className="fs-act gold fs-banner-btn" onClick={() => jumpToBox('rod')}>
+                🎣 Mở Hộp Cần Câu →
+              </button>
+            </div>
 
             {/* Clean 2-Line Filter Bar: Source Pills + Search / Rarity Pills */}
             <div className="fs-toolbar-stack">
@@ -1419,6 +1523,7 @@ export function FishingShop({
 
                   const sizePct = Math.round(r.size * 100);
                   const rareTxt = Number.isInteger(r.rare) ? `×${r.rare}` : `×${r.rare.toFixed(1)}`;
+                  const rSt = getRodStatus(g, r.id);
 
                   return (
                     <article
@@ -1431,11 +1536,14 @@ export function FishingShop({
                         <span className="fs-rar" style={{ color: rCol, borderColor: `${rCol}66` }} title={RARITY_NAME[r.rarity]}>
                           <i className="fs-rar-dot" style={{ background: rCol }} />
                           {r.rarity}
+                          {isOwned && rSt.plus > 0 ? ` +${rSt.plus}` : ''}
                         </span>
                         {isEquipped ? (
                           <span className="fs-status using">✓ Đang dùng</span>
                         ) : isOwned ? (
-                          <span className="fs-status perm">♾️ Sở hữu</span>
+                          <span className="fs-status perm">
+                            🛡️ {rSt.curDur}/{rSt.maxDur}
+                          </span>
                         ) : shellEntry ? (
                           <span className={`fs-status ${canExchange ? 'shell-ready' : 'shell-tag'}`}>
                             🐚 {fmt(shellEntry.costShells)}
@@ -1458,12 +1566,17 @@ export function FishingShop({
 
                       <h4 className="fs-name" title={r.desc || r.name}>
                         {r.name}
-                        {g.rodEnchants?.[r.id] && (
-                          <RodEnchantBadge enchantId={g.rodEnchants[r.id]} size="xs" style={{ marginLeft: 5 }} />
+                        {(getRodEnchantLines(g, r.id).length > 0 || g.rodEnchants?.[r.id]) && (
+                          <RodEnchantBadge
+                            lines={getRodEnchantLines(g, r.id)}
+                            enchantId={g.rodEnchants?.[r.id]}
+                            size="xs"
+                            style={{ marginLeft: 5 }}
+                          />
                         )}
                       </h4>
 
-                      {/* 3 Concise Numeric Stat Tags: Hiếm · Cỡ · Cắn */}
+                      {/* 3 Concise Numeric Stat Tags: Hiếm · Cỡ · Độ Bền */}
                       <div className="fs-stat-pills">
                         <div className="fs-stat-pill">
                           <span>Hiếm</span>
@@ -1473,9 +1586,18 @@ export function FishingShop({
                           <span>Cỡ</span>
                           <b className="c-mint">{sizePct > 0 ? `+${sizePct}%` : 'Chuẩn'}</b>
                         </div>
-                        <div className="fs-stat-pill">
-                          <span>Cắn</span>
-                          <b className="c-sky">{getBiteTier(r.bite)}</b>
+                        <div className="fs-stat-pill" title={`${rSt.family.emoji} ${rSt.family.name} · Độ bền ${isOwned ? `${rSt.curDur}/${rSt.maxDur}` : rSt.maxDur}`}>
+                          <span>{rSt.family.emoji} Bền</span>
+                          <b
+                            className="c-sky"
+                            style={
+                              isOwned && rSt.isLow
+                                ? { color: rSt.isCritical ? '#f87171' : '#fb923c' }
+                                : undefined
+                            }
+                          >
+                            {isOwned ? `${rSt.curDur}/${rSt.maxDur}` : rSt.maxDur}
+                          </b>
                         </div>
                       </div>
 
@@ -1486,15 +1608,49 @@ export function FishingShop({
                         </div>
                       )}
 
-                      <div className="fs-card-foot">
+                      <div className="fs-card-foot" style={isOwned ? { display: 'flex', gap: 6 } : undefined}>
                         {isEquipped ? (
-                          <button type="button" className="fs-act active" disabled>
-                            ✓ Đang dùng
-                          </button>
+                          <>
+                            <button type="button" className="fs-act active" style={{ flex: 1 }} disabled>
+                              ✓ Đang dùng
+                            </button>
+                            <button
+                              type="button"
+                              className="fs-act primary"
+                              style={{ flex: '0 0 auto', padding: '0 10px' }}
+                              onClick={() => {
+                                sfx.open();
+                                bus.emit('rodshop_tab', { tab: 'upgrade', rodId: r.id });
+                              }}
+                              title="Cải tiến (+1→+10) hoặc sửa độ bền cây cần này"
+                            >
+                              ⚒️
+                            </button>
+                          </>
                         ) : isOwned ? (
-                          <button type="button" className="fs-act primary" onClick={() => pickRod(r.id)}>
-                            Trang bị
-                          </button>
+                          <>
+                            <button type="button" className="fs-act primary" style={{ flex: 1 }} onClick={() => pickRod(r.id)}>
+                              Trang bị
+                            </button>
+                            <button
+                              type="button"
+                              className="fs-act"
+                              style={{
+                                flex: '0 0 auto',
+                                padding: '0 10px',
+                                background: 'rgba(245, 158, 11, 0.2)',
+                                borderColor: 'rgba(251, 191, 36, 0.5)',
+                                color: '#fde68a',
+                              }}
+                              onClick={() => {
+                                sfx.open();
+                                bus.emit('rodshop_tab', { tab: 'upgrade', rodId: r.id });
+                              }}
+                              title="Cải tiến (+1→+10) hoặc sửa độ bền cây cần này"
+                            >
+                              ⚒️
+                            </button>
+                          </>
                         ) : shellEntry ? (
                           canExchange ? (
                             <button
@@ -1515,8 +1671,8 @@ export function FishingShop({
                             </button>
                           )
                         ) : (
-                          <button type="button" className="fs-act excl-btn" onClick={() => switchTab('box')}>
-                            🎁 Mở Hộp
+                          <button type="button" className="fs-act excl-btn" onClick={() => jumpToBox('rod')}>
+                            🎁 Mở Hộp Cần
                           </button>
                         )}
                       </div>
@@ -1528,51 +1684,117 @@ export function FishingShop({
           </div>
         )}
 
-        {/* ---------- TAB 3: ⚙️ MÁY & PHAO (UNIFIED SUB-TOGGLE) ---------- */}
-        {tab === 'tackle' && (
+        {/* ---------- TAB 3: ⚙️ MÁY CÂU (MỤC RIÊNG — CHỈ MỞ HỘP / ĐỔI SÒ, KHÔNG BÁN THẲNG!) ---------- */}
+        {tab === 'reels' && (
           <div className="fs-section">
-            <div className="fs-toolbar">
-              <div className="fs-sub-switch" role="tablist" aria-label="Chọn Máy Câu hoặc Phao Câu">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tackleSub === 'reels'}
-                  className={`fs-sub-btn ${tackleSub === 'reels' ? 'on' : ''}`}
-                  onClick={() => {
-                    sfx.click();
-                    setTackleSub('reels');
-                  }}
-                >
-                  ⚙️ Máy Câu <em>{ownedReels.size}/{REELS.length}</em>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tackleSub === 'bobbers'}
-                  className={`fs-sub-btn ${tackleSub === 'bobbers' ? 'on' : ''}`}
-                  onClick={() => {
-                    sfx.click();
-                    setTackleSub('bobbers');
-                  }}
-                >
-                  🎈 Phao Câu <em>{ownedBobbers.size}/{BOBBERS.length}</em>
-                </button>
+            <div className="fs-shell-slim" style={{ borderColor: 'rgba(56, 189, 248, 0.45)' }}>
+              <div className="fs-shell-slim-left">
+                <span style={{ fontSize: 28, lineHeight: 1 }} aria-hidden="true">⚙️</span>
+                <div className="fs-shell-slim-copy">
+                  <b>
+                    Bộ Sưu Tập Máy Câu ({ownedReels.size}/{REELS.length})
+                  </b>
+                  <span>
+                    Mở 🎁 Hộp Máy Câu hoặc tích 🐚 Sò đổi {SHELL_EXCHANGE_REELS.length} mẫu tuyển chọn ({ownedReelExchangeCount}/{SHELL_EXCHANGE_REELS.length}).
+                  </span>
+                </div>
+              </div>
+              <button type="button" className="fs-act primary fs-banner-btn" onClick={() => jumpToBox('reel')}>
+                ⚙️ Mở Hộp Máy Câu →
+              </button>
+            </div>
+
+            <div className="fs-toolbar-stack">
+              <div className="fs-toolbar-row">
+                <div className="fs-pills">
+                  {(
+                    [
+                      { id: 'all', label: `Tất cả (${REELS.length})` },
+                      { id: 'owned', label: `✓ Đang sở hữu (${ownedReels.size})` },
+                      { id: 'shell', label: `🐚 Đổi Sò (${SHELL_EXCHANGE_REELS.length})` },
+                      { id: 'gacha', label: `🎁 Độc Quyền Hộp (${gachaExclusiveReelCount})` },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`fs-pill ${opt.id === 'shell' ? 'is-shell' : ''} ${reelOrigin === opt.id ? 'on' : ''}`}
+                      onClick={() => {
+                        sfx.click();
+                        setReelOrigin(opt.id);
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="fs-search-wrap">
+                  <input
+                    type="text"
+                    className="fs-search-input"
+                    value={reelSearch}
+                    placeholder="🔍 Tìm tên máy câu..."
+                    aria-label="Tìm tên máy câu"
+                    onChange={(e) => setReelSearch(e.target.value)}
+                    onFocus={() => bus.emit('typing', true)}
+                    onBlur={() => bus.emit('typing', false)}
+                  />
+                  {reelSearch && (
+                    <button
+                      type="button"
+                      className="fs-search-clear"
+                      onClick={() => setReelSearch('')}
+                      aria-label="Xóa tìm kiếm"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="fs-toolbar-row">
+                <div className="fs-pills">
+                  {RARITY_FILTERS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className={`fs-pill sm ${reelFilter === f.id ? 'on' : ''}`}
+                      style={
+                        f.id !== 'all' && reelFilter !== f.id
+                          ? { color: RARITY_COLOR[f.id as RodRarity] }
+                          : undefined
+                      }
+                      onClick={() => {
+                        sfx.click();
+                        setReelFilter(f.id);
+                      }}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="fs-count-pill">{filteredReels.length} mẫu máy</span>
               </div>
             </div>
 
-            {tackleSub === 'reels' ? (
+            {filteredReels.length === 0 ? (
+              <div className="fs-empty">Không có máy câu nào khớp bộ lọc hiện tại.</div>
+            ) : (
               <div className="fs-grid">
-                {REELS.map((r) => {
+                {filteredReels.map((r) => {
                   const isOwned = ownedReels.has(r.id);
                   const isEquipped = tackle.reel.id === r.id;
-                  const costGems = r.priceGems ?? 0;
-                  const costGold = r.priceGold ?? 0;
-                  const canAfford = costGems > 0 ? g.gems >= costGems : g.gold >= costGold;
-                  const shortAmt = costGems > 0 ? Math.max(0, costGems - g.gems) : Math.max(0, costGold - g.gold);
+                  const shellEntry = SHELL_EXCHANGE_REEL_BY_ID[r.id];
+                  const isExclusive = isGachaExclusiveReel(r.id);
+                  const canExchange = Boolean(shellEntry && shells >= shellEntry.costShells);
+                  const shellShort = shellEntry ? Math.max(0, shellEntry.costShells - shells) : 0;
+                  const shellPct = shellEntry ? Math.min(100, Math.round((shells / shellEntry.costShells) * 100)) : 0;
                   const slowPct = Math.round((1 - r.slowMult) * 100);
                   const bitePct = Math.round((1 - r.biteMult) * 100);
                   const snapPct = Math.round((1 - r.snapMult) * 100);
                   const rCol = RARITY_COLOR[r.rarity];
+                  const reelSt = getReelStatus(g, r.id);
 
                   const statPills: { label: string; value: string; cls: string }[] = [
                     { label: 'Vùng xanh', value: `+${Math.round(r.zoneBonus * 100)}%`, cls: 'c-mint' },
@@ -1587,7 +1809,7 @@ export function FishingShop({
                   return (
                     <article
                       key={r.id}
-                      className={`fs-card ${isEquipped ? 'equipped' : ''}`}
+                      className={`fs-card ${isEquipped ? 'equipped' : ''} ${!isOwned ? 'locked' : ''} ${!isOwned && canExchange ? 'can-claim' : ''}`}
                       style={{ ['--rc' as string]: rCol }}
                       title={`${r.name} (${RARITY_NAME[r.rarity]})${r.desc ? ` — ${r.desc}` : ''}`}
                       onMouseEnter={() => setHoverReel(r.id)}
@@ -1599,9 +1821,15 @@ export function FishingShop({
                           {r.rarity}
                         </span>
                         {isEquipped ? (
-                          <span className="fs-status using">✓ Đang dùng</span>
+                          <span className="fs-status using">✓ Đang dùng · 🛡️ {reelSt.curDur}/{reelSt.maxDur}</span>
                         ) : isOwned ? (
-                          <span className="fs-status owned">✓ Sở hữu</span>
+                          <span className="fs-status perm">🛡️ {reelSt.curDur}/{reelSt.maxDur}</span>
+                        ) : shellEntry ? (
+                          <span className={`fs-status ${canExchange ? 'shell-ready' : 'shell-tag'}`}>
+                            🐚 {fmt(shellEntry.costShells)}
+                          </span>
+                        ) : isExclusive ? (
+                          <span className="fs-status excl-tag">🎁 Hộp Máy</span>
                         ) : null}
                       </div>
 
@@ -1609,7 +1837,7 @@ export function FishingShop({
                         <ReelVisual reelId={r.id} size={74} spinning={isEquipped || hoverReel === r.id} />
                       </div>
 
-                      <h4 className="fs-name">{r.name}</h4>
+                      <h4 className="fs-name" title={r.desc || r.name}>{r.name}</h4>
 
                       <div className="fs-stat-pills">
                         {statPills.map((s) => (
@@ -1620,36 +1848,43 @@ export function FishingShop({
                         ))}
                       </div>
 
+                      {reelOrigin === 'shell' && !isOwned && shellEntry && (
+                        <div className="fs-shell-bar-thin" title={`Đã tích ${fmt(Math.min(shells, shellEntry.costShells))}/${fmt(shellEntry.costShells)} Sò (${shellPct}%)`}>
+                          <i className={canExchange ? 'ready' : ''} style={{ width: `${shellPct}%` }} />
+                        </div>
+                      )}
+
                       <div className="fs-card-foot">
                         {isEquipped ? (
                           <button type="button" className="fs-act active" disabled>
                             ✓ Đang dùng
                           </button>
                         ) : isOwned ? (
-                          <button type="button" className="fs-act primary" onClick={() => handleReelAction(r.id, true)}>
+                          <button type="button" className="fs-act primary" onClick={() => pickReel(r.id)}>
                             Trang bị
                           </button>
+                        ) : shellEntry ? (
+                          canExchange ? (
+                            <button
+                              type="button"
+                              className="fs-act shell-cta"
+                              onClick={() => handleExchangeReel(r.id)}
+                            >
+                              🐚 Đổi {fmt(shellEntry.costShells)} Sò
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="fs-act shortfall"
+                              disabled
+                              title={`Cần ${fmt(shellEntry.costShells)} Sò Biển — mở Hộp Máy Câu để tích thêm`}
+                            >
+                              Thiếu 🐚 {fmt(shellShort)}
+                            </button>
+                          )
                         ) : (
-                          <button
-                            type="button"
-                            className={`fs-act ${!canAfford ? 'shortfall' : costGems > 0 ? 'gem' : 'gold'}`}
-                            disabled={!canAfford}
-                            title={
-                              canAfford
-                                ? `Mua ${r.name}`
-                                : `Giá ${costGems > 0 ? `💎 ${fmt(costGems)}` : `🪙 ${fmt(costGold)}`}`
-                            }
-                            onClick={() => handleReelAction(r.id, false)}
-                          >
-                            {!canAfford
-                              ? costGems > 0
-                                ? `Thiếu 💎 ${fmt(shortAmt)}`
-                                : `Thiếu 🪙 ${fmt(shortAmt)}`
-                              : costGems > 0
-                              ? `Mua · 💎 ${fmt(costGems)}`
-                              : costGold > 0
-                              ? `Mua · 🪙 ${fmt(costGold)}`
-                              : 'Nhận miễn phí'}
+                          <button type="button" className="fs-act excl-btn" onClick={() => jumpToBox('reel')}>
+                            🎁 Mở Hộp Máy
                           </button>
                         )}
                       </div>
@@ -1657,23 +1892,126 @@ export function FishingShop({
                   );
                 })}
               </div>
+            )}
+          </div>
+        )}
+
+        {/* ---------- TAB 4: 🎈 PHAO CÂU (MỤC RIÊNG — CHỈ MỞ HỘP / ĐỔI SÒ / LÒ RÈN, KHÔNG BÁN THẲNG!) ---------- */}
+        {tab === 'bobbers' && (
+          <div className="fs-section">
+            <div className="fs-shell-slim" style={{ borderColor: 'rgba(244, 114, 182, 0.45)' }}>
+              <div className="fs-shell-slim-left">
+                <span style={{ fontSize: 28, lineHeight: 1 }} aria-hidden="true">🎈</span>
+                <div className="fs-shell-slim-copy">
+                  <b>
+                    Bộ Sưu Tập Phao Câu ({ownedBobbers.size}/{BOBBERS.length})
+                  </b>
+                  <span>
+                    Mở 🎁 Hộp Phao Câu, đổi 🐚 Sò ({ownedBobberExchangeCount}/{SHELL_EXCHANGE_BOBBERS.length}) hoặc chế tác tại ⚒️ Lò Rèn.
+                  </span>
+                </div>
+              </div>
+              <button type="button" className="fs-act mythic fs-banner-btn" onClick={() => jumpToBox('bobber')}>
+                🎈 Mở Hộp Phao Câu →
+              </button>
+            </div>
+
+            <div className="fs-toolbar-stack">
+              <div className="fs-toolbar-row">
+                <div className="fs-pills">
+                  {(
+                    [
+                      { id: 'all', label: `Tất cả (${BOBBERS.length})` },
+                      { id: 'owned', label: `✓ Đang sở hữu (${ownedBobbers.size})` },
+                      { id: 'shell', label: `🐚 Đổi Sò (${SHELL_EXCHANGE_BOBBERS.length})` },
+                      { id: 'gacha', label: `🎁 Độc Quyền Hộp (${gachaExclusiveBobberCount})` },
+                      { id: 'forge', label: `⚒️ Lò Rèn (${forgeBobberCount})` },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`fs-pill ${opt.id === 'shell' ? 'is-shell' : ''} ${bobberOrigin === opt.id ? 'on' : ''}`}
+                      onClick={() => {
+                        sfx.click();
+                        setBobberOrigin(opt.id);
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="fs-search-wrap">
+                  <input
+                    type="text"
+                    className="fs-search-input"
+                    value={bobberSearch}
+                    placeholder="🔍 Tìm tên phao câu..."
+                    aria-label="Tìm tên phao câu"
+                    onChange={(e) => setBobberSearch(e.target.value)}
+                    onFocus={() => bus.emit('typing', true)}
+                    onBlur={() => bus.emit('typing', false)}
+                  />
+                  {bobberSearch && (
+                    <button
+                      type="button"
+                      className="fs-search-clear"
+                      onClick={() => setBobberSearch('')}
+                      aria-label="Xóa tìm kiếm"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="fs-toolbar-row">
+                <div className="fs-pills">
+                  {RARITY_FILTERS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className={`fs-pill sm ${bobberFilter === f.id ? 'on' : ''}`}
+                      style={
+                        f.id !== 'all' && bobberFilter !== f.id
+                          ? { color: RARITY_COLOR[f.id as RodRarity] }
+                          : undefined
+                      }
+                      onClick={() => {
+                        sfx.click();
+                        setBobberFilter(f.id);
+                      }}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="fs-count-pill">{filteredBobbers.length} mẫu phao</span>
+              </div>
+            </div>
+
+            {filteredBobbers.length === 0 ? (
+              <div className="fs-empty">Không có mẫu phao nào khớp bộ lọc hiện tại.</div>
             ) : (
               <div className="fs-grid">
-                {BOBBERS.map((b) => {
+                {filteredBobbers.map((b) => {
                   const isOwned = ownedBobbers.has(b.id);
                   const isEquipped = tackle.bobber.id === b.id;
-                  const costGems = b.priceGems ?? 0;
-                  const costGold = b.priceGold ?? 0;
-                  const canAfford = costGems > 0 ? g.gems >= costGems : g.gold >= costGold;
-                  const shortAmt = costGems > 0 ? Math.max(0, costGems - g.gems) : Math.max(0, costGold - g.gold);
+                  const shellEntry = SHELL_EXCHANGE_BOBBER_BY_ID[b.id];
+                  const isExclusive = isGachaExclusiveBobber(b.id);
+                  const canExchange = Boolean(shellEntry && shells >= shellEntry.costShells);
+                  const shellShort = shellEntry ? Math.max(0, shellEntry.costShells - shells) : 0;
+                  const shellPct = shellEntry ? Math.min(100, Math.round((shells / shellEntry.costShells) * 100)) : 0;
                   const bitePct = Math.round((1 - b.biteMult) * 100);
                   const sizePct = Math.round(b.sizeBonus * 100);
                   const rCol = RARITY_COLOR[b.rarity];
+                  const bobberSt = getBobberStatus(g, b.id);
 
                   return (
                     <article
                       key={b.id}
-                      className={`fs-card ${isEquipped ? 'equipped' : ''}`}
+                      className={`fs-card ${isEquipped ? 'equipped' : ''} ${!isOwned ? 'locked' : ''} ${!isOwned && canExchange ? 'can-claim' : ''}`}
                       style={{ ['--rc' as string]: rCol }}
                       title={`${b.name} (${RARITY_NAME[b.rarity]})${b.desc ? ` — ${b.desc}` : ''}`}
                     >
@@ -1683,9 +2021,17 @@ export function FishingShop({
                           {b.rarity}
                         </span>
                         {isEquipped ? (
-                          <span className="fs-status using">✓ Đang dùng</span>
+                          <span className="fs-status using">✓ Đang dùng · 🛡️ {bobberSt.curDur}/{bobberSt.maxDur}</span>
                         ) : isOwned ? (
-                          <span className="fs-status owned">✓ Sở hữu</span>
+                          <span className="fs-status perm">🛡️ {bobberSt.curDur}/{bobberSt.maxDur}</span>
+                        ) : b.craftOnly ? (
+                          <span className="fs-status forge-tag">⚒️ Lò Rèn</span>
+                        ) : shellEntry ? (
+                          <span className={`fs-status ${canExchange ? 'shell-ready' : 'shell-tag'}`}>
+                            🐚 {fmt(shellEntry.costShells)}
+                          </span>
+                        ) : isExclusive ? (
+                          <span className="fs-status excl-tag">🎁 Hộp Phao</span>
                         ) : null}
                       </div>
 
@@ -1693,7 +2039,7 @@ export function FishingShop({
                         <BobberVisual bobberId={b.id} size={68} animated />
                       </div>
 
-                      <h4 className="fs-name">{b.name}</h4>
+                      <h4 className="fs-name" title={b.desc || b.name}>{b.name}</h4>
 
                       <div className="fs-stat-pills">
                         <div className="fs-stat-pill">
@@ -1710,36 +2056,54 @@ export function FishingShop({
                         </div>
                       </div>
 
+                      {bobberOrigin === 'shell' && !isOwned && shellEntry && (
+                        <div className="fs-shell-bar-thin" title={`Đã tích ${fmt(Math.min(shells, shellEntry.costShells))}/${fmt(shellEntry.costShells)} Sò (${shellPct}%)`}>
+                          <i className={canExchange ? 'ready' : ''} style={{ width: `${shellPct}%` }} />
+                        </div>
+                      )}
+
                       <div className="fs-card-foot">
                         {isEquipped ? (
                           <button type="button" className="fs-act active" disabled>
                             ✓ Đang dùng
                           </button>
                         ) : isOwned ? (
-                          <button type="button" className="fs-act primary" onClick={() => handleBobberAction(b.id, true)}>
+                          <button type="button" className="fs-act primary" onClick={() => pickBobber(b.id)}>
                             Trang bị
                           </button>
-                        ) : (
+                        ) : b.craftOnly ? (
                           <button
                             type="button"
-                            className={`fs-act ${!canAfford ? 'shortfall' : costGems > 0 ? 'gem' : 'gold'}`}
-                            disabled={!canAfford}
-                            title={
-                              canAfford
-                                ? `Mua ${b.name}`
-                                : `Giá ${costGems > 0 ? `💎 ${fmt(costGems)}` : `🪙 ${fmt(costGold)}`}`
-                            }
-                            onClick={() => handleBobberAction(b.id, false)}
+                            className="fs-act gem"
+                            onClick={() => {
+                              sfx.open();
+                              bus.emit('forge_tab', 'forge');
+                            }}
                           >
-                            {!canAfford
-                              ? costGems > 0
-                                ? `Thiếu 💎 ${fmt(shortAmt)}`
-                                : `Thiếu 🪙 ${fmt(shortAmt)}`
-                              : costGems > 0
-                              ? `Mua · 💎 ${fmt(costGems)}`
-                              : costGold > 0
-                              ? `Mua · 🪙 ${fmt(costGold)}`
-                              : 'Nhận miễn phí'}
+                            ⚒️ Qua Lò Rèn Huyền Thoại
+                          </button>
+                        ) : shellEntry ? (
+                          canExchange ? (
+                            <button
+                              type="button"
+                              className="fs-act shell-cta"
+                              onClick={() => handleExchangeBobber(b.id)}
+                            >
+                              🐚 Đổi {fmt(shellEntry.costShells)} Sò
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="fs-act shortfall"
+                              disabled
+                              title={`Cần ${fmt(shellEntry.costShells)} Sò Biển — mở Hộp Phao Câu để tích thêm`}
+                            >
+                              Thiếu 🐚 {fmt(shellShort)}
+                            </button>
+                          )
+                        ) : (
+                          <button type="button" className="fs-act excl-btn" onClick={() => jumpToBox('bobber')}>
+                            🎁 Mở Hộp Phao
                           </button>
                         )}
                       </div>
@@ -1751,642 +2115,588 @@ export function FishingShop({
           </div>
         )}
 
-        {/* ---------- TAB 4: 🎁 HỘP QUÀ CẦN ---------- */}
-        {tab === 'box' && (
-          <div className="fs-section">
-            {/* Clean Compact Resonance Bar (0/100) */}
-            <div
-              className={`fs-resonance-card ${resonanceReady ? 'ready' : ''}`}
-              title="Đầy 100 Khí Vận chắc chắn nổ Cần Vĩnh Viễn! Mỗi hộp rơi 🐚 ×1–×5 Sò Biển (Gỗ +1 · Bạc +2 · Hoàng Kim +6 · Thần Thoại +14)."
-            >
-              <div className="fs-res-top">
-                <div className="fs-res-title">
-                  <span className="fs-res-icon">🌟</span>
-                  <b>
-                    Khí Vận Thần Ngư{' '}
-                    <span className="fs-res-num">
-                      {resonance}/{RESONANCE_MAX}
-                    </span>
-                  </b>
-                </div>
-                <button
-                  type="button"
-                  className="fs-res-shell-btn"
-                  onClick={() => {
-                    sfx.click();
-                    setTab('rods');
-                    setOriginFilter('shell');
-                    setRodFilter('all');
-                  }}
-                >
-                  <span>🐚 {fmt(shells)} Sò</span>
-                  <small>Đổi Cần →</small>
-                </button>
+        {/* ---------- TAB 5: 🎁 MỞ HỘP QUÀ (MỤC RIÊNG CHIA 4 KHU RÕ RÀNG CHỐNG MUA NHẦM!) ---------- */}
+        {tab === 'box' && (() => {
+          const activeCat = BOX_CATEGORIES.find((c) => c.id === boxCategory) ?? BOX_CATEGORIES[0];
+          const isGearBox = boxCategory !== 'bait';
+          const activeBoxes: GearBoxDef[] =
+            boxCategory === 'reel'
+              ? REEL_BOXES
+              : boxCategory === 'bobber'
+              ? BOBBER_BOXES
+              : ROD_BOXES.map((b) => ({
+                  id: b.id,
+                  kind: 'rod' as const,
+                  name: b.name,
+                  emoji: b.emoji,
+                  price: b.price,
+                  gems: b.gems,
+                  odds: b.odds,
+                  desc: b.desc,
+                }));
+          const gearNoun =
+            boxCategory === 'reel' ? 'Máy Câu' : boxCategory === 'bobber' ? 'Phao Câu' : 'Cần Câu';
+
+          return (
+            <div className="fs-section">
+              {/* 4 Khu Hộp Quà Tách Biệt Theo Từng Loại Trang Bị */}
+              <div className="fs-box-cat-bar" role="tablist" aria-label="Chọn khu hộp quà theo từng loại trang bị">
+                {BOX_CATEGORIES.map((c) => {
+                  const isOn = boxCategory === c.id;
+                  const subText =
+                    c.id === 'rod'
+                      ? `${ownedRods.size}/${rodList.length} mẫu`
+                      : c.id === 'reel'
+                      ? `${ownedReels.size}/${REELS.length} mẫu`
+                      : c.id === 'bobber'
+                      ? `${ownedBobbers.size}/${BOBBERS.length} mẫu`
+                      : `🪙${fmt(BAIT_BOX.price)}/tráp`;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isOn}
+                      className={`fs-box-cat-btn ${isOn ? 'on' : ''}`}
+                      style={{ ['--cat-c' as string]: c.accent }}
+                      onClick={() => {
+                        sfx.click();
+                        setBoxCategory(c.id);
+                      }}
+                    >
+                      <span className="fs-box-cat-ico">{c.icon}</span>
+                      <div className="fs-box-cat-txt">
+                        <b>{c.label}</b>
+                        <small>{subText}</small>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="fs-res-bar-wrap" role="progressbar" aria-valuenow={resonance} aria-valuemin={0} aria-valuemax={RESONANCE_MAX}>
-                <div className="fs-res-bar-fill" style={{ width: `${Math.min(100, (resonance / RESONANCE_MAX) * 100)}%` }} />
-                <span className="fs-res-bar-label">
-                  {resonanceReady
-                    ? '✨ ĐẦY 100% — NỔ CẦN VĨNH VIỄN!'
-                    : `Còn ${RESONANCE_MAX - resonance} Khí Vận`}
-                </span>
-              </div>
-            </div>
-
-            {/* Spacious 2x2 Gacha Box Showcase */}
-            <div className="fs-box-showcase">
-              {ROD_BOXES.map((b) => {
-                const cfg = getRodShellBoxConfig(b.id);
-                const unit = b.gems ?? b.price;
-                const have = b.gems ? g.gems : g.gold;
-                const cur = b.gems ? '💎' : '🪙';
-                const isMythicBox = b.id === 'box_mythic';
-                const showOdds = Boolean(expandedOdds[b.id]);
-                const shellEntries = (Object.entries(cfg.shellWeights) as [string, number][]).map(
-                  ([k, w]) => [Number(k) as ShellDropAmount, w] as const,
-                );
-                const totalWeight = shellEntries.reduce((s, [, w]) => s + w, 0) || 100;
-                const can1 = have >= unit;
-                const can10 = have >= unit * 10;
-
-                return (
-                  <article
-                    key={b.id}
-                    className={`fs-card fs-box-card ${b.gems ? 'vip' : ''} ${isMythicBox ? 'mythic-box' : ''}`}
-                    style={{
-                      ['--rc' as string]: isMythicBox ? '#f43f5e' : b.gems ? '#a855f7' : b.id === 'box_silver' ? '#38bdf8' : '#f59e0b',
-                    }}
-                  >
-                    <div className="fs-card-top">
-                      <span
-                        className="fs-rar"
-                        style={{
-                          color: isMythicBox ? '#fb7185' : b.gems ? '#c084fc' : b.id === 'box_silver' ? '#7dd3fc' : '#fbbf24',
-                          borderColor: isMythicBox ? '#fb718566' : b.gems ? '#c084fc66' : b.id === 'box_silver' ? '#7dd3fc66' : '#fbbf2466',
-                        }}
-                      >
-                        {isMythicBox ? '👑 Tối Thượng' : b.gems ? '💎 Hộp VIP' : b.id === 'box_silver' ? '🥈 Hộp Bạc' : '📦 Hộp Sơ Cấp'}
-                      </span>
-                      <div className="fs-box-badges">
-                        <span className="fs-shell-range-pill">🐚 ×{cfg.shellRange[0]}–{cfg.shellRange[1]}</span>
-                        <span className="fs-res-gain-pill">+{cfg.resonanceGain} 🌟</span>
-                      </div>
-                    </div>
-
-                    <div className="fs-box-mid">
-                      <div className="fs-art fs-box-art">
-                        <img src={chestURL(b.id)} alt={b.name} className="fs-chest-img" />
-                      </div>
-                      <div className="fs-box-copy">
-                        <h4 className="fs-name">{b.name}</h4>
-                        <OddsBar odds={b.odds} />
-                        <button
-                          type="button"
-                          className={`fs-odds-toggle ${showOdds ? 'open' : ''}`}
-                          onClick={() => toggleBoxOdds(b.id)}
-                        >
-                          <span>📊 Tỉ lệ chi tiết</span>
-                          <i>{showOdds ? '▲' : '▼'}</i>
-                        </button>
-                      </div>
-                    </div>
-
-                    {showOdds && (
-                      <div className="fs-odds-drawer">
-                        <div className="fs-odds-group">
-                          <span className="fs-odds-k">🐚 Sò Biển mỗi lượt (Max ×5):</span>
-                          <div className="fs-odds-pills">
-                            {shellEntries.map(([qty, w]) => (
-                              <span key={qty} className={`fs-odds-chip ${qty === 5 ? 'max' : ''}`}>
-                                🐚×{qty} <b>{Math.round((w / totalWeight) * 100)}%</b>
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div className="fs-odds-group">
-                          <span className="fs-odds-k">♾️ Tỉ lệ nổ Cần Vĩnh Viễn trực tiếp:</span>
-                          <div className="fs-odds-pills">
-                            {(Object.entries(cfg.permChanceByRarity) as [RodRarity, number][]).map(([rar, prob]) => (
-                              <span
-                                key={rar}
-                                className="fs-odds-chip perm"
-                                style={{ color: RARITY_COLOR[rar], borderColor: `${RARITY_COLOR[rar]}55` }}
-                              >
-                                {rar} <b>{formatPermRatePct(prob)}</b>
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div className="fs-odds-group">
-                          <span className="fs-odds-k">🌟 Phẩm khi Bùng Nổ Khí Vận (100/100):</span>
-                          <div className="fs-odds-pills">
-                            {(Object.entries(b.odds) as [RodRarity, number][]).map(([rar, prob]) => (
-                              <span key={rar} className="fs-odds-chip" style={{ color: RARITY_COLOR[rar] }}>
-                                {rar} <b>{pct(prob ?? 0)}</b>
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="fs-card-foot">
-                      <div className="fs-box-btn-row">
-                        <button
-                          type="button"
-                          className={`fs-act ${!can1 ? 'shortfall' : isMythicBox ? 'mythic' : b.gems ? 'gem' : 'gold'}`}
-                          disabled={!can1}
-                          title={`Mở 1 hộp (${cur} ${fmt(unit)})`}
-                          onClick={() => open(b.id, 1)}
-                        >
-                          {can1 ? `Mở ×1 · ${cur} ${fmt(unit)}` : `Thiếu ${cur} ${fmt(unit - have)}`}
-                        </button>
-                        <button
-                          type="button"
-                          className={`fs-act ${!can10 ? 'shortfall' : isMythicBox ? 'mythic' : b.gems ? 'gem' : 'gold'}`}
-                          disabled={!can10}
-                          title={`Mở 10 hộp (${cur} ${fmt(unit * 10)})`}
-                          onClick={() => open(b.id, 10)}
-                        >
-                          {can10 ? `Mở ×10 · ${cur} ${fmt(unit * 10)}` : `×10 · ${cur} ${fmt(unit * 10)}`}
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-
-            <div className="fs-dup-strip">
-              <span>♾️ Trùng Cần Vĩnh Viễn hoàn thưởng Sò:</span>
-              <div className="fs-dup-list">
-                {(Object.entries(DUP_PERM_ROD_SHELLS) as [RodRarity, number][]).map(([r, v]) => (
-                  <span key={r} style={{ color: RARITY_COLOR[r] }}>
-                    {r} +{fmt(v)}🐚
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ---------- TAB 5: 🔮 PHÙ PHÉP & VẬT TỔ (UNIFIED SUB-TOGGLE) ---------- */}
-        {tab === 'magic' && (
-          <div className="fs-section">
-            <div className="fs-toolbar">
-              <div className="fs-sub-switch" role="tablist" aria-label="Chọn Phù Phép hoặc Vật Tổ">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={magicSub === 'enchant'}
-                  className={`fs-sub-btn ${magicSub === 'enchant' ? 'on' : ''}`}
-                  onClick={() => {
-                    sfx.click();
-                    setMagicSub('enchant');
-                  }}
-                >
-                  🔮 Bệ Phù Phép <em>🔮{enchantRelics}{cosmicRelics > 0 ? ` · 🌌${cosmicRelics}` : ''}</em>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={magicSub === 'totems'}
-                  className={`fs-sub-btn ${magicSub === 'totems' ? 'on' : ''}`}
-                  onClick={() => {
-                    sfx.click();
-                    setMagicSub('totems');
-                  }}
-                >
-                  🗿 Vật Tổ Thời Tiết {activeTotem && <em className="live">ON</em>}
-                </button>
-              </div>
-            </div>
-
-            {magicSub === 'enchant' ? (
-              <div className="fs-altar-grid">
-                <div className="fs-altar-panel">
-                  <div className="fs-altar-head">
-                    <h3>🔮 Bệ Phù Phép</h3>
-                    <div className="fs-relic-pills">
-                      <span className="fs-relic-pill normal" title="Cổ Vật Phù Phép thường (R → MYTHIC)">
-                        🔮 {enchantRelics}
-                      </span>
-                      <span className="fs-relic-pill cosmic" title="Cổ Vật Vũ Trụ (đảm bảo SR+)">
-                        🌌 {cosmicRelics}
-                      </span>
-                    </div>
+              {/* Biển Nhận Diện Khu Hộp Đang Chọn + Chống Mua Nhầm */}
+              <div className="fs-box-zone-banner" style={{ ['--cat-c' as string]: activeCat.accent }}>
+                <div className="fs-box-zone-top">
+                  <div className="fs-box-zone-head">
+                    <span className="fs-box-zone-pill">{activeCat.tag}</span>
+                    <h3>{activeCat.icon} Khu {activeCat.label}</h3>
+                    <p>{activeCat.warning}</p>
                   </div>
-
-                  <div className="fs-rod-picker" aria-label="Chọn cần câu để phù phép">
-                    {ownedRodList.map((r) => {
-                      const encId = g.rodEnchants?.[r.id];
-                      const encDef = encId ? ROD_ENCHANT_BY_ID[encId] : null;
-                      const active = selectedEnchantRod.id === r.id;
-                      return (
-                        <button
-                          key={r.id}
-                          type="button"
-                          className={`fs-rod-pick-chip ${active ? 'on' : ''}`}
-                          style={{ borderColor: active ? RARITY_COLOR[r.rarity] : undefined }}
-                          onClick={() => {
-                            sfx.click();
-                            setEnchantRodId(r.id);
-                          }}
-                        >
-                          <span>{r.emoji}</span>
-                          <span className="fs-rod-pick-name">{r.name}</span>
-                          {g.fishingGear.rod === r.id && <em className="fs-rod-pick-eq">Đang cầm</em>}
-                          {encDef && (
-                            <span className="fs-rod-pick-enc" style={{ color: encDef.color }}>
-                              {encDef.emoji}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div
-                    className={`fs-altar-stage ${enchantSpinning ? 'is-rolling' : ''}`}
-                    style={{
-                      borderColor: selectedRodEnchantDef
-                        ? `${selectedRodEnchantDef.color}88`
-                        : `${RARITY_COLOR[selectedEnchantRod.rarity]}55`,
-                    }}
-                  >
-                    <EnchantAltarArt
-                      color={selectedRodEnchantDef?.color ?? RARITY_COLOR[selectedEnchantRod.rarity]}
-                      secondary={selectedRodEnchantDef ? '#38bdf8' : '#c084fc'}
-                      size={220}
-                      spinning={enchantSpinning}
-                    />
-                    <div className="fs-altar-rod-wrap">
-                      <RodVisual
-                        rodId={selectedEnchantRod.id}
-                        rarity={selectedEnchantRod.rarity}
-                        reelId={tackle.reel.id}
-                        width={176}
-                        height={90}
-                        animated
+                  {isGearBox && (
+                    <label className="fs-fast-toggle" title="Tắt hỏi xác nhận khi mở 1 hộp bằng Vàng (Hộp Kim Cương và Mở ×10 luôn hỏi xác nhận để chống bấm nhầm)">
+                      <input
+                        type="checkbox"
+                        checked={skipGoldConfirm}
+                        onChange={(e) => setSkipGoldConfirm(e.target.checked)}
                       />
-                    </div>
-                    <div className="fs-altar-rod-label">
-                      <b>{selectedEnchantRod.name}</b>
-                      <span style={{ color: RARITY_COLOR[selectedEnchantRod.rarity] }}>
-                        {selectedEnchantRod.rarity}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div
-                    key={enchantFlash?.seq ?? 'steady'}
-                    className={`fs-altar-current ${enchantFlash && enchantFlash.id === selectedRodEnchantId ? 'just-rolled' : ''}`}
-                    title={selectedRodEnchantDef?.desc || 'Dùng Cổ Vật Phù Phép để khắc nội tại cho cây cần này'}
-                    style={
-                      selectedRodEnchantDef
-                        ? {
-                            borderColor: `${selectedRodEnchantDef.color}88`,
-                            background: `radial-gradient(circle at 12% 50%, ${selectedRodEnchantDef.color}24, rgba(15, 23, 42, 0.78) 68%)`,
-                          }
-                        : undefined
-                    }
-                  >
-                    {selectedRodEnchantDef ? (
-                      <>
-                        <div className="fs-altar-cur-top">
-                          <RodEnchantBadge enchantId={selectedRodEnchantDef.id} size="md" showRarity />
-                          {enchantFlash && enchantFlash.id === selectedRodEnchantId && (
-                            <span className="fs-altar-new-tag">✨ MỚI!</span>
-                          )}
-                        </div>
-                        <b className="fs-altar-cur-sum" style={{ color: selectedRodEnchantDef.color }}>
-                          {selectedRodEnchantDef.summary}
-                        </b>
-                      </>
-                    ) : (
-                      <div className="fs-altar-empty">
-                        <b>Chưa phù phép</b>
-                        <p>Dùng 🔮 hoặc 🌌 để khắc 1 nội tại ngẫu nhiên</p>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="fs-altar-ctas">
-                    <button
-                      type="button"
-                      className="fs-altar-btn normal"
-                      disabled={enchantSpinning || enchantRelics < 1}
-                      onClick={() => handleEnchantRod(false)}
-                    >
-                      <span>✨ Phù Phép Cần</span>
-                      <small>{enchantRelics > 0 ? `Dùng 1 🔮 (có ${enchantRelics})` : 'Cần 1 🔮 Cổ Vật'}</small>
-                    </button>
-                    <button
-                      type="button"
-                      className="fs-altar-btn cosmic"
-                      disabled={enchantSpinning || cosmicRelics < 1}
-                      onClick={() => handleEnchantRod(true)}
-                    >
-                      <span>🌌 Phù Phép Vũ Trụ (SR+)</span>
-                      <small>{cosmicRelics > 0 ? `Dùng 1 🌌 (có ${cosmicRelics})` : 'Cần 1 🌌 Vũ Trụ'}</small>
-                    </button>
-                  </div>
-
-                  <div className="fs-relic-shop">
-                    <div className="fs-relic-buy-row">
-                      <div className="fs-relic-buy-info">
-                        <b>🔮 {RELIC_PRICES.normal.name}</b>
-                        <span>R → MYTHIC</span>
-                      </div>
-                      <div className="fs-relic-buy-btns">
-                        <button
-                          type="button"
-                          className={`fs-mini-buy ${g.gold >= RELIC_PRICES.normal.gold ? 'gold' : 'shortfall'}`}
-                          disabled={g.gold < RELIC_PRICES.normal.gold}
-                          onClick={() => handleBuyRelic('normal', 'gold')}
-                        >
-                          {g.gold >= RELIC_PRICES.normal.gold
-                            ? `🪙 ${fmt(RELIC_PRICES.normal.gold)}`
-                            : `Thiếu 🪙 ${fmt(RELIC_PRICES.normal.gold - g.gold)}`}
-                        </button>
-                        <button
-                          type="button"
-                          className={`fs-mini-buy ${shells >= RELIC_PRICES.normal.shells ? 'shell' : 'shortfall'}`}
-                          disabled={shells < RELIC_PRICES.normal.shells}
-                          onClick={() => handleBuyRelic('normal', 'shells')}
-                        >
-                          {shells >= RELIC_PRICES.normal.shells
-                            ? `🐚 ${RELIC_PRICES.normal.shells}`
-                            : `Thiếu 🐚 ${RELIC_PRICES.normal.shells - shells}`}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="fs-relic-buy-row">
-                      <div className="fs-relic-buy-info">
-                        <b>🌌 {RELIC_PRICES.cosmic.name}</b>
-                        <span>Đảm bảo SR+</span>
-                      </div>
-                      <div className="fs-relic-buy-btns">
-                        <button
-                          type="button"
-                          className={`fs-mini-buy ${g.gold >= RELIC_PRICES.cosmic.gold ? 'gold' : 'shortfall'}`}
-                          disabled={g.gold < RELIC_PRICES.cosmic.gold}
-                          onClick={() => handleBuyRelic('cosmic', 'gold')}
-                        >
-                          {g.gold >= RELIC_PRICES.cosmic.gold
-                            ? `🪙 ${fmt(RELIC_PRICES.cosmic.gold)}`
-                            : `Thiếu 🪙 ${fmt(RELIC_PRICES.cosmic.gold - g.gold)}`}
-                        </button>
-                        <button
-                          type="button"
-                          className={`fs-mini-buy ${shells >= RELIC_PRICES.cosmic.shells ? 'shell' : 'shortfall'}`}
-                          disabled={shells < RELIC_PRICES.cosmic.shells}
-                          onClick={() => handleBuyRelic('cosmic', 'shells')}
-                        >
-                          {shells >= RELIC_PRICES.cosmic.shells
-                            ? `🐚 ${RELIC_PRICES.cosmic.shells}`
-                            : `Thiếu 🐚 ${RELIC_PRICES.cosmic.shells - shells}`}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
+                      <span>⚡ Mở nhanh ×1 Vàng</span>
+                    </label>
+                  )}
                 </div>
 
-                {/* Sổ Tay 10 Dòng Phù Phép */}
-                <div className="fs-codex-panel">
-                  <div className="fs-codex-head">
-                    <h4>📜 10 Dòng Phù Phép</h4>
-                    <div className="fs-codex-toggle">
-                      <button
-                        type="button"
-                        className={`fs-pill sm ${!codexCosmicOdds ? 'on' : ''}`}
-                        onClick={() => setCodexCosmicOdds(false)}
-                      >
-                        🔮 Thường
-                      </button>
-                      <button
-                        type="button"
-                        className={`fs-pill sm ${codexCosmicOdds ? 'on' : ''}`}
-                        onClick={() => setCodexCosmicOdds(true)}
-                      >
-                        🌌 Vũ Trụ
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="fs-codex-list">
-                    {ROD_ENCHANTS.map((enc) => {
-                      const rate = codexOdds[enc.id] ?? 0;
-                      const isActive = selectedRodEnchantId === enc.id;
-                      return (
-                        <div
-                          key={enc.id}
-                          className={`fs-codex-row ${isActive ? 'active' : ''} ${rate === 0 ? 'dim' : ''}`}
-                          style={{ borderColor: isActive ? enc.color : undefined }}
-                          title={enc.desc}
-                        >
-                          <div className="fs-codex-left">
-                            <span className="fs-codex-emoji">{enc.emoji}</span>
-                            <div className="fs-codex-copy">
-                              <div className="fs-codex-title">
-                                <b style={{ color: enc.color }}>{enc.name}</b>
-                                <span
-                                  className="fs-codex-rar"
-                                  style={{ color: RARITY_COLOR[enc.rarity], borderColor: `${RARITY_COLOR[enc.rarity]}66` }}
-                                >
-                                  {enc.rarity}
-                                </span>
-                                {isActive && <span className="fs-codex-owned">✓ Đang có</span>}
-                              </div>
-                              <span className="fs-codex-sum">{enc.summary}</span>
-                            </div>
-                          </div>
-                          <span className="fs-codex-rate">{rate > 0 ? `${rate}%` : '—'}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <>
-                {activeTotem && (
-                  <div
-                    className="fs-active-totem-bar"
-                    style={{
-                      borderColor: `${activeTotem.color}99`,
-                      background: `linear-gradient(135deg, ${activeTotem.color}28, rgba(15, 23, 42, 0.82))`,
-                    }}
-                  >
-                    <div className="fs-active-totem-left">
-                      <WeatherTotemBadge totemId={activeTotem.id} remainingMs={activeTotem.remainingMs} />
-                      <span>{activeTotem.summary}</span>
+                {/* Dải xem trước Tuyệt Phẩm MYTHIC trong đúng khu hộp này */}
+                {isGearBox && (
+                  <div className="fs-mythic-preview-strip">
+                    <span className="fs-mp-label">👑 Tuyệt Phẩm MYTHIC Độc Quyền Trong Khu Này:</span>
+                    <div className="fs-mp-items">
+                      {boxCategory === 'rod' &&
+                        mythicRods.map((r) => (
+                          <span key={r.id} className={`fs-mp-chip ${ownedRods.has(r.id) ? 'owned' : ''}`} title={r.name}>
+                            <RodVisual rodId={r.id} rarity="MYTHIC" width={36} height={18} animated={false} />
+                            <b>{r.name.replace(/^Cần\s+/i, '')}</b>
+                            {ownedRods.has(r.id) && <i>✓</i>}
+                          </span>
+                        ))}
+                      {boxCategory === 'reel' &&
+                        mythicReels.map((r) => (
+                          <span key={r.id} className={`fs-mp-chip ${ownedReels.has(r.id) ? 'owned' : ''}`} title={r.name}>
+                            <ReelVisual reelId={r.id} size={22} />
+                            <b>{r.name.replace(/^Máy\s+/i, '')}</b>
+                            {ownedReels.has(r.id) && <i>✓</i>}
+                          </span>
+                        ))}
+                      {boxCategory === 'bobber' &&
+                        mythicGachaBobbers.map((b) => (
+                          <span key={b.id} className={`fs-mp-chip ${ownedBobbers.has(b.id) ? 'owned' : ''}`} title={b.name}>
+                            <BobberVisual bobberId={b.id} size={22} animated={false} />
+                            <b>{b.name.replace(/^Phao\s+/i, '')}</b>
+                            {ownedBobbers.has(b.id) && <i>✓</i>}
+                          </span>
+                        ))}
                     </div>
                   </div>
                 )}
+              </div>
 
-                <div className="fs-totem-grid">
-                  {WEATHER_TOTEMS.map((t) => {
-                    const owned = g.totems?.[t.id] ?? 0;
-                    const isRunning = activeTotem?.id === t.id;
-                    const canGold = g.gold >= t.priceGold;
-                    const canShell = shells >= t.priceShells;
-                    return (
-                      <article
-                        key={t.id}
-                        className={`fs-totem-card ${isRunning ? 'is-running' : ''}`}
-                        style={{ ['--tc' as string]: t.color }}
-                        title={t.desc}
-                      >
-                        <div className="fs-totem-top">
-                          <div className="fs-totem-icon" style={{ boxShadow: `0 0 18px ${t.glow}` }}>
-                            {t.emoji}
-                          </div>
-                          <div className="fs-totem-title-col">
-                            <div className="fs-totem-name-row">
-                              <h4>{t.name}</h4>
-                              {isRunning ? (
-                                <span className="fs-totem-live">
-                                  🟢 {formatEventCountdown(activeTotem.remainingMs)}
-                                </span>
-                              ) : (
-                                <span className={`fs-status ${owned > 0 ? 'owned' : 'unowned'}`}>
-                                  ×{owned}
-                                </span>
-                              )}
+              {isGearBox ? (
+                <>
+                  {/* 4 Hộp Quà Của Khu Đang Chọn (2x2) */}
+                  <div className="fs-box-showcase">
+                    {activeBoxes.map((b) => {
+                      const cfg = getGearShellBoxConfig(b.id);
+                      const unit = b.gems ?? b.price;
+                      const have = b.gems ? g.gems : g.gold;
+                      const cur = b.gems ? '💎' : '🪙';
+                      const isMythicBox = b.id.endsWith('_mythic');
+                      const isSilverBox = b.id.endsWith('_silver');
+                      const showOdds = Boolean(expandedOdds[b.id]);
+                      const shellEntries = (Object.entries(cfg.shellWeights) as [string, number][]).map(
+                        ([k, w]) => [Number(k) as ShellDropAmount, w] as const,
+                      );
+                      const totalWeight = shellEntries.reduce((s, [, w]) => s + w, 0) || 100;
+                      const can1 = have >= unit;
+                      const can10 = have >= unit * 10;
+
+                      return (
+                        <article
+                          key={b.id}
+                          className={`fs-card fs-box-card ${b.gems ? 'vip' : ''} ${isMythicBox ? 'mythic-box' : ''}`}
+                          style={{
+                            ['--rc' as string]: isMythicBox ? '#f43f5e' : b.gems ? '#a855f7' : isSilverBox ? '#38bdf8' : activeCat.accent,
+                          }}
+                        >
+                          <div className="fs-card-top">
+                            <span
+                              className="fs-rar"
+                              style={{
+                                color: isMythicBox ? '#fb7185' : b.gems ? '#c084fc' : isSilverBox ? '#7dd3fc' : '#fbbf24',
+                                borderColor: isMythicBox ? '#fb718566' : b.gems ? '#c084fc66' : isSilverBox ? '#7dd3fc66' : '#fbbf2466',
+                              }}
+                            >
+                              {isMythicBox ? '👑 Tối Thượng' : b.gems ? '💎 Hộp VIP' : isSilverBox ? '🥈 Hộp Bạc' : '📦 Hộp Sơ Cấp'}
+                            </span>
+                            <div className="fs-box-badges">
+                              <span className="fs-box-kind-tag" style={{ borderColor: `${activeCat.accent}66`, color: activeCat.accent }}>
+                                {activeCat.icon} {gearNoun}
+                              </span>
+                              <span className="fs-shell-range-pill">🐚 ×{cfg.shellRange[0]}–{cfg.shellRange[1]}</span>
+                              <span
+                                className="fs-shell-range-pill"
+                                title="Cơ hội rớt kèm Vật phẩm hồi độ bền hiếm (🧰 Keo Sửa / 🧪 Tinh Dầu / 💎 Huyết Tinh) cùng 🐚 Sò Biển!"
+                              >
+                                🧰 {Math.round(GACHA_REPAIR_DROP_BY_TIER[getGachaBoxTier(b.id)].chance * 100)}%
+                              </span>
+                              <span className="fs-res-gain-pill">🎯 {formatPermRatePct(totalDirectGearChance(cfg))}</span>
                             </div>
-                            <b className="fs-totem-sum" style={{ color: t.color }}>
-                              {t.summary}
-                            </b>
+                          </div>
+
+                          <div className="fs-box-mid">
+                            <div className="fs-art fs-box-art">
+                              <img src={chestURL(b.id)} alt={b.name} className="fs-chest-img" />
+                            </div>
+                            <div className="fs-box-copy">
+                              <h4 className="fs-name">{b.name}</h4>
+                              <OddsBar odds={b.odds} />
+                              <button
+                                type="button"
+                                className={`fs-odds-toggle ${showOdds ? 'open' : ''}`}
+                                onClick={() => toggleBoxOdds(b.id)}
+                              >
+                                <span>📊 Tỉ lệ chi tiết</span>
+                                <i>{showOdds ? '▲' : '▼'}</i>
+                              </button>
+                            </div>
+                          </div>
+
+                          {showOdds && (
+                            <div className="fs-odds-drawer">
+                              <div className="fs-odds-group">
+                                <span className="fs-odds-k">🐚 Sò Biển mỗi lượt (Max ×5):</span>
+                                <div className="fs-odds-pills">
+                                  {shellEntries.map(([qty, w]) => (
+                                    <span key={qty} className={`fs-odds-chip ${qty === 5 ? 'max' : ''}`}>
+                                      🐚×{qty} <b>{Math.round((w / totalWeight) * 100)}%</b>
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="fs-odds-group">
+                                <span className="fs-odds-k">🎲 Tỉ lệ nổ {gearNoun} Vĩnh Viễn thuần ngẫu nhiên:</span>
+                                <div className="fs-odds-pills">
+                                  {(Object.entries(cfg.permChanceByRarity) as [RodRarity, number][]).map(([rar, prob]) => (
+                                    <span
+                                      key={rar}
+                                      className="fs-odds-chip perm"
+                                      style={{ color: RARITY_COLOR[rar], borderColor: `${RARITY_COLOR[rar]}55` }}
+                                    >
+                                      {rar} <b>{formatPermRatePct(prob)}</b>
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="fs-card-foot">
+                            <div className="fs-box-btn-row">
+                              <button
+                                type="button"
+                                className={`fs-act ${!can1 ? 'shortfall' : isMythicBox ? 'mythic' : b.gems ? 'gem' : 'gold'}`}
+                                disabled={!can1}
+                                title={`Mở 1 ${b.name} (${cur} ${fmt(unit)})`}
+                                onClick={() => requestOpenBox(b.kind, b, 1)}
+                              >
+                                {can1 ? `Mở ×1 · ${cur} ${fmt(unit)}` : `Thiếu ${cur} ${fmt(unit - have)}`}
+                              </button>
+                              <button
+                                type="button"
+                                className={`fs-act ${!can10 ? 'shortfall' : isMythicBox ? 'mythic' : b.gems ? 'gem' : 'gold'}`}
+                                disabled={!can10}
+                                title={`Mở 10 ${b.name} (${cur} ${fmt(unit * 10)})`}
+                                onClick={() => requestOpenBox(b.kind, b, 10)}
+                              >
+                                {can10 ? `Mở ×10 · ${cur} ${fmt(unit * 10)}` : `×10 · ${cur} ${fmt(unit * 10)}`}
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+
+                  <div className="fs-dup-strip">
+                    <span>♾️ Trùng {gearNoun} Vĩnh Viễn hoàn thưởng Sò:</span>
+                    <div className="fs-dup-list">
+                      {(Object.entries(DUP_PERM_ROD_SHELLS) as [RodRarity, number][]).map(([r, v]) => (
+                        <span key={r} style={{ color: RARITY_COLOR[r] }}>
+                          {r} +{fmt(v)}🐚
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                /* Khu Riêng: 🪱 TRÁP MỒI BÁCH BẢO */
+                <div className="fs-bait-box-panel">
+                  <div className="fs-bait-box-top">
+                    <div className="fs-bait-box-art">🎁</div>
+                    <div className="fs-bait-box-info">
+                      <h4>Tráp Mồi Bách Bảo ({BAIT_BOX.min}–{BAIT_BOX.max} viên / tráp)</h4>
+                      <p>Mở ngẫu nhiên đủ 10 cấp mồi câu — cơ hội trúng Mồi Kim Thiền, Huyết Tinh Hải Vương và Mồi Long Châu Thần Thoại!</p>
+                    </div>
+                  </div>
+
+                  <div className="fs-bait-odds-grid">
+                    {BAITS.map((bt) => {
+                      const prob = BAIT_BOX.odds[bt.id] ?? 0;
+                      const col = RARITY_COLOR[bt.rarity];
+                      return (
+                        <div key={bt.id} className="fs-bait-odd-item" style={{ borderColor: `${col}44` }}>
+                          <BaitVisual baitId={bt.id} size={28} />
+                          <div className="fs-bait-odd-copy">
+                            <b>{bt.name}</b>
+                            <span style={{ color: col }}>
+                              {bt.rarity} · {(prob * 100).toFixed(prob < 0.01 ? 1 : 0)}%
+                            </span>
                           </div>
                         </div>
+                      );
+                    })}
+                  </div>
 
-                        <div className="fs-totem-actions">
-                          <button
-                            type="button"
-                            className={`fs-mini-buy ${canGold ? 'gold' : 'shortfall'}`}
-                            disabled={!canGold}
-                            onClick={() => handleBuyTotem(t.id, 'gold')}
-                          >
-                            {canGold ? `🪙 ${fmt(t.priceGold)}` : `Thiếu 🪙 ${fmt(t.priceGold - g.gold)}`}
-                          </button>
-                          <button
-                            type="button"
-                            className={`fs-mini-buy ${canShell ? 'shell' : 'shortfall'}`}
-                            disabled={!canShell}
-                            onClick={() => handleBuyTotem(t.id, 'shells')}
-                          >
-                            {canShell ? `🐚 ${t.priceShells}` : `Thiếu 🐚 ${t.priceShells - shells}`}
-                          </button>
-                          <button
-                            type="button"
-                            className="fs-totem-use-btn"
-                            disabled={owned < 1}
-                            onClick={() => handleActivateTotem(t.id)}
-                          >
-                            ⚡ Kích Hoạt (10p)
-                          </button>
-                        </div>
-                      </article>
-                    );
-                  })}
+                  <div className="fs-bait-box-actions">
+                    {[1, 5, 10].map((cnt) => {
+                      const totalCost = BAIT_BOX.price * cnt;
+                      const canAfford = g.gold >= totalCost;
+                      return (
+                        <button
+                          key={cnt}
+                          type="button"
+                          className={`fs-act ${canAfford ? (cnt === 10 ? 'mythic' : 'gold') : 'shortfall'}`}
+                          disabled={!canAfford}
+                          onClick={() => {
+                            act((st) => {
+                              const msg = buyBaitBoxMany(st, cnt);
+                              sfx.buy();
+                              useGame.getState().toast(msg, 'ok');
+                            });
+                            useGame.getState().saveNow();
+                            pushAllDebounced();
+                          }}
+                        >
+                          {canAfford
+                            ? `🎁 Mở ×${cnt} Tráp · 🪙 ${fmt(totalCost)}`
+                            : `×${cnt} · Thiếu 🪙 ${fmt(totalCost - g.gold)}`}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </>
-            )}
-          </div>
-        )}
+              )}
+            </div>
+          );
+        })()}
+
+        {/* ---------- TAB 5: 🔮 PHÙ PHÉP & VẬT TỔ (UNIFIED SUB-TOGGLE) ---------- */}
+        {tab === 'magic' && <EnchantAltarView initialTab={initialTab} onClose={_onClose} />}
       </div>
 
-      {/* ==================== HOẠT CẢNH MỞ HỘP SÒ BIỂN & CẦN VĨNH VIỄN ==================== */}
+      {/* ==================== HỘP THOẠI XÁC NHẬN CHỐNG MUA NHẦM HỘP QUÀ ==================== */}
+      {pendingConfirm && (() => {
+        const catInfo = BOX_CATEGORIES.find((c) => c.id === pendingConfirm.kind) ?? BOX_CATEGORIES[0];
+        const totalCost = pendingConfirm.unitCost * pendingConfirm.count;
+        const curBalance = pendingConfirm.isGems ? g.gems : g.gold;
+        const remain = curBalance - totalCost;
+        const curSym = pendingConfirm.isGems ? '💎' : '🪙';
+        return (
+          <div
+            className="fs-confirm-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Xác nhận mở hộp quà"
+            onClick={() => setPendingConfirm(null)}
+          >
+            <div
+              className="fs-confirm-modal"
+              style={{ ['--cat-c' as string]: catInfo.accent }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="fs-confirm-head">
+                <span className="fs-box-zone-pill">{catInfo.tag}</span>
+                <h3>Xác Nhận Mở Hộp Quà</h3>
+              </div>
+
+              <div className="fs-confirm-body">
+                <div className="fs-confirm-chest">
+                  <img src={chestURL(pendingConfirm.boxId)} alt={pendingConfirm.boxName} />
+                </div>
+                <div className="fs-confirm-copy">
+                  <h4>{pendingConfirm.boxName}</h4>
+                  <span className="fs-confirm-qty">Số lượng: <b>×{pendingConfirm.count} hộp</b></span>
+                  <p className="fs-confirm-warn">{catInfo.warning}</p>
+                </div>
+              </div>
+
+              <div className="fs-confirm-ledger">
+                <div>
+                  <span>Chi phí</span>
+                  <b className={pendingConfirm.isGems ? 'c-sky' : 'c-amber'}>
+                    {curSym} {fmt(totalCost)}
+                  </b>
+                </div>
+                <div>
+                  <span>Hiện có</span>
+                  <b>{curSym} {fmt(curBalance)}</b>
+                </div>
+                <div>
+                  <span>Còn lại sau mở</span>
+                  <b className={remain >= 0 ? 'c-mint' : 'c-amber'}>
+                    {curSym} {fmt(Math.max(0, remain))}
+                  </b>
+                </div>
+              </div>
+
+              <div className="fs-confirm-actions">
+                <button
+                  type="button"
+                  className="fs-act shortfall"
+                  style={{ opacity: 1, cursor: 'pointer' }}
+                  onClick={() => {
+                    sfx.click();
+                    setPendingConfirm(null);
+                  }}
+                >
+                  Hủy bỏ
+                </button>
+                <button
+                  type="button"
+                  className={`fs-act ${pendingConfirm.isGems ? 'mythic' : 'gold'}`}
+                  disabled={remain < 0}
+                  onClick={() => {
+                    const p = pendingConfirm;
+                    setPendingConfirm(null);
+                    executeOpenBox(p.kind, p.boxId, p.count);
+                  }}
+                >
+                  ✓ Xác nhận mở ×{pendingConfirm.count}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ==================== HOẠT CẢNH MỞ HỘP SÒ BIỂN & TRANG BỊ VĨNH VIỄN ==================== */}
       {opening && (
         <BoxOpening
           key={opening.nonce}
+          kind={opening.kind}
           box={opening.box}
           results={opening.results}
           reelId={tackle.reel.id}
           equippedRodId={g.fishingGear.rod}
+          equippedReelId={tackle.reel.id}
+          equippedBobberId={tackle.bobber.id}
           currentShells={shells}
-          currentResonance={resonance}
           gold={g.gold}
           gems={g.gems}
           onClose={() => setOpening(null)}
           onEquipRod={(rodId) => {
             pickRod(rodId);
           }}
+          onEquipReel={(id) => {
+            pickReel(id);
+          }}
+          onEquipBobber={(id) => {
+            pickBobber(id);
+          }}
           onGoShellShop={() => {
+            const k = opening.kind;
             setOpening(null);
             sfx.click();
-            setTab('rods');
-            setOriginFilter('shell');
-            setRodFilter('all');
+            if (k === 'reel') {
+              setTab('reels');
+              setReelOrigin('shell');
+              setReelFilter('all');
+            } else if (k === 'bobber') {
+              setTab('bobbers');
+              setBobberOrigin('shell');
+              setBobberFilter('all');
+            } else {
+              setTab('rods');
+              setOriginFilter('shell');
+              setRodFilter('all');
+            }
           }}
-          onAgain={(n) => open(opening.box, n)}
+          onAgain={(n) => executeOpenBox(opening.kind, opening.box, n)}
         />
       )}
     </div>
   );
 }
 
+export function BaitSupplyShop({ initialTab, onClose }: { initialTab?: string; onClose?: () => void } = {}) {
+  return <FishingShop storefront="bait" initialTab={initialTab} onClose={onClose} />;
+}
+
+export function GachaShellShop({ initialTab, onClose }: { initialTab?: string; onClose?: () => void } = {}) {
+  return <FishingShop storefront="gacha" initialTab={initialTab ?? 'box'} onClose={onClose} />;
+}
+
+export function EnchantAltarShop({ initialTab, onClose }: { initialTab?: string; onClose?: () => void } = {}) {
+  return <EnchantAltarView initialTab={initialTab} onClose={onClose} />;
+}
+
 type Stage = 'shake' | 'burst' | 'reveal';
 
-function BoxOpening({
+function getPermResultMeta(r: BoxResult): {
+  kind: GearBoxKind;
+  id: string;
+  name: string;
+  rarity: RodRarity;
+  desc: string;
+} | null {
+  if (r.kind === 'rod' && r.rod) {
+    return { kind: 'rod', id: r.rod.id, name: r.rod.name, rarity: r.rod.rarity, desc: r.rod.desc };
+  }
+  if (r.kind === 'reel' && r.reel) {
+    return { kind: 'reel', id: r.reel.id, name: r.reel.name, rarity: r.reel.rarity, desc: r.reel.desc };
+  }
+  if (r.kind === 'bobber' && r.bobber) {
+    return { kind: 'bobber', id: r.bobber.id, name: r.bobber.name, rarity: r.bobber.rarity, desc: r.bobber.desc };
+  }
+  return null;
+}
+
+export function BoxOpening({
+  kind,
   box,
   results,
   reelId,
   equippedRodId,
+  equippedReelId,
+  equippedBobberId,
   currentShells,
-  currentResonance,
   gold,
   gems,
   onClose,
   onEquipRod,
+  onEquipReel,
+  onEquipBobber,
   onGoShellShop,
   onAgain,
 }: {
+  kind: GearBoxKind;
   box: string;
   results: BoxResult[];
   reelId?: string;
   equippedRodId: string;
+  equippedReelId: string;
+  equippedBobberId: string;
   currentShells: number;
-  currentResonance: number;
   gold: number;
   gems: number;
   onClose: () => void;
   onEquipRod: (rodId: string) => void;
+  onEquipReel: (reelId: string) => void;
+  onEquipBobber: (bobberId: string) => void;
   onGoShellShop: () => void;
   onAgain: (n: number) => void;
 }) {
   const [stage, setStage] = useState<Stage>('shake');
 
-  const boxDef = useMemo(() => ROD_BOXES.find((b) => b.id === box), [box]);
+  const boxDef = useMemo(() => {
+    if (kind === 'reel') return REEL_BOXES.find((b) => b.id === box);
+    if (kind === 'bobber') return BOBBER_BOXES.find((b) => b.id === box);
+    return ROD_BOXES.find((b) => b.id === box);
+  }, [kind, box]);
+
+  const noun = kind === 'reel' ? 'MÁY CÂU' : kind === 'bobber' ? 'PHAO CÂU' : 'CẦN';
+  const nounTitle = kind === 'reel' ? 'Máy Câu' : kind === 'bobber' ? 'Phao Câu' : 'Cần';
+  const gearIcon = kind === 'reel' ? '⚙️' : kind === 'bobber' ? '🎈' : '🎣';
+
   const unit = boxDef ? boxDef.gems ?? boxDef.price : 0;
   const cur = boxDef?.gems ? '💎' : '🪙';
   const haveMoney = boxDef?.gems ? gems : gold;
 
   const permDrops = useMemo(
-    () => results.filter((r): r is BoxResult & { rod: RodDef } => r.kind === 'rod' && Boolean(r.rod)),
+    () => results.filter((r) => Boolean(getPermResultMeta(r))),
     [results],
   );
   const totalShells = useMemo(() => results.reduce((s, r) => s + (r.shells ?? 0), 0), [results]);
+  const repairDropSummary = useMemo(() => {
+    const map = new Map<string, { emoji: string; shortName: string; name: string; qty: number }>();
+    for (const r of results) {
+      if (!r.repairDrop) continue;
+      const cur = map.get(r.repairDrop.id);
+      if (cur) cur.qty += r.repairDrop.qty;
+      else map.set(r.repairDrop.id, { ...r.repairDrop });
+    }
+    return Array.from(map.values());
+  }, [results]);
   const hasMaxShell = useMemo(() => results.some((r) => r.kind === 'shells' && r.shells >= 5), [results]);
-  const anyFromResonance = useMemo(() => permDrops.some((r) => r.fromResonance), [permDrops]);
 
   const bestPerm = useMemo(() => {
     if (!permDrops.length) return null;
-    return permDrops.reduce((a, b) => (RANK(b.rod.rarity) > RANK(a.rod.rarity) ? b : a));
+    return permDrops.reduce((a, b) => {
+      const ma = getPermResultMeta(a)!;
+      const mb = getPermResultMeta(b)!;
+      return RANK(mb.rarity) > RANK(ma.rarity) ? b : a;
+    });
   }, [permDrops]);
 
-  const auraColor = bestPerm
-    ? RARITY_COLOR[bestPerm.rod.rarity]
+  const bestMeta = bestPerm ? getPermResultMeta(bestPerm) : null;
+
+  const auraColor = bestMeta
+    ? RARITY_COLOR[bestMeta.rarity]
     : hasMaxShell
     ? '#fbbf24'
     : '#38bdf8';
 
   const epic = Boolean(bestPerm) || hasMaxShell;
+
+  const isEquippedMeta = (m: { kind: GearBoxKind; id: string }) => {
+    if (m.kind === 'reel') return equippedReelId === m.id;
+    if (m.kind === 'bobber') return equippedBobberId === m.id;
+    return equippedRodId === m.id;
+  };
+
+  const equipMeta = (m: { kind: GearBoxKind; id: string }) => {
+    if (m.kind === 'reel') onEquipReel(m.id);
+    else if (m.kind === 'bobber') onEquipBobber(m.id);
+    else onEquipRod(m.id);
+  };
 
   useEffect(() => {
     const t1 = window.setTimeout(() => {
@@ -2420,11 +2730,9 @@ function BoxOpening({
       {stage === 'burst' && <div className="gacha-flash" />}
       {stage === 'reveal' && (
         <div className="gacha-result fs-gacha-modal" onClick={(e) => e.stopPropagation()}>
-          {bestPerm ? (
+          {bestPerm && bestMeta ? (
             <div className="gacha-banner fs-perm-banner">
-              {anyFromResonance
-                ? '🌟 BÙNG NỔ KHÍ VẬN · ♾️ CẦN VĨNH VIỄN! 🌟'
-                : `✨ ♾️ NỔ CẦN VĨNH VIỄN ${bestPerm.rod.rarity}! ✨`}
+              {`✨ ♾️ NỔ ${noun} VĨNH VIỄN ${bestMeta.rarity}! ✨`}
             </div>
           ) : hasMaxShell ? (
             <div className="gacha-banner fs-shell-max-banner">✨ 🐚 SÒ BIỂN ×5 MAX! ✨</div>
@@ -2436,51 +2744,64 @@ function BoxOpening({
             </span>
             {permDrops.length > 0 && (
               <span className="fs-gsum-pill perm">
-                ♾️ <b>{permDrops.length} Cần Vĩnh Viễn!</b>
+                ♾️ <b>{permDrops.length} {nounTitle} Vĩnh Viễn!</b>
               </span>
             )}
-            <span className="fs-gsum-pill res">
-              🌟 Khí Vận: <b>{currentResonance}/{RESONANCE_MAX}</b>
-            </span>
+            {repairDropSummary.map((rd) => (
+              <span
+                key={rd.shortName}
+                className="fs-gsum-pill perm"
+                title={`Rớt kèm cùng 🐚 Sò: ${rd.name} ×${rd.qty} — dùng để sửa độ bền tại ⚒️ Xưởng Cần!`}
+              >
+                {rd.emoji} <b>+{rd.qty} {rd.shortName}</b>
+              </span>
+            ))}
             <span className="fs-gsum-pill bank">
               Kho Sò: <b>🐚 {fmt(currentShells)}</b>
             </span>
           </div>
 
-          {results.length > 1 && bestPerm && (
-            <div className="fs-perm-spotlight" style={{ ['--rc' as string]: RARITY_COLOR[bestPerm.rod.rarity] }}>
+          {results.length > 1 && bestPerm && bestMeta && (
+            <div className="fs-perm-spotlight" style={{ ['--rc' as string]: RARITY_COLOR[bestMeta.rarity] }}>
               <div className="fs-spot-art">
-                <RodVisual
-                  rodId={bestPerm.rod.id}
-                  rarity={bestPerm.rod.rarity}
-                  reelId={reelId}
-                  width={176}
-                  height={86}
-                  animated
-                />
+                {bestPerm.kind === 'rod' && bestPerm.rod && (
+                  <RodVisual
+                    rodId={bestPerm.rod.id}
+                    rarity={bestPerm.rod.rarity}
+                    reelId={reelId}
+                    width={176}
+                    height={86}
+                    animated
+                  />
+                )}
+                {bestPerm.kind === 'reel' && bestPerm.reel && (
+                  <ReelVisual reelId={bestPerm.reel.id} size={86} spinning />
+                )}
+                {bestPerm.kind === 'bobber' && bestPerm.bobber && (
+                  <BobberVisual bobberId={bestPerm.bobber.id} size={82} animated />
+                )}
               </div>
               <div className="fs-spot-info">
                 <div className="fs-spot-badges">
-                  <span className="dur-pill perm">♾️ CẦN VĨNH VIỄN!</span>
-                  {bestPerm.fromResonance && <span className="fs-spot-res-tag">🌟 Bùng Nổ Khí Vận</span>}
-                  <span className="fs-rar" style={{ color: RARITY_COLOR[bestPerm.rod.rarity], borderColor: RARITY_COLOR[bestPerm.rod.rarity] }}>
-                    {bestPerm.rod.rarity} · {RARITY_NAME[bestPerm.rod.rarity]}
+                  <span className="dur-pill perm">♾️ {noun} VĨNH VIỄN!</span>
+                  <span className="fs-rar" style={{ color: RARITY_COLOR[bestMeta.rarity], borderColor: RARITY_COLOR[bestMeta.rarity] }}>
+                    {bestMeta.rarity} · {RARITY_NAME[bestMeta.rarity]}
                   </span>
                 </div>
-                <h4>{bestPerm.rod.name}</h4>
+                <h4>{bestMeta.name}</h4>
                 <p>
                   {bestPerm.dup
                     ? `Đã sở hữu Vĩnh Viễn — hoàn thưởng +🐚 ${fmt(bestPerm.shells)} Sò Biển!`
-                    : bestPerm.rod.desc}
+                    : bestMeta.desc}
                 </p>
                 {!bestPerm.dup && (
                   <button
                     type="button"
-                    className={`fs-act ${equippedRodId === bestPerm.rod.id ? 'active' : 'primary'} fs-spot-btn`}
-                    disabled={equippedRodId === bestPerm.rod.id}
-                    onClick={() => onEquipRod(bestPerm.rod.id)}
+                    className={`fs-act ${isEquippedMeta(bestMeta) ? 'active' : 'primary'} fs-spot-btn`}
+                    disabled={isEquippedMeta(bestMeta)}
+                    onClick={() => equipMeta(bestMeta)}
                   >
-                    {equippedRodId === bestPerm.rod.id ? '✓ Đang dùng' : '🎣 Trang bị ngay'}
+                    {isEquippedMeta(bestMeta) ? '✓ Đang dùng' : `${gearIcon} Trang bị ngay`}
                   </button>
                 )}
               </div>
@@ -2498,7 +2819,7 @@ function BoxOpening({
                       using={equippedRodId === results[0].rod.id}
                       reelId={reelId}
                       isPerm
-                      expText={results[0].fromResonance ? '🌟 ♾️ BÙNG NỔ VĨNH VIỄN!' : '♾️ VĨNH VIỄN!'}
+                      expText="♾️ VĨNH VIỄN!"
                       onUse={!results[0].dup ? () => onEquipRod(results[0].rod!.id) : undefined}
                     />
                   </div>
@@ -2506,6 +2827,38 @@ function BoxOpening({
                     {results[0].dup
                       ? `Đã sở hữu Vĩnh Viễn — hoàn thưởng +🐚 ${fmt(results[0].shells)} Sò Biển!`
                       : `✨ ♾️ Cần Vĩnh Viễn! ${results[0].rod.desc}`}
+                  </p>
+                </>
+              ) : results[0].kind === 'reel' && results[0].reel ? (
+                <>
+                  <div className="flip-in">
+                    <ReelCard
+                      reel={results[0].reel}
+                      using={equippedReelId === results[0].reel.id}
+                      expText="♾️ VĨNH VIỄN!"
+                      onUse={!results[0].dup ? () => onEquipReel(results[0].reel!.id) : undefined}
+                    />
+                  </div>
+                  <p className={results[0].dup ? 'muted' : 'next'}>
+                    {results[0].dup
+                      ? `Đã sở hữu Vĩnh Viễn — hoàn thưởng +🐚 ${fmt(results[0].shells)} Sò Biển!`
+                      : `✨ ♾️ Máy Câu Vĩnh Viễn! ${results[0].reel.desc}`}
+                  </p>
+                </>
+              ) : results[0].kind === 'bobber' && results[0].bobber ? (
+                <>
+                  <div className="flip-in">
+                    <BobberCard
+                      bobber={results[0].bobber}
+                      using={equippedBobberId === results[0].bobber.id}
+                      expText="♾️ VĨNH VIỄN!"
+                      onUse={!results[0].dup ? () => onEquipBobber(results[0].bobber!.id) : undefined}
+                    />
+                  </div>
+                  <p className={results[0].dup ? 'muted' : 'next'}>
+                    {results[0].dup
+                      ? `Đã sở hữu Vĩnh Viễn — hoàn thưởng +🐚 ${fmt(results[0].shells)} Sò Biển!`
+                      : `✨ ♾️ Phao Câu Vĩnh Viễn! ${results[0].bobber.desc}`}
                   </p>
                 </>
               ) : (
@@ -2518,15 +2871,27 @@ function BoxOpening({
                       </div>
                       <PearlShellArt amount={results[0].shells} size={86} />
                       <b className="fs-gsc-qty">+{results[0].shells} Sò</b>
+                      {results[0].repairDrop && (
+                        <span
+                          className="fs-gsc-max"
+                          style={{ marginTop: 4 }}
+                          title={`Vật phẩm hồi độ bền hiếm: ${results[0].repairDrop.name}`}
+                        >
+                          🎁 Kèm {results[0].repairDrop.emoji} ×{results[0].repairDrop.qty} {results[0].repairDrop.shortName}!
+                        </span>
+                      )}
                       <small className="fs-gsc-sub">
                         {results[0].shells >= 5
                           ? 'Cực phẩm Sò Ngọc Trai — chạm trần ×5!'
-                          : 'Tích lũy đổi 16 mẫu Cần Vĩnh Viễn tuyển chọn'}
+                          : `Tích lũy đổi ${nounTitle} Vĩnh Viễn tuyển chọn`}
                       </small>
                     </div>
                   </div>
                   <p className="next">
-                    Đã cộng +🐚 {results[0].shells} Sò Biển · 🌟 Khí Vận {currentResonance}/{RESONANCE_MAX}
+                    Đã cộng +🐚 {results[0].shells} Sò Biển
+                    {results[0].repairDrop
+                      ? ` · 🎁 Rớt kèm ${results[0].repairDrop.emoji} ${results[0].repairDrop.name} ×${results[0].repairDrop.qty}!`
+                      : ''}
                   </p>
                 </>
               )}
@@ -2546,7 +2911,21 @@ function BoxOpening({
                         expText="♾️ VĨNH VIỄN!"
                       />
                       <small className={r.dup ? 'muted' : 'next'}>
-                        {r.dup ? `Trùng +🐚${fmt(r.shells)}` : r.fromResonance ? '🌟 Khí Vận!' : '♾️ MỚI!'}
+                        {r.dup ? `Trùng +🐚${fmt(r.shells)}` : '♾️ MỚI!'}
+                      </small>
+                    </>
+                  ) : r.kind === 'reel' && r.reel ? (
+                    <>
+                      <ReelCard reel={r.reel} small expText="♾️ VĨNH VIỄN!" />
+                      <small className={r.dup ? 'muted' : 'next'}>
+                        {r.dup ? `Trùng +🐚${fmt(r.shells)}` : '♾️ MỚI!'}
+                      </small>
+                    </>
+                  ) : r.kind === 'bobber' && r.bobber ? (
+                    <>
+                      <BobberCard bobber={r.bobber} small expText="♾️ VĨNH VIỄN!" />
+                      <small className={r.dup ? 'muted' : 'next'}>
+                        {r.dup ? `Trùng +🐚${fmt(r.shells)}` : '♾️ MỚI!'}
                       </small>
                     </>
                   ) : (
@@ -2556,8 +2935,12 @@ function BoxOpening({
                         <PearlShellArt amount={r.shells} size={46} />
                         <b className="fs-gsc-qty-mini">🐚 ×{r.shells}</b>
                       </div>
-                      <small className={r.shells >= 5 ? 'fs-max-label' : 'fs-shell-label'}>
-                        {r.shells >= 5 ? '✨ Tối đa ×5!' : `+${r.shells} Sò`}
+                      <small className={r.repairDrop || r.shells >= 5 ? 'fs-max-label' : 'fs-shell-label'}>
+                        {r.repairDrop
+                          ? `+${r.shells} Sò · ${r.repairDrop.emoji}×${r.repairDrop.qty}`
+                          : r.shells >= 5
+                            ? '✨ Tối đa ×5!'
+                            : `+${r.shells} Sò`}
                       </small>
                     </>
                   )}
@@ -2584,7 +2967,7 @@ function BoxOpening({
               Mở ×10 ({fmt(unit * 10)} {cur})
             </button>
             <button type="button" className="btn purple" onClick={onGoShellShop}>
-              🐚 Đổi Sò ({fmt(currentShells)})
+              🐚 Đổi {nounTitle} ({fmt(currentShells)})
             </button>
             <button type="button" className="btn ghost" onClick={onClose}>
               Xong
@@ -2807,10 +3190,10 @@ const FISHING_SHOP_CSS = `
   text-overflow: ellipsis;
 }
 
-/* 3. 5 Clear Segmented Category Tabs */
+/* 3. 6 Clear Separated Category Tabs */
 .fs-tabs {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 5px;
   padding: 4px;
   border-radius: 14px;
@@ -2821,17 +3204,27 @@ const FISHING_SHOP_CSS = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 9px 10px;
+  gap: 5px;
+  padding: 9px 8px;
   border-radius: 10px;
   border: 1px solid transparent;
   background: transparent;
   color: #94a3b8;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 800;
   cursor: pointer;
   white-space: nowrap;
   transition: all 0.15s ease;
+}
+.fs-tab.is-box-tab:not(.on) {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.08);
+  border-color: rgba(251, 191, 36, 0.24);
+}
+.fs-tab.is-box-tab.on {
+  background: linear-gradient(135deg, #f59e0b, #ec4899);
+  border-color: rgba(254, 240, 138, 0.55);
+  box-shadow: 0 4px 16px rgba(245, 158, 11, 0.35);
 }
 .fs-tab:hover:not(.on) {
   color: #f8fafc;
@@ -3065,6 +3458,7 @@ const FISHING_SHOP_CSS = `
 .fs-status.shell-tag { background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(125, 211, 252, 0.46); color: #e0f2fe; }
 .fs-status.shell-ready { background: rgba(16, 185, 129, 0.24); border: 1px solid rgba(52, 211, 153, 0.6); color: #6ee7b7; }
 .fs-status.excl-tag { background: rgba(244, 63, 94, 0.18); border: 1px solid rgba(251, 113, 133, 0.48); color: #fda4af; }
+.fs-status.forge-tag { background: rgba(245, 158, 11, 0.2); border: 1px solid rgba(251, 191, 36, 0.54); color: #fde68a; }
 .fs-status.unowned { background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12); color: #94a3b8; }
 
 .fs-art {
@@ -3670,6 +4064,60 @@ const FISHING_SHOP_CSS = `
 .fs-altar-cur-desc { margin: 0; font-size: 11.5px; color: #cbd5e1; line-height: 1.4; }
 .fs-altar-empty b { font-size: 13px; color: #e2e8f0; }
 .fs-altar-empty p { margin: 3px 0 0; font-size: 11.5px; color: #94a3b8; line-height: 1.4; }
+.fs-rod-pick-cap {
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #cbd5e1;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.fs-rod-pick-cap.locked {
+  color: #fde68a;
+  background: rgba(180, 83, 9, 0.32);
+  border-color: rgba(251, 191, 36, 0.5);
+}
+.fs-altar-limit-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 11px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+  background: rgba(15, 23, 42, 0.62);
+  border: 1px solid rgba(192, 132, 252, 0.3);
+}
+.fs-altar-limit-bar.is-locked {
+  color: #fef3c7;
+  background: rgba(120, 53, 15, 0.34);
+  border-color: rgba(251, 191, 36, 0.52);
+}
+.fs-altar-tier-cap { font-size: 11px; color: #94a3b8; }
+.fs-altar-locked-banner {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(120, 53, 15, 0.42), rgba(30, 41, 59, 0.8));
+  border: 1.5px solid rgba(251, 191, 36, 0.55);
+  color: #fef3c7;
+  font-size: 12px;
+}
+.fs-altar-locked-banner b { display: block; font-size: 12.5px; color: #fde68a; }
+.fs-altar-locked-banner p { margin: 4px 0 0; font-size: 11px; color: #e2e8f0; line-height: 1.45; }
+.fs-codex-lock {
+  font-size: 10px;
+  font-weight: 800;
+  color: #fbbf24;
+  background: rgba(120, 53, 15, 0.34);
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  padding: 2px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
 .fs-altar-ctas { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .fs-altar-btn {
   display: flex;
@@ -3957,7 +4405,14 @@ const FISHING_SHOP_CSS = `
 }
 
 /* Gacha Reveal Modal */
-.fs-gacha-modal { max-width: 720px; width: 100%; max-height: 92vh; overflow-y: auto; }
+.fs-gacha-modal {
+  max-width: min(720px, calc(100vw - 20px));
+  width: 100%;
+  max-height: calc(92dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
 .fs-perm-banner { color: #fef08a; text-align: center; font-size: clamp(19px, 4vw, 30px); }
 .fs-shell-max-banner { color: #fde047; text-align: center; font-size: clamp(18px, 3.6vw, 26px); }
 .fs-gacha-summary { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
@@ -4047,8 +4502,304 @@ const FISHING_SHOP_CSS = `
 .fs-gacha-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .fs-shell-svg.max { filter: drop-shadow(0 0 10px rgba(253, 224, 71, 0.7)); }
 
+/* Dedicated 4-Category Box Hub + Anti-Misclick UI */
+.fs-box-cat-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.fs-box-cat-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  text-align: left;
+  cursor: pointer;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1.5px solid color-mix(in srgb, var(--cat-c, #38bdf8) 28%, rgba(255, 255, 255, 0.1));
+  color: #cbd5e1;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.fs-box-cat-btn:hover:not(.on) {
+  transform: translateY(-1px);
+  color: #ffffff;
+  border-color: color-mix(in srgb, var(--cat-c, #38bdf8) 65%, #ffffff);
+  background: rgba(30, 41, 59, 0.85);
+}
+.fs-box-cat-btn.on {
+  color: #ffffff;
+  border-color: var(--cat-c, #38bdf8);
+  background:
+    radial-gradient(circle at 18% 50%, color-mix(in srgb, var(--cat-c, #38bdf8) 28%, transparent), transparent 68%),
+    rgba(15, 23, 42, 0.92);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--cat-c, #38bdf8) 32%, transparent);
+}
+.fs-box-cat-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  font-size: 19px;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--cat-c, #38bdf8) 18%, rgba(2, 6, 23, 0.72));
+  border: 1px solid color-mix(in srgb, var(--cat-c, #38bdf8) 45%, transparent);
+}
+.fs-box-cat-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.fs-box-cat-txt b {
+  font-size: 12.8px;
+  font-weight: 900;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fs-box-cat-txt small {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+.fs-box-cat-btn.on .fs-box-cat-txt small { color: #e2e8f0; }
+
+.fs-box-zone-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 15px;
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 8% 20%, color-mix(in srgb, var(--cat-c, #38bdf8) 22%, transparent), transparent 58%),
+    rgba(15, 23, 42, 0.84);
+  border: 1.5px solid color-mix(in srgb, var(--cat-c, #38bdf8) 58%, rgba(255, 255, 255, 0.14));
+}
+.fs-box-zone-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.fs-box-zone-head { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 240px; }
+.fs-box-zone-pill {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 2.5px 10px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  background: color-mix(in srgb, var(--cat-c, #38bdf8) 22%, rgba(2, 6, 23, 0.72));
+  border: 1px solid var(--cat-c, #38bdf8);
+  color: #ffffff;
+}
+.fs-box-zone-head h3 { margin: 2px 0 0; font-size: 15.5px; font-weight: 900; color: #fffbeb; }
+.fs-box-zone-head p { margin: 0; font-size: 12px; color: #e2e8f0; line-height: 1.4; }
+.fs-fast-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #cbd5e1;
+  font-size: 11.2px;
+  font-weight: 700;
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+}
+.fs-fast-toggle input { accent-color: #fbbf24; cursor: pointer; }
+.fs-mythic-preview-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+.fs-mp-label {
+  font-size: 10.8px;
+  font-weight: 800;
+  color: #fda4af;
+  letter-spacing: 0.02em;
+}
+.fs-mp-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.fs-mp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px 3px 5px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.66);
+  border: 1px solid rgba(255, 0, 127, 0.42);
+  color: #fce7f3;
+  font-size: 11px;
+  font-weight: 700;
+}
+.fs-mp-chip.owned {
+  border-color: rgba(52, 211, 153, 0.65);
+  color: #a7f3d0;
+}
+.fs-mp-chip i {
+  font-style: normal;
+  font-weight: 900;
+  color: #34d399;
+}
+.fs-box-kind-tag {
+  font-size: 10px;
+  font-weight: 900;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.65);
+  border: 1px solid;
+  white-space: nowrap;
+}
+
+/* Bait Mystery Box Dedicated Panel */
+.fs-bait-box-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 18px;
+  background:
+    radial-gradient(circle at 12% 15%, rgba(52, 211, 153, 0.16), transparent 55%),
+    rgba(17, 26, 46, 0.84);
+  border: 1.5px solid rgba(52, 211, 153, 0.42);
+}
+.fs-bait-box-top { display: flex; align-items: center; gap: 14px; }
+.fs-bait-box-art {
+  width: 60px;
+  height: 60px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  font-size: 32px;
+  flex-shrink: 0;
+  background: rgba(2, 6, 23, 0.62);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
+.fs-bait-box-info h4 { margin: 0; font-size: 16px; font-weight: 900; color: #fffbeb; }
+.fs-bait-box-info p { margin: 4px 0 0; font-size: 12.2px; color: #cbd5e1; line-height: 1.45; }
+.fs-bait-odds-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 8px;
+}
+.fs-bait-odd-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 11px;
+  background: rgba(2, 6, 23, 0.56);
+  border: 1px solid;
+}
+.fs-bait-odd-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.fs-bait-odd-copy b {
+  font-size: 11.5px;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fs-bait-odd-copy span { font-size: 10.5px; font-weight: 800; }
+.fs-bait-box-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* Anti-Misclick Box Confirm Modal */
+.fs-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(2, 6, 23, 0.78);
+  backdrop-filter: blur(5px);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+.fs-confirm-modal {
+  width: min(440px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  border-radius: 20px;
+  background:
+    radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--cat-c, #38bdf8) 24%, transparent), transparent 62%),
+    linear-gradient(175deg, #111c33, #070d1c 88%);
+  border: 2px solid color-mix(in srgb, var(--cat-c, #38bdf8) 72%, rgba(255, 255, 255, 0.25));
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
+}
+.fs-confirm-head { display: flex; flex-direction: column; gap: 6px; }
+.fs-confirm-head h3 { margin: 0; font-size: 17px; font-weight: 900; color: #fffbeb; }
+.fs-confirm-body { display: flex; align-items: center; gap: 14px; }
+.fs-confirm-chest {
+  width: 78px;
+  height: 78px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: rgba(2, 6, 23, 0.65);
+  border: 1px solid color-mix(in srgb, var(--cat-c, #38bdf8) 45%, rgba(255, 255, 255, 0.12));
+}
+.fs-confirm-chest img { width: 60px; height: 60px; image-rendering: pixelated; object-fit: contain; }
+.fs-confirm-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.fs-confirm-copy h4 { margin: 0; font-size: 15px; font-weight: 900; color: #ffffff; }
+.fs-confirm-qty { font-size: 12.2px; color: #cbd5e1; }
+.fs-confirm-qty b { color: #fde047; }
+.fs-confirm-warn {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: #fde68a;
+  line-height: 1.4;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+}
+.fs-confirm-ledger {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  background: rgba(2, 6, 23, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.fs-confirm-ledger > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+}
+.fs-confirm-ledger span { font-size: 10.5px; color: #94a3b8; font-weight: 700; }
+.fs-confirm-ledger b { font-size: 13px; font-weight: 900; font-variant-numeric: tabular-nums; color: #f8fafc; }
+.fs-confirm-actions {
+  display: grid;
+  grid-template-columns: 0.85fr 1.35fr;
+  gap: 10px;
+}
+
 /* Responsive Overrides */
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   .fs-tabs {
     display: flex;
     overflow-x: auto;
@@ -4058,11 +4809,13 @@ const FISHING_SHOP_CSS = `
   }
   .fs-tabs::-webkit-scrollbar { display: none; }
   .fs-tab { flex: 0 0 auto; white-space: nowrap; min-height: 36px; }
+  .fs-box-cat-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fs-supply-grid { grid-template-columns: 1fr; }
   .fs-box-showcase { grid-template-columns: 1fr; }
   .fs-altar-grid { grid-template-columns: 1fr; }
   .fs-totem-grid { grid-template-columns: 1fr; }
   .fs-trap-tiers { grid-template-columns: 1fr; }
+  .fs-bait-box-actions { grid-template-columns: 1fr; }
 }
 @media (max-width: 700px) {
   .fs-loadout { grid-template-columns: 1fr; }
@@ -4083,7 +4836,7 @@ const FISHING_SHOP_CSS = `
 }
 @media (max-width: 520px) {
   .fs-box-mid { flex-direction: column; align-items: stretch; }
-  .fs-gacha-modal { padding: 12px 10px; max-height: 92dvh; }
+  .fs-gacha-modal { padding: 12px 10px; max-height: calc(92dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
   .fs-gacha-shell-card.mini { width: 100%; min-width: 0; min-height: 92px; }
   .fs-gacha-shell-card.single { width: min(224px, 100%); }
   .fs-spot-art { width: min(168px, 100%); }
@@ -4092,6 +4845,123 @@ const FISHING_SHOP_CSS = `
 @media (max-height: 500px) {
   .fs-hero { padding: 10px 12px; }
   .fs-codex-list { max-height: 200px; }
-  .fs-gacha-modal { max-height: calc(100dvh - 14px); padding: 10px 12px; }
+  .fs-gacha-modal { max-height: calc(92dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); padding: 10px 12px; }
 }
+
+/* ==================== SPECIALIZED STOREFRONT THEMES & BAIT SHELF ==================== */
+.fs-header.sf-bait {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.18), rgba(15, 23, 42, 0.92) 55%, rgba(245, 158, 11, 0.14));
+  border-color: rgba(52, 211, 153, 0.36);
+}
+.fs-header.sf-gacha {
+  background: linear-gradient(135deg, rgba(147, 51, 234, 0.24), rgba(15, 23, 42, 0.92) 52%, rgba(250, 204, 21, 0.2));
+  border-color: rgba(250, 204, 21, 0.42);
+}
+.fs-header.sf-enchant {
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.26), rgba(15, 23, 42, 0.94) 55%, rgba(56, 189, 248, 0.18));
+  border-color: rgba(168, 85, 247, 0.45);
+}
+.fs-sf-emblem {
+  width: 44px; height: 44px; border-radius: 13px; flex-shrink: 0;
+  display: grid; place-items: center; font-size: 22px;
+  border: 1.5px solid rgba(250, 204, 21, 0.48);
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.34), rgba(245, 158, 11, 0.22));
+  box-shadow: 0 4px 14px rgba(147, 51, 234, 0.28);
+}
+.fs-sf-emblem.sf-enchant {
+  border-color: rgba(192, 132, 252, 0.56);
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.38), rgba(56, 189, 248, 0.24));
+  box-shadow: 0 4px 16px rgba(99, 102, 241, 0.34);
+}
+.fs-sf-eyebrow {
+  display: block; font-size: 9.8px; font-weight: 900; letter-spacing: 0.08em;
+  color: #93c5fd; margin-bottom: 1px;
+}
+.fs-header.sf-bait .fs-sf-eyebrow { color: #6ee7b7; }
+.fs-header.sf-gacha .fs-sf-eyebrow { color: #fde047; }
+.fs-header.sf-enchant .fs-sf-eyebrow { color: #d8b4fe; }
+.fs-tabs.is-gacha-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
+/* Bait Shop — Pack Selector & Horizontal Supply Shelf */
+.fs-bait-pack-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 11px 14px; border-radius: 14px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(15, 23, 42, 0.85));
+  border: 1px solid rgba(52, 211, 153, 0.32);
+}
+.fs-pack-copy { display: flex; flex-direction: column; gap: 2px; }
+.fs-pack-copy b { font-size: 13.2px; font-weight: 900; color: #ecfdf5; }
+.fs-pack-copy small { font-size: 11.2px; color: #94a3b8; }
+.fs-pack-seg { display: flex; gap: 7px; flex-wrap: wrap; }
+.fs-pack-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+  padding: 7px 14px; border-radius: 11px; cursor: pointer;
+  border: 1.5px solid rgba(148, 163, 184, 0.26); background: rgba(15, 23, 42, 0.78);
+  color: #cbd5e1; transition: all 0.14s ease;
+}
+.fs-pack-btn b { font-size: 12px; font-weight: 900; }
+.fs-pack-btn span { font-size: 10px; opacity: 0.78; }
+.fs-pack-btn:hover { border-color: rgba(52, 211, 153, 0.55); color: #f8fafc; }
+.fs-pack-btn.on {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.3), rgba(20, 184, 166, 0.24));
+  border-color: #34d399; color: #ecfdf5;
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.24);
+}
+.fs-bait-shelf {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+@media (max-width: 820px) {
+  .fs-bait-shelf { grid-template-columns: 1fr; }
+}
+.fs-shelf-row {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(15, 25, 46, 0.88), rgba(9, 15, 30, 0.94));
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-left: 3px solid var(--rc, #38bdf8);
+  transition: transform 0.13s ease, border-color 0.13s ease;
+}
+.fs-shelf-row:hover { transform: translateY(-1px); border-color: rgba(125, 211, 252, 0.42); }
+.fs-shelf-art {
+  width: 58px; height: 58px; border-radius: 12px;
+  display: grid; place-items: center;
+  background: radial-gradient(circle at 50% 45%, rgba(56, 189, 248, 0.14), rgba(2, 6, 23, 0.58));
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+.fs-shelf-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.fs-shelf-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.fs-shelf-title h4 { margin: 0; font-size: 13px; font-weight: 900; color: #f8fafc; }
+.fs-shelf-desc {
+  margin: 0; font-size: 11px; color: #94a3b8;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.fs-shelf-tags { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; font-weight: 800; }
+.fs-shelf-buy { flex-shrink: 0; }
+.fs-shelf-cta {
+  min-width: 118px; padding: 8px 12px; border-radius: 11px; border: 1px solid;
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+  cursor: pointer; font-variant-numeric: tabular-nums; transition: filter 0.13s ease;
+}
+.fs-shelf-cta b { font-size: 12px; font-weight: 900; }
+.fs-shelf-cta span { font-size: 10.8px; font-weight: 800; opacity: 0.92; }
+.fs-shelf-cta.gold {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(217, 119, 6, 0.34));
+  border-color: rgba(251, 191, 36, 0.58); color: #fef3c7;
+}
+.fs-shelf-cta.gem {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(37, 99, 235, 0.34));
+  border-color: rgba(56, 189, 248, 0.58); color: #e0f2fe;
+}
+.fs-shelf-cta.shortfall {
+  background: rgba(30, 41, 59, 0.6); border-color: rgba(148, 163, 184, 0.24);
+  color: #94a3b8; cursor: not-allowed;
+}
+.fs-shelf-cta:not(:disabled):hover { filter: brightness(1.12); }
+.fs-supply-grid.is-single { grid-template-columns: 1fr; }
 `;

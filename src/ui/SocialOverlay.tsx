@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { TitleBadge } from './TitleBadge';
 import { lookOf, type AvatarLook, type HairStyle } from '../art/avatar';
 import { isPlayableChibiId, type PlayableChibiId } from '../art/chibiSprites';
 import { heroLook } from '../art/heroLook';
-import { ROD_ENCHANT_BY_ID } from '../game/config/enchants';
 import { formatEventCountdown, formatLongCountdown, getTimedMapStatus, isTimedMap } from '../game/config/events';
 import {
   PARTY_MAX_MEMBERS,
@@ -10,10 +10,7 @@ import {
   ROOM_BLESSING_BY_ID,
   getPartyBonusSummary,
 } from '../game/config/phase8Features';
-import { COSMETIC_BY_ID, RARITY_COLOR, ROD_BY_ID, type RodRarity } from '../game/config/shops';
-import { BOBBER_BY_ID, REEL_BY_ID } from '../game/config/tackle';
-import { TIER_COLOR, TITLE_BY_ID } from '../game/config/titles';
-import { buildDuelOpponentFromProfile } from '../game/logic/phase7Events';
+import { TITLE_BY_ID } from '../game/config/titles';
 import {
   buyRoomBlessing,
   getActiveRoomBlessing,
@@ -25,20 +22,16 @@ import { fmt } from '../game/utils';
 import { ONLINE } from '../services/config';
 import {
   acceptPartyInvite,
-  acceptPvpDuelInvite,
   broadcastRoomBlessing,
   claimCurrentPartyChest,
   clearUnreadChat,
   createParty,
   declinePartyInvite,
-  declinePvpDuelInvite,
   inviteToParty,
   leaveParty,
   pushAllDebounced,
   respondFishingInvite,
   sendFishingInvite,
-  sendPlayerInteract,
-  sendPvpDuelInvite,
   sendRoomChat,
   useOnline,
   type FishingInvite,
@@ -48,12 +41,8 @@ import {
 } from '../services/online';
 import {
   acceptFriendRequest,
-  anglerToAvatarLook,
   removeFriend,
-  resolveFriendPresence,
-  selectSocialAlertCount,
   sendFriendRequest,
-  toggleAnglerLike,
   useSocialStore,
   type FriendStatus,
   type PublicAnglerSummary,
@@ -64,7 +53,6 @@ import { MAPS, isMapOpen, type TownMapId } from '../world/map';
 import { sfx } from '../world/sfx';
 import { T } from '../world/textures';
 import { AvatarView } from './AvatarView';
-import { HeroDoll, type DollView } from './HeroDoll';
 import { PlayerInspectModal } from './PlayerInspectModal';
 
 const MAP_META: Record<TownMapId, { icon: string; name: string }> = {
@@ -76,27 +64,7 @@ const MAP_META: Record<TownMapId, { icon: string; name: string }> = {
   starfall_abyss: { icon: '🌠', name: 'Đầm Tinh Vân Sao Băng' },
 };
 
-const RARITY_ORDER: readonly RodRarity[] = ['N', 'R', 'SR', 'SSR', 'UR', 'MYTHIC'];
-
-function IconChatSvg({ size = 14 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-      <path d="M8 9h8M8 13h5" />
-    </svg>
-  );
-}
-
-function IconUsersSvg({ size = 14 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-      <circle cx="9" cy="7" r="4" />
-      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-    </svg>
-  );
-}
+type SocialHubTab = 'chat' | 'online' | 'party' | 'festival';
 
 function normalizeMap(raw?: string | null): TownMapId {
   if (raw === 'coral_island') return 'coral_island';
@@ -109,31 +77,36 @@ function normalizeMap(raw?: string | null): TownMapId {
 
 const appearanceLookCache = new Map<string, AvatarLook>();
 
-function lookFromAppearance(app: OnlinePlayerAppearance): AvatarLook {
-  const key = JSON.stringify(app);
+function lookFromAppearance(app?: Partial<OnlinePlayerAppearance> | null): AvatarLook {
+  const safe = app ?? {};
+  const key = JSON.stringify(safe);
   const cached = appearanceLookCache.get(key);
   if (cached) return cached;
+  if (appearanceLookCache.size >= 64) {
+    const oldest = appearanceLookCache.keys().next().value;
+    if (oldest !== undefined) appearanceLookCache.delete(oldest);
+  }
   const built = lookOf({
-    chibiId: isPlayableChibiId(app.chibiId) ? app.chibiId : 'm_angler',
-    gender: app.gender === 'f' ? 'f' : 'm',
-    skin: app.skin ?? 1,
-    hair: app.hair ?? 0,
-    hairStyle: (app.hairStyle || 'short') as HairStyle,
-    eyes: app.eyes ?? 0,
-    eyeStyle: app.eyeStyle || 'sparkle',
-    cloth: app.cloth ?? 0,
+    chibiId: isPlayableChibiId(safe.chibiId) ? safe.chibiId : 'm_angler',
+    gender: safe.gender === 'f' ? 'f' : 'm',
+    skin: safe.skin ?? 1,
+    hair: safe.hair ?? 0,
+    hairStyle: (safe.hairStyle || 'short') as HairStyle,
+    eyes: safe.eyes ?? 0,
+    eyeStyle: safe.eyeStyle || 'sparkle',
+    cloth: safe.cloth ?? 0,
     armor: null,
     cosmetics: {
-      hat: app.cosmetics?.hat ?? null,
-      top: app.cosmetics?.top ?? null,
-      bottom: app.cosmetics?.bottom ?? null,
-      shoes: app.cosmetics?.shoes ?? null,
-      neck: app.cosmetics?.neck ?? null,
-      ear: app.cosmetics?.ear ?? null,
-      face: app.cosmetics?.face ?? null,
-      back: app.cosmetics?.back ?? null,
-      wings: app.cosmetics?.wings ?? null,
-      pet: app.cosmetics?.pet ?? null,
+      hat: safe.cosmetics?.hat ?? null,
+      top: safe.cosmetics?.top ?? null,
+      bottom: safe.cosmetics?.bottom ?? null,
+      shoes: safe.cosmetics?.shoes ?? null,
+      neck: safe.cosmetics?.neck ?? null,
+      ear: safe.cosmetics?.ear ?? null,
+      face: safe.cosmetics?.face ?? null,
+      back: safe.cosmetics?.back ?? null,
+      wings: safe.cosmetics?.wings ?? null,
+      pet: safe.cosmetics?.pet ?? null,
     },
   });
   if (appearanceLookCache.size > 64) {
@@ -151,22 +124,6 @@ function fmtClockShort(ts: number): string {
   return `${hh}:${mm}`;
 }
 
-function bestAuraFromAppearance(app: OnlinePlayerAppearance): string | null {
-  let bestIdx = -1;
-  let best: RodRarity | null = null;
-  const slots = app.cosmetics ? Object.values(app.cosmetics) : [];
-  for (const id of slots) {
-    const def = id ? COSMETIC_BY_ID[id] : null;
-    if (!def) continue;
-    const idx = RARITY_ORDER.indexOf(def.rarity);
-    if (idx > bestIdx) {
-      bestIdx = idx;
-      best = def.rarity;
-    }
-  }
-  return best && bestIdx >= 2 ? best : null;
-}
-
 /** Hệ thống Giao Lưu Trực Tuyến: Chat Phòng (Enter), Danh Sách Cần Thủ Online (U), Thẻ Hồ Sơ Người Chơi & Thông Báo Cá Khủng */
 export function SocialOverlay() {
   const peers = useOnline((s) => s.peers);
@@ -178,31 +135,70 @@ export function SocialOverlay() {
   const lastCatchAlert = useOnline((s) => s.lastCatchAlert);
   const party = useOnline((s) => s.party);
   const incomingPartyInvite = useOnline((s) => s.incomingPartyInvite);
-  const incomingPvpInvite = useOnline((s) => s.incomingPvpInvite);
 
-  const [chatOpen, setChatOpen] = useState(false);
+  const [hubOpen, setHubOpen] = useState(false);
+  const [hubTab, setHubTab] = useState<SocialHubTab>('chat');
   const [chatInput, setChatInput] = useState('');
-  const [rosterOpen, setRosterOpen] = useState(false);
-  const [rosterTab, setRosterTab] = useState<'room' | 'world' | 'friends'>('room');
-  const [partyPopOpen, setPartyPopOpen] = useState(false);
-  const [festivalPopOpen, setFestivalPopOpen] = useState(false);
-  const [inspectId, setInspectId] = useState<string | null>(null);
+  const [rosterTab, setRosterTab] = useState<'room' | 'world'>('room');
   const [fullInspectTarget, setFullInspectTarget] = useState<{
     userId: string;
     hint?: Partial<PublicAnglerSummary>;
+    livePeer?: OnlinePlayerBroadcast | null;
   } | null>(null);
-  const [inspectDir, setInspectDir] = useState<DollView>('down');
   const [busyFriendId, setBusyFriendId] = useState<string | null>(null);
   const [catchBanner, setCatchBanner] = useState<{ text: string; at: number; rarity?: string } | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
-  const [compactScreen, setCompactScreen] = useState(
-    () => typeof window !== 'undefined' && (window.innerWidth <= 680 || window.innerHeight <= 500),
-  );
+
+  const hubOpenRef = useRef(hubOpen);
+  const hubTabRef = useRef(hubTab);
+  hubOpenRef.current = hubOpen;
+  hubTabRef.current = hubTab;
+
+  const inputRef = useRef<HTMLInputElement>(null);
+  const logRef = useRef<HTMLDivElement>(null);
+  const popoverPanelRef = useRef<HTMLDivElement>(null);
+  const catchTimerRef = useRef<number>();
+  const lastAlertAtRef = useRef<number>(0);
+  const lastInviteIdRef = useRef<string>('');
+
+  const closeHub = () => {
+    inputRef.current?.blur();
+    setHubOpen(false);
+    bus.emit('typing', false);
+  };
+
+  const openHub = (targetTab: SocialHubTab, focusChat = false) => {
+    setFullInspectTarget(null);
+    setHubTab(targetTab);
+    setHubOpen(true);
+    window.dispatchEvent(new CustomEvent('htb:popover-open', { detail: { source: 'social_hub' } }));
+    if (targetTab === 'chat') {
+      clearUnreadChat();
+      if (focusChat) {
+        window.setTimeout(() => inputRef.current?.focus(), 25);
+      }
+    } else {
+      inputRef.current?.blur();
+      bus.emit('typing', false);
+      if (targetTab === 'online') {
+        void useSocialStore.getState().refreshAll({ silent: true });
+      }
+    }
+  };
+
+  const openUnifiedInspect = (
+    userId: string,
+    hint?: Partial<PublicAnglerSummary>,
+    explicitPeer?: OnlinePlayerBroadcast | null,
+  ) => {
+    const livePeer = explicitPeer ?? useOnline.getState().peers.find((p) => p.userId === userId) ?? null;
+    closeHub();
+    setFullInspectTarget({ userId, hint, livePeer });
+  };
 
   const storeFriends = useSocialStore((s) => s.friends);
   const storeIncoming = useSocialStore((s) => s.incoming);
   const storeOutgoing = useSocialStore((s) => s.outgoing);
-  const socialAlertCount = useSocialStore(selectSocialAlertCount);
 
   const friendStatusMap = useMemo(() => {
     const next: Record<string, FriendStatus> = {};
@@ -212,34 +208,18 @@ export function SocialOverlay() {
     return next;
   }, [storeFriends, storeIncoming, storeOutgoing]);
 
-  const onlineFriendsList = useMemo(
-    () =>
-      storeFriends
-        .map((f) => ({ friend: f, presence: resolveFriendPresence(f.userId, peers, worldPlayers) }))
-        .sort((a, b) => Number(b.presence.online) - Number(a.presence.online) || Number(b.friend.isPinned) - Number(a.friend.isPinned)),
-    [storeFriends, peers, worldPlayers],
-  );
-  const onlineFriendsCount = useMemo(
-    () => onlineFriendsList.filter((x) => x.presence.online).length,
-    [onlineFriendsList],
-  );
-
   useEffect(() => {
-    const onResize = () => setCompactScreen(window.innerWidth <= 680 || window.innerHeight <= 500);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  useEffect(() => {
-    document.body.classList.toggle('chat-open', chatOpen);
+    const isChatting = hubOpen && hubTab === 'chat';
+    document.body.classList.toggle('chat-open', isChatting);
+    window.dispatchEvent(new CustomEvent('htb:social-hub-state', { detail: { open: hubOpen } }));
     return () => {
       document.body.classList.remove('chat-open');
     };
-  }, [chatOpen]);
+  }, [hubOpen, hubTab]);
 
   const wasSocialModalRef = useRef(false);
   useEffect(() => {
-    const modalOpen = Boolean(rosterOpen || inspectId || fullInspectTarget);
+    const modalOpen = Boolean(fullInspectTarget);
     if (modalOpen) {
       wasSocialModalRef.current = true;
       bus.emit('pause', true);
@@ -253,13 +233,21 @@ export function SocialOverlay() {
         bus.emit('pause', false);
       }
     }
-  }, [rosterOpen, inspectId, fullInspectTarget]);
+  }, [fullInspectTarget]);
 
-  const inputRef = useRef<HTMLInputElement>(null);
-  const logRef = useRef<HTMLDivElement>(null);
-  const catchTimerRef = useRef<number>();
-  const lastAlertAtRef = useRef<number>(0);
-  const lastInviteIdRef = useRef<string>('');
+  // Bấm bên ngoài popover Phòng → tự đóng gọn, không cản thao tác bản đồ
+  useEffect(() => {
+    if (!hubOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (!t) return;
+      if (popoverPanelRef.current?.contains(t)) return;
+      if (t.closest('[data-social-hub-trigger]')) return;
+      closeHub();
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [hubOpen]);
 
   // Phát âm báo dễ chịu khi nhận được lời mời rủ đi câu mới từ bạn bè
   useEffect(() => {
@@ -280,52 +268,71 @@ export function SocialOverlay() {
     return () => clearTimeout(catchTimerRef.current);
   }, [lastCatchAlert]);
 
-  // Lắng nghe sự kiện mở thẻ người chơi, mở chat, mở danh sách online từ WorldScene & HUD
+  // Lắng nghe nút Phòng trên HUD + sự kiện mở thẻ người chơi, chat, online từ WorldScene & HUD
   useEffect(() => {
     const offInspect = bus.on('inspect_player', (uid) => {
-      setInspectDir('down');
-      setInspectId(uid);
-      if (uid) setRosterOpen(false);
+      if (!uid) {
+        setFullInspectTarget(null);
+        return;
+      }
+      openUnifiedInspect(uid);
     });
     const offChat = bus.on('open_chat', (opts) => {
-      setRosterOpen(false);
-      setInspectId(null);
-      setChatOpen(true);
-      clearUnreadChat();
       if (opts?.prefill) setChatInput(opts.prefill);
-      if (opts?.focus !== false) {
-        window.setTimeout(() => inputRef.current?.focus(), 30);
-      }
+      openHub('chat', opts?.focus !== false);
     });
     const offRoster = bus.on('open_online_list', (val) => {
-      setInspectId(null);
-      setRosterOpen((prev) => (typeof val === 'boolean' ? val : !prev));
+      if (val === false) {
+        if (hubOpenRef.current && hubTabRef.current === 'online') closeHub();
+        return;
+      }
+      if (val === true) {
+        openHub('online', false);
+        return;
+      }
+      if (hubOpenRef.current && hubTabRef.current === 'online') {
+        closeHub();
+      } else {
+        openHub('online', false);
+      }
     });
     const offPanel = bus.on('panel', () => {
-      setRosterOpen(false);
-      setPartyPopOpen(false);
-      setFestivalPopOpen(false);
-      setInspectId(null);
+      closeHub();
       setFullInspectTarget(null);
     });
     const offFriendsTab = bus.on('friends_tab', () => {
-      setRosterOpen(false);
-      setPartyPopOpen(false);
-      setFestivalPopOpen(false);
-      setInspectId(null);
+      closeHub();
       setFullInspectTarget(null);
-      setChatOpen(false);
     });
     const offPhoto = bus.on('photomode', (ev) => {
       if (ev.active) {
-        setRosterOpen(false);
-        setPartyPopOpen(false);
-        setFestivalPopOpen(false);
-        setInspectId(null);
+        closeHub();
         setFullInspectTarget(null);
-        setChatOpen(false);
       }
     });
+    const onPopoverOpen = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source === 'more') {
+        closeHub();
+      }
+    };
+    const onSocialHub = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ tab?: 'toggle' | SocialHubTab }>).detail;
+      const req = detail?.tab ?? 'toggle';
+      if (req === 'toggle') {
+        if (hubOpenRef.current) {
+          closeHub();
+        } else {
+          const nextTab: SocialHubTab =
+            useOnline.getState().unreadChat > 0 ? 'chat' : hubTabRef.current;
+          openHub(nextTab, false);
+        }
+        return;
+      }
+      openHub(req, req === 'chat');
+    };
+    window.addEventListener('htb:popover-open', onPopoverOpen);
+    window.addEventListener('htb:social-hub', onSocialHub);
     return () => {
       offInspect();
       offChat();
@@ -333,18 +340,20 @@ export function SocialOverlay() {
       offPanel();
       offFriendsTab();
       offPhoto();
+      window.removeEventListener('htb:popover-open', onPopoverOpen);
+      window.removeEventListener('htb:social-hub', onSocialHub);
     };
   }, []);
 
-  // Cuộn mượt xuống tin nhắn mới nhất khi khung chat mở
+  // Cuộn mượt xuống tin nhắn mới nhất khi tab Chat mở
   useEffect(() => {
-    if (chatOpen && logRef.current) {
+    if (hubOpen && hubTab === 'chat' && logRef.current) {
       logRef.current.scrollTop = logRef.current.scrollHeight;
       clearUnreadChat();
     }
-  }, [chatOpen, chatMessages.length]);
+  }, [hubOpen, hubTab, chatMessages.length]);
 
-  // Phím tắt toàn cục: Enter mở/focus Chat Phòng, U bật/tắt Danh Sách Cần Thủ Online, Esc đóng
+  // Phím tắt toàn cục: Enter mở/focus Chat Phòng, U bật/tắt tab Online, Esc đóng
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -354,27 +363,9 @@ export function SocialOverlay() {
 
       if (e.key === 'Escape') {
         if (document.querySelector('.pim-backdrop')) return;
-        if (partyPopOpen || festivalPopOpen) {
+        if (hubOpen) {
           e.stopPropagation();
-          setPartyPopOpen(false);
-          setFestivalPopOpen(false);
-          return;
-        }
-        if (inspectId) {
-          e.stopPropagation();
-          setInspectId(null);
-          return;
-        }
-        if (rosterOpen) {
-          e.stopPropagation();
-          setRosterOpen(false);
-          return;
-        }
-        if (chatOpen) {
-          e.stopPropagation();
-          inputRef.current?.blur();
-          setChatOpen(false);
-          bus.emit('typing', false);
+          closeHub();
           return;
         }
       }
@@ -385,46 +376,34 @@ export function SocialOverlay() {
 
       if (e.code === 'Enter') {
         e.preventDefault();
-        setChatOpen(true);
-        clearUnreadChat();
-        window.setTimeout(() => inputRef.current?.focus(), 20);
+        openHub('chat', true);
         return;
       }
 
       if (e.code === 'KeyU') {
         e.preventDefault();
         sfx.open();
-        setRosterOpen((v) => !v);
+        if (hubOpen && hubTab === 'online') {
+          closeHub();
+        } else {
+          openHub('online', false);
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [chatOpen, rosterOpen, inspectId, partyPopOpen, festivalPopOpen]);
+  }, [hubOpen, hubTab]);
 
   // Đảm bảo mở khóa điều khiển bàn phím khi unmount
   useEffect(() => {
     return () => bus.emit('typing', false);
   }, []);
 
-  const inspectedPeer: OnlinePlayerBroadcast | null = useMemo(
-    () => (inspectId ? peers.find((p) => p.userId === inspectId) ?? null : null),
-    [inspectId, peers],
-  );
-
-  // Tự đóng thẻ xem nếu người chơi đó vừa rời bản đồ
-  useEffect(() => {
-    if (inspectId && !inspectedPeer) {
-      setInspectId(null);
-    }
-  }, [inspectId, inspectedPeer]);
-
   const handleSubmitChat = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = chatInput.trim();
     if (!trimmed) {
-      inputRef.current?.blur();
-      setChatOpen(false);
-      bus.emit('typing', false);
+      closeHub();
       return;
     }
     sendRoomChat(trimmed);
@@ -451,8 +430,8 @@ export function SocialOverlay() {
             `🔒 ${MAP_META[targetMap].name} đang đóng (mở sau ${formatLongCountdown(st.nextOpenMs)}). Dùng Vé Mở Cổng 15p để sang gặp bạn ấy nhé!`,
             'err',
           );
-        setRosterOpen(false);
-        setInspectId(null);
+        closeHub();
+        setFullInspectTarget(null);
         bus.emit('panel', 'map');
         return;
       }
@@ -460,8 +439,8 @@ export function SocialOverlay() {
     const tx = Math.max(2, Math.round(peer.x / T));
     const ty = Math.max(2, Math.round(peer.y / T));
     sfx.open();
-    setRosterOpen(false);
-    setInspectId(null);
+    closeHub();
+    setFullInspectTarget(null);
     bus.emit('teleport', { map: targetMap, x: tx, y: ty });
     useGame.getState().toast(`🧭 Đã tới cạnh ${peer.name}!`, 'ok');
   };
@@ -486,7 +465,7 @@ export function SocialOverlay() {
             `🔒 ${MAP_META[targetMap].name} đang đóng · Cần Vé Mở Cổng 15p để sang gặp ${whoName}!`,
             'err',
           );
-        setRosterOpen(false);
+        closeHub();
         bus.emit('panel', 'events');
         return;
       }
@@ -495,7 +474,7 @@ export function SocialOverlay() {
     const destX = typeof tx === 'number' && tx >= 2 ? tx : info.spawn[0];
     const destY = typeof ty === 'number' && ty >= 2 ? ty : info.spawn[1];
     sfx.open();
-    setRosterOpen(false);
+    closeHub();
     bus.emit('teleport', { map: targetMap, x: destX, y: destY });
     useGame.getState().toast(`⛵ Đang sang ${MAP_META[targetMap].name} gặp ${whoName}!`, 'ok');
   };
@@ -520,8 +499,8 @@ export function SocialOverlay() {
     }
     respondFishingInvite(inv, true);
     sfx.levelUp();
-    setRosterOpen(false);
-    setInspectId(null);
+    closeHub();
+    setFullInspectTarget(null);
     bus.emit('teleport', { map: targetMap, x: inv.tx, y: inv.ty });
     useGame.getState().toast(`🎣 Đang tới câu cá cùng ${inv.fromName} tại ${MAP_META[targetMap].name}!`, 'ok');
   };
@@ -534,7 +513,7 @@ export function SocialOverlay() {
       useGame.getState().toast('🔗 Đã chép link game! Gửi cho bạn bè để vào câu cá cùng nhau nhé!', 'ok');
       window.setTimeout(() => setCopiedInvite(false), 2400);
     } catch {
-      useGame.getState().toast('📋 Hãy sao chép đường dẫn trên trình duyệt để rủ bạn bè vào chơi cùng!');
+      useGame.getState().toast('📋 Hãy sao chép đường dẫn để rủ bạn bè vào chơi cùng!');
     }
   };
 
@@ -575,12 +554,15 @@ export function SocialOverlay() {
     });
   };
 
-  const recentIdleMsgs = chatMessages.slice(-4);
   const curMap = normalizeMap(worldInfo.map);
   const gSelf = useGame((s) => s.game);
   const nowTick = useGame((s) => s.now);
   const applyGame = useGame((s) => s.apply);
   const toast = useGame((s) => s.toast);
+  const recentIdleMsgs = useMemo(
+    () => chatMessages.filter((m) => nowTick - m.at < 7500).slice(-2),
+    [chatMessages, nowTick],
+  );
   const selfLook = useMemo(() => heroLook(gSelf), [gSelf.profile, gSelf.cosmetics]);
   const selfChibiId = resolveProfileChibiId(gSelf.profile);
   const selfTitle = gSelf.titles.active ? TITLE_BY_ID[gSelf.titles.active] : null;
@@ -604,7 +586,7 @@ export function SocialOverlay() {
     useGame.getState().saveNow();
     pushAllDebounced();
     broadcastRoomBlessing(res.blessing.kind, curMap, res.blessing.until, res.blessing.hostName);
-    setFestivalPopOpen(false);
+    closeHub();
   };
 
   const handleBuyBlessing = (kind: RoomBlessingKind) => {
@@ -654,7 +636,7 @@ export function SocialOverlay() {
               onClick={() => {
                 if (canInspect) {
                   sfx.click();
-                  setInspectId(m.userId);
+                  openUnifiedInspect(m.userId);
                 }
               }}
             >
@@ -688,54 +670,9 @@ export function SocialOverlay() {
         </div>
       )}
 
-      {/* ==================== 1B. THẺ LỜI MỜI RỦ CÂU / LIVE 1v1 / TỔ ĐỘI ==================== */}
-      {(pendingInvites.length > 0 || incomingPvpInvite || incomingPartyInvite) && (
+      {/* ==================== 1B. THẺ LỜI MỜI RỦ CÂU / TỔ ĐỘI ==================== */}
+      {(pendingInvites.length > 0 || incomingPartyInvite) && (
         <div className="soc-invite-stack" role="region" aria-label="Thông báo lời mời trực tuyến">
-          {incomingPvpInvite && (
-            <div className="soc-invite-card is-pvp">
-              <div className="soc-inv-av">
-                <AvatarView
-                  chibiId={isPlayableChibiId(incomingPvpInvite.fromChibiId) ? incomingPvpInvite.fromChibiId : 'm_angler'}
-                  scale={2.0}
-                  head
-                />
-              </div>
-              <div className="soc-inv-body">
-                <div className="soc-inv-head">
-                  <b>⚔️ {incomingPvpInvite.fromName}</b>
-                  <span className="soc-lv">Lv.{incomingPvpInvite.fromLevel}</span>
-                  <span className="soc-inv-loc is-pvp">
-                    {incomingPvpInvite.stakeGold > 0 ? `🪙 Cược ${fmt(incomingPvpInvite.stakeGold)}` : '🆓 Giao hữu'}
-                  </span>
-                </div>
-                <p>Mời bạn đấu 1v1 Trực Tuyến 3 lượt ngay lúc này!</p>
-              </div>
-              <div className="soc-inv-acts">
-                <button
-                  type="button"
-                  className="soc-inv-yes is-pvp"
-                  onClick={() => {
-                    sfx.levelUp();
-                    acceptPvpDuelInvite();
-                  }}
-                >
-                  ⚡ Chấp Nhận
-                </button>
-                <button
-                  type="button"
-                  className="soc-inv-no"
-                  onClick={() => {
-                    sfx.click();
-                    declinePvpDuelInvite();
-                  }}
-                  aria-label="Từ chối thách đấu"
-                >
-                  ✕
-                </button>
-              </div>
-            </div>
-          )}
-
           {incomingPartyInvite && (
             <div className="soc-invite-card is-party">
               <div className="soc-inv-av">
@@ -748,7 +685,6 @@ export function SocialOverlay() {
               <div className="soc-inv-body">
                 <div className="soc-inv-head">
                   <b>🤝 {incomingPartyInvite.fromName}</b>
-                  <span className="soc-lv">Lv.{incomingPartyInvite.fromLevel}</span>
                   <span className="soc-inv-loc is-party">
                     Đội {incomingPartyInvite.memberCount}/{PARTY_MAX_MEMBERS}
                   </span>
@@ -797,7 +733,6 @@ export function SocialOverlay() {
                 <div className="soc-inv-body">
                   <div className="soc-inv-head">
                     <b>🎣 {inv.fromName}</b>
-                    <span className="soc-lv">Lv.{inv.fromLevel}</span>
                     <span className="soc-inv-loc">
                       {mInfo.icon} {mInfo.name} · V{inv.zoneId}
                     </span>
@@ -830,460 +765,338 @@ export function SocialOverlay() {
         </div>
       )}
 
-      {/* ==================== 2. KHUNG CHAT PHÒNG GÓC DƯỚI-TRÁI ==================== */}
-      <div className={`soc-chat-wrap ${chatOpen ? 'is-open' : 'is-idle'}`}>
-        {!chatOpen ? (
-          <>
-            {recentIdleMsgs.length > 0 && (
-              <div className="soc-idle-feed" aria-live="polite">
-                {recentIdleMsgs.map((m) => renderChatLine(m, true))}
-              </div>
-            )}
-            {partyPopOpen && (
-              <div className="soc-p8-pop" role="dialog" aria-label="Tổ Đội Câu Cá">
-                <div className="soc-p8-pop-head">
-                  <b>🤝 Tổ Đội Câu Cá</b>
-                  <button type="button" onClick={() => setPartyPopOpen(false)} aria-label="Đóng">
-                    ✕
-                  </button>
-                </div>
-                {!party ? (
-                  <div className="soc-p8-party-empty">
-                    <p>Tạo Tổ Đội (2–4 người) nhận <b>+15% Hiếm · +15% Vàng</b> &amp; săn <b>Rương Tổ Đội</b>!</p>
-                    <button
-                      type="button"
-                      className="soc-p8-btn is-em"
-                      onClick={() => {
-                        sfx.levelUp();
-                        createParty();
-                      }}
-                    >
-                      🤝 Tạo Tổ Đội Ngay
-                    </button>
-                  </div>
-                ) : (
-                  <div className="soc-p8-party-body">
-                    <div className="soc-p8-party-meta">
-                      <span className="soc-p8-buff">{partyBonus.label}</span>
-                      <span className="soc-p8-cnt">
-                        {party.members.length}/{PARTY_MAX_MEMBERS} người
-                      </span>
-                    </div>
+      {/* ==================== 2. TIN NHẮN LƯỚT MỜ TỰ TẮT (0 CHẮN THAO TÁC) ==================== */}
+      {!hubOpen && recentIdleMsgs.length > 0 && (
+        <div className="soc-idle-feed" aria-live="polite">
+          {recentIdleMsgs.map((m) => renderChatLine(m, true))}
+        </div>
+      )}
 
-                    <div className="soc-p8-members">
-                      {party.members.map((m) => (
-                        <span key={m.userId} className="soc-p8-mem">
-                          {m.isLeader ? '👑' : '🎣'} {m.name} <em>🐟{m.catches}</em>
-                        </span>
-                      ))}
-                    </div>
-
-                    <div className="soc-p8-goal">
-                      <div className="soc-p8-goal-top">
-                        <span>🎯 Mục tiêu Rương Tổ Đội</span>
-                        <b>
-                          {party.catches}/{party.goalCatches} cá · {party.rareCatches}/{party.goalRare} SR+
-                        </b>
-                      </div>
-                      <div className="soc-p8-bar">
-                        <div
-                          className="soc-p8-fill"
-                          style={{
-                            width: `${Math.min(
-                              100,
-                              party.chestReady ? 100 : Math.round((party.catches / Math.max(1, party.goalCatches)) * 100),
-                            )}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="soc-p8-acts">
-                      {party.chestReady ? (
-                        <button type="button" className="soc-p8-btn is-gold" onClick={handleClaimPartyChest}>
-                          🎁 Nhận Rương Tổ Đội!
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="soc-p8-btn is-sky"
-                          onClick={() => {
-                            sfx.open();
-                            setPartyPopOpen(false);
-                            setRosterOpen(true);
-                          }}
-                        >
-                          👥 Mời Đồng Đội
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="soc-p8-btn is-ghost"
-                        onClick={() => {
-                          sfx.click();
-                          leaveParty();
-                        }}
-                      >
-                        Rời
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {festivalPopOpen && (
-              <div className="soc-p8-pop is-fest" role="dialog" aria-label="Khai Tiệc Phòng">
-                <div className="soc-p8-pop-head">
-                  <b>🎆 Lễ Hội &amp; Phúc Lành Phòng</b>
-                  <button type="button" onClick={() => setFestivalPopOpen(false)} aria-label="Đóng">
-                    ✕
-                  </button>
-                </div>
-                {activeBlessing && activeBlessingDef && (
-                  <div className="soc-p8-live-bless">
-                    <span>
-                      {activeBlessingDef.emoji} <b>{activeBlessingDef.shortName}</b> ({activeBlessing.hostName})
-                    </span>
-                    <em>⏱️ {formatEventCountdown(activeBlessing.until - nowTick)}</em>
-                  </div>
-                )}
-                <div className="soc-p8-bless-list">
-                  {ROOM_BLESSINGS.map((b) => {
-                    const count = Math.max(0, Math.floor(Number(blessingBag[b.kind]) || 0));
-                    return (
-                      <div key={b.kind} className="soc-p8-bless-row">
-                        <div className="soc-p8-br-info">
-                          <b>
-                            {b.emoji} {b.shortName} <em>×{count}</em>
-                          </b>
-                          <small>{b.summary}</small>
-                        </div>
-                        {count > 0 ? (
-                          <button
-                            type="button"
-                            className="soc-p8-btn is-gold is-xs"
-                            onClick={() => handleLaunchBlessing(b.kind)}
-                          >
-                            🚀 Bắn!
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="soc-p8-btn is-ghost is-xs"
-                            onClick={() => handleBuyBlessing(b.kind)}
-                          >
-                            🪙 {fmt(b.priceGold)}
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <div className="soc-idle-bar">
-              <button
-                type="button"
-                className="soc-chat-pill"
-                onClick={() => {
-                  sfx.click();
-                  setPartyPopOpen(false);
-                  setFestivalPopOpen(false);
-                  setChatOpen(true);
-                  clearUnreadChat();
-                  window.setTimeout(() => inputRef.current?.focus(), 20);
-                }}
-                title="Mở khung Chat Phòng trực tiếp (Enter)"
-              >
-                <span className="soc-chat-pill-ico" aria-hidden="true">
-                  <IconChatSvg size={14} />
-                </span>
-                <span className="soc-chat-pill-txt">Chat phòng…</span>
-                <kbd className="soc-chat-kbd">Enter</kbd>
-                {unreadChat > 0 && <em className="soc-unread">{unreadChat}</em>}
-              </button>
-              <button
-                type="button"
-                className="soc-roster-mini"
-                onClick={() => {
-                  sfx.open();
-                  setPartyPopOpen(false);
-                  setFestivalPopOpen(false);
-                  setRosterOpen(true);
-                }}
-                title="Xem Cần Thủ Online (U)"
-              >
-                <i className={`soc-dot ${roomStatus === 'connected' ? 'on' : roomStatus === 'connecting' ? 'wait' : 'off'}`} />
-                <span>{peers.length + 1}</span>
-              </button>
-              <button
-                type="button"
-                className={`soc-p8-mini-btn is-friends-btn ${socialAlertCount > 0 ? 'is-ready' : ''}`}
-                onClick={() => {
-                  sfx.open();
-                  setPartyPopOpen(false);
-                  setFestivalPopOpen(false);
-                  bus.emit('panel', 'friends');
-                }}
-                title={
-                  socialAlertCount > 0
-                    ? `Hội Bạn Bè (H) — ${socialAlertCount} thông báo mới (Lời mời / Quà / Tin nhắn)`
-                    : `Hội Bạn Bè (H) · ${onlineFriendsCount}/${storeFriends.length} bạn online`
-                }
-              >
-                <span>💚</span>
-                {socialAlertCount > 0 ? (
-                  <em className="soc-unread">{socialAlertCount > 9 ? '9+' : socialAlertCount}</em>
-                ) : (
-                  <b>{storeFriends.length}</b>
-                )}
-              </button>
-              <button
-                type="button"
-                className={`soc-p8-mini-btn ${party ? 'is-on' : ''} ${party?.chestReady ? 'is-ready' : ''}`}
-                onClick={() => {
-                  sfx.click();
-                  setFestivalPopOpen(false);
-                  setPartyPopOpen((v) => !v);
-                }}
-                title={party ? `Tổ Đội (${party.members.length}/${PARTY_MAX_MEMBERS}) · Bấm xem mục tiêu` : 'Tổ Đội Câu Cá (+15% Hiếm & Vàng)'}
-              >
-                <span>{party?.chestReady ? '🎁' : '🤝'}</span>
-                {party && <b>{party.members.length}/{PARTY_MAX_MEMBERS}</b>}
-              </button>
-              <button
-                type="button"
-                className={`soc-p8-mini-btn is-fest ${activeBlessing ? 'is-on' : ''}`}
-                onClick={() => {
-                  sfx.click();
-                  setPartyPopOpen(false);
-                  setFestivalPopOpen((v) => !v);
-                }}
-                title="Khai Tiệc Phòng: Pháo Hoa / Đèn Trời / Tiệc Thính cho tất cả người chơi!"
-              >
-                <span>🎆</span>
-                {totalBlessingItems > 0 && <b>{totalBlessingItems}</b>}
-              </button>
-            </div>
-          </>
-        ) : (
-          <div className="soc-chat-box" role="region" aria-label="Chat phòng câu cá trực tiếp">
-            <div className="soc-chat-head">
+      {/* ==================== 2B. POPOVER CỘNG ĐỒNG 4 TAB (PHÒNG: CHAT · ONLINE · TỔ ĐỘI · PHÁO HOA) ==================== */}
+      {hubOpen && (
+        <div
+          ref={popoverPanelRef}
+          className={`soc-popover-panel is-tab-${hubTab}`}
+          role="dialog"
+          aria-label="Phòng và Cộng Đồng"
+        >
+          <div className="soc-hub-box">
+            {/* Thanh tiêu đề nhỏ gọn */}
+            <div className="soc-hub-head">
               <div className="soc-chat-title">
                 <i className={`soc-dot ${roomStatus === 'connected' ? 'on' : roomStatus === 'connecting' ? 'wait' : 'off'}`} />
-                <b>💬 {MAP_META[curMap].name}</b>
+                <b>{MAP_META[curMap].icon} {MAP_META[curMap].name}</b>
                 <span className="soc-chat-cnt">{peers.length + 1} tại đây</span>
               </div>
-              <div className="soc-chat-head-acts">
-                <button
-                  type="button"
-                  className="soc-mini-btn soc-mini-users"
-                  onClick={() => {
-                    sfx.open();
-                    setRosterOpen(true);
-                  }}
-                  title="Danh sách Cần Thủ Online (U)"
-                >
-                  <IconUsersSvg size={12} />
-                  <span>{totalOnline}</span>
-                </button>
-                <button
-                  type="button"
-                  className="soc-mini-btn"
-                  onClick={() => {
-                    inputRef.current?.blur();
-                    setChatOpen(false);
-                    bus.emit('typing', false);
-                  }}
-                  aria-label="Thu gọn chat"
-                >
-                  ✕
-                </button>
-              </div>
-            </div>
-
-            <div className="soc-chat-log" ref={logRef}>
-              {chatMessages.length === 0 ? (
-                <div className="soc-chat-empty">
-                  {ONLINE
-                    ? '🌊 Bến câu đang yên bình — gõ lời chào để bong bóng thoại hiện ngay trên đầu nhân vật nhé!'
-                    : '⚪ Đang ở chế độ Offline — tin nhắn vẫn hiện bong bóng trên đầu nhân vật của bạn!'}
-                </div>
-              ) : (
-                chatMessages.map((m) => renderChatLine(m, false))
-              )}
-            </div>
-
-            <div className="soc-quick-reacts">
-              <button type="button" onClick={() => quickSendEmoji('👋', 'Chào mọi người nha!')}>
-                👋 Chào
-              </button>
               <button
                 type="button"
-                className="is-invite"
+                className="soc-mini-btn"
                 onClick={() => {
-                  sfx.open();
-                  sendFishingInvite('all', 'mọi người');
+                  sfx.click();
+                  closeHub();
                 }}
-                title="Gửi lời rủ mọi người online tới câu cá tại vị trí của bạn!"
+                aria-label="Đóng bảng Phòng"
               >
-                🎣 Rủ đi câu
-              </button>
-              <button type="button" onClick={() => quickSendEmoji('🔥', 'Lại gần lửa trại câu chung nào!')}>
-                🔥 Lửa trại
-              </button>
-              <button type="button" onClick={() => quickSendEmoji('🎉', 'Đỉnh quá bạn ơi!')}>
-                🎉 Đỉnh!
-              </button>
-            </div>
-
-            <form className="soc-chat-form" onSubmit={handleSubmitChat}>
-              <input
-                ref={inputRef}
-                type="text"
-                className="soc-chat-input"
-                value={chatInput}
-                maxLength={90}
-                placeholder="Nhắn tin với mọi người... (Enter)"
-                onFocus={() => bus.emit('typing', true)}
-                onBlur={() => bus.emit('typing', false)}
-                onChange={(e) => setChatInput(e.target.value)}
-              />
-              <button type="submit" className="soc-chat-send" disabled={!chatInput.trim()}>
-                Gửi
-              </button>
-            </form>
-          </div>
-        )}
-      </div>
-
-      {/* ==================== 3. BẢNG DANH SÁCH CẦN THỦ ONLINE (PHÍM U) ==================== */}
-      {rosterOpen && (
-        <div
-          className="panel-backdrop is-cinema soc-backdrop"
-          onClick={() => setRosterOpen(false)}
-          role="dialog"
-          aria-label="Danh sách Cần Thủ Online"
-        >
-          <div className="soc-roster-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="soc-modal-head">
-              <div className="soc-mh-left">
-                <span className="soc-mh-ico soc-mh-svg">
-                  <IconUsersSvg size={20} />
-                </span>
-                <div>
-                  <h3>Cần Thủ Đang Trực Tuyến</h3>
-                  <small>
-                    <i className={`soc-dot ${roomStatus === 'connected' ? 'on' : roomStatus === 'connecting' ? 'wait' : 'off'}`} />
-                    {ONLINE
-                      ? roomStatus === 'connected'
-                        ? `Đang kết nối · ${peers.length + 1} tại ${MAP_META[curMap].name} · ${totalOnline} toàn 6 thế giới`
-                        : roomStatus === 'connecting'
-                          ? 'Đang nối phòng Realtime…'
-                          : 'Đang tự động kết nối lại…'
-                      : 'Chế độ Offline cục bộ — chưa nối máy chủ Supabase'}
-                  </small>
-                </div>
-              </div>
-              <button type="button" className="soc-close-x" onClick={() => setRosterOpen(false)} aria-label="Đóng">
                 ✕
               </button>
             </div>
 
-            <div className="soc-roster-tabs is-3">
+            {/* Thanh 4 tab rõ ràng tiếng Việt */}
+            <div className="soc-hub-tabs" role="tablist" aria-label="Mục cộng đồng phòng">
               <button
                 type="button"
-                className={rosterTab === 'room' ? 'on' : ''}
+                role="tab"
+                aria-selected={hubTab === 'chat'}
+                className={`soc-hub-tab ${hubTab === 'chat' ? 'on' : ''}`}
                 onClick={() => {
                   sfx.click();
-                  setRosterTab('room');
+                  openHub('chat', false);
                 }}
               >
-                📍 Map này ({peers.length + 1})
+                <span>💬 Chat</span>
+                {unreadChat > 0 && hubTab !== 'chat' && (
+                  <em className="soc-tab-badge is-red">{unreadChat > 9 ? '9+' : unreadChat}</em>
+                )}
               </button>
+
               <button
                 type="button"
-                className={rosterTab === 'world' ? 'on' : ''}
+                role="tab"
+                aria-selected={hubTab === 'online'}
+                className={`soc-hub-tab ${hubTab === 'online' ? 'on' : ''}`}
                 onClick={() => {
                   sfx.click();
-                  setRosterTab('world');
+                  openHub('online', false);
                 }}
               >
-                🌍 6 Thế Giới ({totalOnline})
+                <span>🟢 Online ({peers.length + 1})</span>
               </button>
+
               <button
                 type="button"
-                className={rosterTab === 'friends' ? 'on is-fr' : ''}
+                role="tab"
+                aria-selected={hubTab === 'party'}
+                className={`soc-hub-tab ${hubTab === 'party' ? 'on' : ''}`}
                 onClick={() => {
                   sfx.click();
-                  setRosterTab('friends');
+                  openHub('party', false);
                 }}
               >
-                💚 Bạn Bè ({onlineFriendsCount}/{storeFriends.length})
+                <span>{party?.chestReady ? '🎁' : '🤝'} Tổ Đội</span>
+                {party && (
+                  <em className={`soc-tab-badge ${party.chestReady ? 'is-gold' : 'is-em'}`}>
+                    {party.members.length}/{PARTY_MAX_MEMBERS}
+                  </em>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={hubTab === 'festival'}
+                className={`soc-hub-tab ${hubTab === 'festival' ? 'on' : ''}`}
+                onClick={() => {
+                  sfx.click();
+                  openHub('festival', false);
+                }}
+              >
+                <span>🎆 Pháo Hoa</span>
+                {totalBlessingItems > 0 && (
+                  <em className="soc-tab-badge is-amber">{totalBlessingItems > 99 ? '99+' : totalBlessingItems}</em>
+                )}
               </button>
             </div>
 
-            {/* Thanh Tổ Đội Co-op gọn ngay đầu danh sách Online */}
-            <div className="soc-roster-party-bar">
-              {!party ? (
-                <>
-                  <span>🤝 <b>Tổ Đội Câu Cá</b> · +15% Hiếm &amp; Vàng · Săn Rương Tổ Đội</span>
-                  <button
-                    type="button"
-                    className="soc-p8-btn is-em is-xs"
-                    onClick={() => {
-                      sfx.levelUp();
-                      createParty();
-                    }}
-                  >
-                    🤝 Tạo Tổ Đội
-                  </button>
-                </>
-              ) : (
-                <>
-                  <span>
-                    🤝 <b>Tổ Đội ({party.members.length}/{PARTY_MAX_MEMBERS})</b> · {partyBonus.label} · 🎯{' '}
-                    {party.catches}/{party.goalCatches} cá
-                  </span>
-                  <div className="soc-rpb-acts">
-                    {party.chestReady && (
-                      <button type="button" className="soc-p8-btn is-gold is-xs" onClick={handleClaimPartyChest}>
-                        🎁 Nhận Rương
-                      </button>
+            {/* Nội dung từng tab */}
+            <div className="soc-hub-body">
+              {/* ---- TAB 1: 💬 CHAT PHÒNG ---- */}
+              {hubTab === 'chat' && (
+                <div className="soc-tab-pane is-chat">
+                  <div className="soc-chat-log" ref={logRef}>
+                    {chatMessages.length === 0 ? (
+                      <div className="soc-chat-empty">
+                        🌊 Bến câu đang yên bình — gửi lời chào để trò chuyện cùng mọi người nhé!
+                      </div>
+                    ) : (
+                      chatMessages.map((m) => renderChatLine(m, false))
                     )}
+                  </div>
+
+                  <div className="soc-quick-reacts">
+                    <button type="button" onClick={() => quickSendEmoji('👋', 'Chào mọi người nha!')}>
+                      👋 Chào
+                    </button>
                     <button
                       type="button"
-                      className="soc-p8-btn is-ghost is-xs"
+                      className="is-invite"
                       onClick={() => {
-                        sfx.click();
-                        leaveParty();
+                        sfx.open();
+                        sendFishingInvite('all', 'mọi người');
                       }}
+                      title="Gửi lời rủ mọi người online tới câu cá tại vị trí của bạn!"
                     >
-                      Rời đội
+                      🎣 Rủ đi câu
+                    </button>
+                    <button type="button" onClick={() => quickSendEmoji('🔥', 'Lại gần lửa trại câu chung nào!')}>
+                      🔥 Lửa trại
+                    </button>
+                    <button type="button" onClick={() => quickSendEmoji('🎉', 'Đỉnh quá bạn ơi!')}>
+                      🎉 Đỉnh!
                     </button>
                   </div>
-                </>
+
+                  <form className="soc-chat-form" onSubmit={handleSubmitChat}>
+                    <input
+                      ref={inputRef}
+                      type="text"
+                      className="soc-chat-input"
+                      value={chatInput}
+                      maxLength={90}
+                      placeholder="Nhắn tin với mọi người... (Enter)"
+                      onFocus={() => bus.emit('typing', true)}
+                      onBlur={() => bus.emit('typing', false)}
+                      onChange={(e) => setChatInput(e.target.value)}
+                    />
+                    <button type="submit" className="soc-chat-send" disabled={!chatInput.trim()}>
+                      Gửi
+                    </button>
+                  </form>
+                </div>
               )}
-            </div>
 
-            {ONLINE && (worldPlayers.length > 0 || peers.length > 0) && (
-              <div className="soc-call-all-bar">
-                <button
-                  type="button"
-                  className="soc-call-all-btn"
-                  onClick={() => {
-                    sfx.open();
-                    sendFishingInvite('all', 'mọi người');
-                  }}
-                >
-                  📣 Rủ Mọi Người Tới Câu Cùng Tại Vị Trí Của Bạn (+8% Buff Bạn Bè)
-                </button>
-              </div>
-            )}
+              {/* ---- TAB 3: 🤝 TỔ ĐỘI ---- */}
+              {hubTab === 'party' && (
+                <div className="soc-tab-pane is-party">
+                  {!party ? (
+                    <div className="soc-p8-party-empty">
+                      <p>Tạo Tổ Đội (2–4 người) nhận <b>+15% Hiếm · +15% Vàng</b> &amp; săn <b>Rương Tổ Đội</b>!</p>
+                      <button
+                        type="button"
+                        className="soc-p8-btn is-em"
+                        onClick={() => {
+                          sfx.levelUp();
+                          createParty();
+                        }}
+                      >
+                        🤝 Tạo Tổ Đội Ngay
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="soc-p8-party-body">
+                      <div className="soc-p8-party-meta">
+                        <span className="soc-p8-buff">{partyBonus.label}</span>
+                        <span className="soc-p8-cnt">
+                          {party.members.length}/{PARTY_MAX_MEMBERS} người
+                        </span>
+                      </div>
 
-            <div className="soc-roster-body">
+                      <div className="soc-p8-members">
+                        {party.members.map((m) => (
+                          <span key={m.userId} className="soc-p8-mem">
+                            {m.isLeader ? '👑' : '🎣'} {m.name} <em>🐟{m.catches}</em>
+                          </span>
+                        ))}
+                      </div>
+
+                      <div className="soc-p8-goal">
+                        <div className="soc-p8-goal-top">
+                          <span>🎯 Mục tiêu Rương Tổ Đội</span>
+                          <b>
+                            {party.catches}/{party.goalCatches} cá · {party.rareCatches}/{party.goalRare} SR+
+                          </b>
+                        </div>
+                        <div className="soc-p8-bar">
+                          <div
+                            className="soc-p8-fill"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                party.chestReady ? 100 : Math.round((party.catches / Math.max(1, party.goalCatches)) * 100),
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="soc-p8-acts">
+                        {party.chestReady ? (
+                          <button type="button" className="soc-p8-btn is-gold" onClick={handleClaimPartyChest}>
+                            🎁 Nhận Rương Tổ Đội!
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="soc-p8-btn is-sky"
+                            onClick={() => {
+                              sfx.open();
+                              openHub('online', false);
+                            }}
+                          >
+                            👥 Mời Đồng Đội
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="soc-p8-btn is-ghost"
+                          onClick={() => {
+                            sfx.click();
+                            leaveParty();
+                          }}
+                        >
+                          Rời
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ---- TAB 4: 🎆 PHÁO HOA & LỄ HỘI PHÒNG ---- */}
+              {hubTab === 'festival' && (
+                <div className="soc-tab-pane is-fest">
+                  {activeBlessing && activeBlessingDef && (
+                    <div className="soc-p8-live-bless">
+                      <span>
+                        {activeBlessingDef.emoji} <b>{activeBlessingDef.shortName}</b> ({activeBlessing.hostName})
+                      </span>
+                      <em>⏱️ {formatEventCountdown(activeBlessing.until - nowTick)}</em>
+                    </div>
+                  )}
+                  <div className="soc-p8-bless-list">
+                    {ROOM_BLESSINGS.map((b) => {
+                      const count = Math.max(0, Math.floor(Number(blessingBag[b.kind]) || 0));
+                      return (
+                        <div key={b.kind} className="soc-p8-bless-row">
+                          <div className="soc-p8-br-info">
+                            <b>
+                              {b.emoji} {b.shortName} <em>×{count}</em>
+                            </b>
+                            <small>{b.summary}</small>
+                          </div>
+                          {count > 0 ? (
+                            <button
+                              type="button"
+                              className="soc-p8-btn is-gold is-xs"
+                              onClick={() => handleLaunchBlessing(b.kind)}
+                            >
+                              🚀 Bắn!
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="soc-p8-btn is-ghost is-xs"
+                              onClick={() => handleBuyBlessing(b.kind)}
+                            >
+                              🪙 {fmt(b.priceGold)}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* ---- TAB 2: 🟢 ONLINE (MAP NÀY · THẾ GIỚI — Bạn Bè quản lý cố định ở nút riêng trên HUD) ---- */}
+              {hubTab === 'online' && (
+                <div className="soc-tab-pane is-online">
+                  <div className="soc-roster-tabs is-compact">
+                    <button
+                      type="button"
+                      className={rosterTab === 'room' ? 'on' : ''}
+                      onClick={() => {
+                        sfx.click();
+                        setRosterTab('room');
+                      }}
+                    >
+                      📍 Map ({peers.length + 1})
+                    </button>
+                    <button
+                      type="button"
+                      className={rosterTab === 'world' ? 'on' : ''}
+                      onClick={() => {
+                        sfx.click();
+                        setRosterTab('world');
+                      }}
+                    >
+                      🌍 Thế giới ({totalOnline})
+                    </button>
+                  </div>
+
+                  {ONLINE && (worldPlayers.length > 0 || peers.length > 0) && (
+                    <button
+                      type="button"
+                      className="soc-call-all-btn"
+                      onClick={() => {
+                        sfx.open();
+                        sendFishingInvite('all', 'mọi người');
+                      }}
+                    >
+                      📣 Rủ Mọi Người Tới Câu Cùng (+8% Buff)
+                    </button>
+                  )}
+
+                  <div className="soc-roster-body is-compact">
               {rosterTab === 'room' ? (
                 <>
                   {/* Thẻ bản thân */}
@@ -1295,14 +1108,9 @@ export function SocialOverlay() {
                       <div className="soc-peer-top">
                         <b>{gSelf.profile.name || 'Cần Thủ'}</b>
                         <span className="soc-self-tag">Bạn</span>
-                        <span className="soc-lv">Lv.{gSelf.player.level}</span>
                       </div>
                       <div className="soc-peer-sub">
-                        {selfTitle && (
-                          <span className="soc-title-chip" style={{ color: TIER_COLOR[selfTitle.tier] }}>
-                            « {selfTitle.name} »
-                          </span>
-                        )}
+                        {selfTitle && <TitleBadge title={selfTitle} size="xs" />}
                         <span>{worldInfo.onBoat ? '⛵ Đang chèo thuyền' : '📍 Đang tại đây'}</span>
                       </div>
                     </div>
@@ -1314,17 +1122,19 @@ export function SocialOverlay() {
                       <b>Chưa có cần thủ nào khác tại {MAP_META[curMap].name}</b>
                       <p>
                         {ONLINE
-                          ? 'Mời bạn bè mở cùng đường dẫn game và đăng nhập để gặp mặt, câu cá, đốt lửa trại & nghe đàn Kalimba cùng nhau ngay trên bản đồ!'
-                          : 'Bật cấu hình Supabase trong .env.local để mọi người gặp nhau trực tiếp trên cùng bản đồ.'}
+                          ? 'Mời bạn bè tham gia để gặp mặt, câu cá, đốt lửa trại và thưởng nhạc cùng nhau!'
+                          : 'Hiện chưa có cần thủ nào khác quanh đây.'}
                       </p>
-                      <button type="button" className="soc-invite-btn" onClick={handleCopyInvite}>
-                        {copiedInvite ? '✅ Đã chép link mời!' : '🔗 Chép link mời bạn bè'}
-                      </button>
+                      {ONLINE && (
+                        <button type="button" className="soc-invite-btn" onClick={handleCopyInvite}>
+                          {copiedInvite ? '✅ Đã chép link mời!' : '🔗 Chép link mời bạn bè'}
+                        </button>
+                      )}
                     </div>
                   ) : (
                     peers.map((peer) => {
                       const look = lookFromAppearance(peer.appearance);
-                      const chibiId: PlayableChibiId = isPlayableChibiId(peer.appearance.chibiId)
+                      const chibiId: PlayableChibiId = isPlayableChibiId(peer.appearance?.chibiId)
                         ? peer.appearance.chibiId
                         : 'm_angler';
                       const tDef = peer.titleId ? TITLE_BY_ID[peer.titleId] : null;
@@ -1340,7 +1150,7 @@ export function SocialOverlay() {
                           : '🚶 Đang dạo bờ';
                       return (
                         <div key={peer.userId} className="soc-peer-row">
-                          <div className="soc-peer-av" onClick={() => setInspectId(peer.userId)}>
+                          <div className="soc-peer-av" onClick={() => openUnifiedInspect(peer.userId, undefined, peer)}>
                             <AvatarView chibiId={chibiId} look={look} scale={2.1} head />
                             <i className="soc-av-online" />
                           </div>
@@ -1351,22 +1161,17 @@ export function SocialOverlay() {
                                 className="soc-peer-name-btn"
                                 onClick={() => {
                                   sfx.click();
-                                  setInspectId(peer.userId);
+                                  openUnifiedInspect(peer.userId, undefined, peer);
                                 }}
                               >
                                 {peer.name}
                               </button>
-                              <span className="soc-lv">Lv.{peer.level}</span>
                               {friendStatusMap[peer.userId] === 'accepted' && (
                                 <span className="soc-friend-pill">💚 Bạn bè</span>
                               )}
                             </div>
                             <div className="soc-peer-sub">
-                              {tDef && (
-                                <span className="soc-title-chip" style={{ color: TIER_COLOR[tDef.tier] }}>
-                                  « {tDef.name} »
-                                </span>
-                              )}
+                              {tDef && <TitleBadge title={tDef} size="xs" />}
                               <span>{statusLabel}</span>
                               <span className="soc-dist-chip">
                                 {distTiles <= 5 ? '📍 Ngay cạnh' : `📍 ~${distTiles} ô`}
@@ -1391,31 +1196,6 @@ export function SocialOverlay() {
                               }
                               return null;
                             })()}
-                            <button
-                              type="button"
-                              className="soc-act-btn is-pvp"
-                              onClick={() => {
-                                sfx.open();
-                                const opp = buildDuelOpponentFromProfile(
-                                  {
-                                    userId: peer.userId,
-                                    name: peer.name,
-                                    chibiId,
-                                    gender: peer.appearance.gender,
-                                    level: peer.level,
-                                    rodId: peer.appearance.rodId || 'rod_bamboo',
-                                    cosmetics: peer.appearance.cosmetics,
-                                    activeTitle: peer.titleId ?? null,
-                                  },
-                                  500,
-                                );
-                                sendPvpDuelInvite(peer.userId, peer.name, 500, opp);
-                                setRosterOpen(false);
-                              }}
-                              title={`Mời ${peer.name} Thách Đấu 1v1 Trực Tuyến (500🪙)`}
-                            >
-                              ⚔️ 1v1
-                            </button>
                             <button
                               type="button"
                               className="soc-act-btn is-party"
@@ -1443,7 +1223,7 @@ export function SocialOverlay() {
                               className="soc-act-btn"
                               onClick={() => {
                                 sfx.click();
-                                setInspectId(peer.userId);
+                                openUnifiedInspect(peer.userId, undefined, peer);
                               }}
                               title="Xem hồ sơ & trang phục"
                             >
@@ -1463,7 +1243,7 @@ export function SocialOverlay() {
                     })
                   )}
                 </>
-              ) : rosterTab === 'world' ? (
+              ) : (
                 <>
                   {/* Thẻ bản thân để tổng số hiển thị khớp 100% với badge (N) */}
                   <div className="soc-peer-row is-self">
@@ -1475,17 +1255,12 @@ export function SocialOverlay() {
                       <div className="soc-peer-top">
                         <b>{gSelf.profile.name || 'Cần Thủ'}</b>
                         <span className="soc-self-tag">Bạn</span>
-                        <span className="soc-lv">Lv.{gSelf.player.level}</span>
                         <span className="soc-map-tag here">
                           {MAP_META[curMap].icon} {MAP_META[curMap].name}
                         </span>
                       </div>
                       <div className="soc-peer-sub">
-                        {selfTitle && (
-                          <span className="soc-title-chip" style={{ color: TIER_COLOR[selfTitle.tier] }}>
-                            « {selfTitle.name} »
-                          </span>
-                        )}
+                        {selfTitle && <TitleBadge title={selfTitle} size="xs" />}
                         <span>{worldInfo.onBoat ? '⛵ Đang chèo thuyền' : '🟢 Đang trực tuyến'}</span>
                       </div>
                     </div>
@@ -1527,8 +1302,7 @@ export function SocialOverlay() {
                             className="soc-peer-av"
                             onClick={() => {
                               sfx.click();
-                              setRosterOpen(false);
-                              setFullInspectTarget({ userId: wp.userId, hint: wpHint });
+                              openUnifiedInspect(wp.userId, wpHint, livePeer);
                             }}
                           >
                             <AvatarView
@@ -1546,24 +1320,18 @@ export function SocialOverlay() {
                                 className="soc-peer-name-btn"
                                 onClick={() => {
                                   sfx.click();
-                                  setRosterOpen(false);
-                                  setFullInspectTarget({ userId: wp.userId, hint: wpHint });
+                                  openUnifiedInspect(wp.userId, wpHint, livePeer);
                                 }}
                               >
                                 {wp.name}
                               </button>
-                              <span className="soc-lv">Lv.{wp.level}</span>
                               {fSt === 'accepted' && <span className="soc-friend-pill">💚 Bạn</span>}
                               <span className={`soc-map-tag ${sameMap ? 'here' : ''}`}>
                                 {mMeta.icon} {mMeta.name}
                               </span>
                             </div>
                             <div className="soc-peer-sub">
-                              {tDef && (
-                                <span className="soc-title-chip" style={{ color: TIER_COLOR[tDef.tier] }}>
-                                  « {tDef.name} »
-                                </span>
-                              )}
+                              {tDef && <TitleBadge title={tDef} size="xs" />}
                               <span>
                                 {wp.isFishing ? '🎣 Đang câu cá' : wp.inBoat ? '⛵ Đang chèo thuyền' : '🟢 Đang trực tuyến'}
                               </span>
@@ -1581,19 +1349,6 @@ export function SocialOverlay() {
                                 {fSt === 'pending_received' ? '✅' : '➕'}
                               </button>
                             )}
-                            <button
-                              type="button"
-                              className="soc-act-btn is-pvp"
-                              onClick={() => {
-                                sfx.open();
-                                const opp = buildDuelOpponentFromProfile(wpHint, 500);
-                                sendPvpDuelInvite(wp.userId, wp.name, 500, opp);
-                                setRosterOpen(false);
-                              }}
-                              title={`Mời ${wp.name} Thách Đấu 1v1 Trực Tuyến`}
-                            >
-                              ⚔️ 1v1
-                            </button>
                             <button
                               type="button"
                               className="soc-act-btn is-party"
@@ -1639,400 +1394,21 @@ export function SocialOverlay() {
                     })
                   )}
                 </>
-              ) : (
-                <>
-                  <div className="soc-fr-hub-bar">
-                    <span>
-                      💚 <b>{onlineFriendsCount}</b>/{storeFriends.length} bạn bè đang trực tuyến
-                      {socialAlertCount > 0 ? ` · 🔔 ${socialAlertCount} thông báo mới` : ''}
-                    </span>
-                    <button
-                      type="button"
-                      className="soc-p8-btn is-em is-xs"
-                      onClick={() => {
-                        sfx.open();
-                        setRosterOpen(false);
-                        bus.emit('panel', 'friends');
-                      }}
-                    >
-                      🤝 Mở Hội Bạn Bè
-                    </button>
-                  </div>
-
-                  {onlineFriendsList.length === 0 ? (
-                    <div className="soc-empty-card">
-                      <div className="soc-empty-ico">🤝</div>
-                      <b>Bạn chưa kết bạn với ai</b>
-                      <p>Mở Hội Bạn Bè để tìm kiếm theo tên/mã, nhận quà hằng ngày và lập Tổ Đội cùng nhau!</p>
-                      <button
-                        type="button"
-                        className="soc-invite-btn"
-                        onClick={() => {
-                          sfx.open();
-                          setRosterOpen(false);
-                          bus.emit('friends_tab', { tab: 'discover' });
-                        }}
-                      >
-                        ✨ Tìm &amp; Kết Bạn Ngay
-                      </button>
-                    </div>
-                  ) : (
-                    onlineFriendsList.map(({ friend: f, presence: pr }) => (
-                      <div key={f.userId} className="soc-peer-row">
-                        <div
-                          className="soc-peer-av"
-                          onClick={() => {
-                            sfx.click();
-                            setRosterOpen(false);
-                            setFullInspectTarget({ userId: f.userId, hint: f });
-                          }}
-                        >
-                          <AvatarView look={anglerToAvatarLook(f)} chibiId={f.chibiId} scale={2.1} head />
-                          {pr.online && <i className="soc-av-online" />}
-                        </div>
-                        <div className="soc-peer-info">
-                          <div className="soc-peer-top">
-                            <button
-                              type="button"
-                              className="soc-peer-name-btn"
-                              onClick={() => {
-                                sfx.click();
-                                setRosterOpen(false);
-                                setFullInspectTarget({ userId: f.userId, hint: f });
-                              }}
-                            >
-                              {f.isPinned ? '⭐ ' : ''}{f.name}
-                            </button>
-                            <span className="soc-lv">Lv.{f.level}</span>
-                          </div>
-                          <div className="soc-peer-sub">
-                            <span>{pr.statusLabel}</span>
-                          </div>
-                        </div>
-                        <div className="soc-peer-acts">
-                          <button
-                            type="button"
-                            className="soc-act-btn"
-                            onClick={() => {
-                              sfx.click();
-                              setRosterOpen(false);
-                              bus.emit('friends_tab', { tab: 'chat', dmUserId: f.userId });
-                            }}
-                            title={`Nhắn riêng cho ${f.name}`}
-                          >
-                            💬
-                          </button>
-                          {pr.online && (
-                            <>
-                              <button
-                                type="button"
-                                className="soc-act-btn invite"
-                                onClick={() => {
-                                  sfx.open();
-                                  sendFishingInvite(f.userId, f.name);
-                                }}
-                                title={`Rủ ${f.name} đi câu`}
-                              >
-                                🎣
-                              </button>
-                              <button
-                                type="button"
-                                className="soc-act-btn go"
-                                onClick={() => {
-                                  if (pr.peer) teleportNearPeer(pr.peer);
-                                  else if (pr.mapId) teleportToWorld(pr.mapId, f.name, pr.tx, pr.ty, f.userId);
-                                }}
-                              >
-                                📍 Sang
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </>
               )}
-            </div>
-
-            <div className="soc-modal-foot">
-              <span>🤝 Đứng gần bạn bè (≤ 8 ô) tự động bật buff <b>Câu Cùng Bạn (+10% cắn nhanh · +8% hiếm)</b>!</span>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* ==================== 4. THẺ XEM HỒ SƠ & TƯƠNG TÁC NGƯỜI CHƠI ==================== */}
-      {inspectedPeer && (() => {
-        const peer = inspectedPeer;
-        const look = lookFromAppearance(peer.appearance);
-        const chibiId: PlayableChibiId = isPlayableChibiId(peer.appearance.chibiId)
-          ? peer.appearance.chibiId
-          : 'm_angler';
-        const aura = bestAuraFromAppearance(peer.appearance);
-        const titleDef = peer.titleId ? TITLE_BY_ID[peer.titleId] : null;
-        const rodId = peer.appearance.rodId || 'rod_bamboo';
-        const rodDef = ROD_BY_ID[rodId] ?? ROD_BY_ID.rod_bamboo;
-        const encDef = peer.meta?.rodEnchant ? ROD_ENCHANT_BY_ID[peer.meta.rodEnchant as keyof typeof ROD_ENCHANT_BY_ID] : null;
-        const reelDef = REEL_BY_ID[peer.meta?.reelId ?? 'reel_wood'] ?? REEL_BY_ID.reel_wood;
-        const bobberDef = BOBBER_BY_ID[peer.meta?.bobberId ?? 'bobber_classic'] ?? BOBBER_BY_ID.bobber_classic;
-        const wornItems = Object.values(peer.appearance.cosmetics ?? {})
-          .filter((id): id is string => Boolean(id && COSMETIC_BY_ID[id]))
-          .map((id) => COSMETIC_BY_ID[id]);
-        const statusBadge = peer.fishing
-          ? peer.fishing.phase === 'reel'
-            ? '⚡ Đang giằng co kéo cá!'
-            : '🎣 Đang thả câu'
-          : peer.inBoat
-            ? '⛵ Đang chèo thuyền'
-            : `📍 ${MAP_META[normalizeMap(peer.map)].name}`;
-
-        return (
-          <div
-            className="panel-backdrop is-cinema soc-backdrop"
-            onClick={() => setInspectId(null)}
-            role="dialog"
-            aria-label={`Hồ sơ cần thủ ${peer.name}`}
-          >
-            <div className="soc-inspect-card" onClick={(e) => e.stopPropagation()}>
-              <div className="soc-modal-head">
-                <div className="soc-mh-left">
-                  <span className="soc-mh-ico">🪪</span>
-                  <div>
-                    <h3>
-                      {peer.name} <span className="soc-lv-big">Lv.{peer.level}</span>
-                    </h3>
-                    <small className="soc-inspect-sub">
-                      {titleDef ? (
-                        <span className="soc-inspect-title-pill" style={{ color: TIER_COLOR[titleDef.tier], borderColor: `${TIER_COLOR[titleDef.tier]}66` }}>
-                          {titleDef.tier === 'mythic' ? `👑 ${titleDef.name} 👑` : `« ${titleDef.name} »`}
-                        </span>
-                      ) : (
-                        <span>Cần Thủ Hồ Thanh Bình</span>
-                      )}
-                      <span className="soc-inspect-status-pill">{statusBadge}</span>
-                    </small>
-                  </div>
-                </div>
-                <button type="button" className="soc-close-x" onClick={() => setInspectId(null)} aria-label="Đóng">
-                  ✕
-                </button>
-              </div>
-
-              <div className="soc-inspect-grid">
-                {/* Sân khấu nhân vật Paper-Doll xoay 4 hướng */}
-                <div className="soc-inspect-stage">
-                  <HeroDoll
-                    look={look}
-                    chibiId={chibiId}
-                    wings={peer.appearance.cosmetics.wings}
-                    pet={peer.appearance.cosmetics.pet}
-                    held={peer.appearance.rodId || null}
-                    scale={compactScreen ? 3.25 : 3.85}
-                    dir={inspectDir}
-                    onDirChange={setInspectDir}
-                    rarityAura={aura}
-                    showControls
-                  />
-                </div>
-
-                {/* Thông số câu cá, đồ nghề & trang phục */}
-                <div className="soc-inspect-info">
-                  <div className="soc-stat-row">
-                    <div className="soc-stat-box">
-                      <b>{fmt(peer.meta?.totalFish ?? 0)}</b>
-                      <small>🐟 Cá đã câu</small>
-                    </div>
-                    <div className="soc-stat-box">
-                      <b>{peer.meta?.speciesCount ?? 0}</b>
-                      <small>📖 Loài sưu tập</small>
-                    </div>
-                    <div className="soc-stat-box is-record" title={peer.meta?.biggestName || 'Kỷ lục'}>
-                      <b>{peer.meta?.biggestCm ? `${peer.meta.biggestCm}cm` : '—'}</b>
-                      <small>
-                        {peer.meta?.biggestEmoji || '🏅'} {peer.meta?.biggestName || 'Kỷ lục'}
-                      </small>
-                    </div>
-                  </div>
-
-                  <div className="soc-gear-card">
-                    <div className="soc-sec-lbl">🎣 Trang Bị Câu Cá</div>
-                    <div className="soc-gear-line">
-                      <span>Cần câu</span>
-                      <b style={{ color: RARITY_COLOR[rodDef.rarity] }}>
-                        {rodDef.emoji} {rodDef.name} [{rodDef.rarity}]
-                      </b>
-                    </div>
-                    {encDef && (
-                      <div className="soc-gear-line">
-                        <span>Phù phép</span>
-                        <b style={{ color: encDef.color }}>
-                          {encDef.emoji} {encDef.name}
-                        </b>
-                      </div>
-                    )}
-                    <div className="soc-gear-line">
-                      <span>Máy câu</span>
-                      <b>⚙️ {reelDef.name}</b>
-                    </div>
-                    <div className="soc-gear-line">
-                      <span>Phao câu</span>
-                      <b>🎈 {bobberDef.name}</b>
-                    </div>
-                  </div>
-
-                  <div className="soc-gear-card">
-                    <div className="soc-sec-lbl">👗 Trang Phục Đang Diện ({wornItems.length})</div>
-                    {wornItems.length === 0 ? (
-                      <small className="soc-muted">Đang mặc trang phục mặc định gọn gàng</small>
-                    ) : (
-                      <div className="soc-cos-chips">
-                        {wornItems.map((it) => (
-                          <span
-                            key={it.id}
-                            className="soc-cos-chip"
-                            style={{ ['--rar' as string]: RARITY_COLOR[it.rarity] } as CSSProperties}
-                          >
-                            {it.emoji} {it.name}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 4 Nút Tương Tác Trực Tiếp + Kết Bạn & Hồ Sơ Chi Tiết */}
-                  <div className="soc-action-grid">
-                    <button
-                      type="button"
-                      className="soc-big-act wave"
-                      onClick={() => {
-                        sendFishingInvite(peer.userId, peer.name);
-                        setInspectId(null);
-                      }}
-                    >
-                      🎣 Rủ Đi Câu
-                    </button>
-                    <button
-                      type="button"
-                      className="soc-big-act heart"
-                      onClick={() => {
-                        sfx.coin();
-                        sendPlayerInteract(peer.userId, peer.name, 'heart');
-                        void toggleAnglerLike(peer.userId);
-                        setInspectId(null);
-                      }}
-                    >
-                      ❤️ Thả Tim
-                    </button>
-                    <button
-                      type="button"
-                      className="soc-big-act chat"
-                      onClick={() => {
-                        sfx.click();
-                        setInspectId(null);
-                        bus.emit('friends_tab', { tab: 'chat', dmUserId: peer.userId });
-                      }}
-                    >
-                      💬 Nhắn Riêng
-                    </button>
-                    <button
-                      type="button"
-                      className="soc-big-act go"
-                      onClick={() => teleportNearPeer(peer)}
-                    >
-                      📍 Tới Cạnh
-                    </button>
-                  </div>
-
-                  <div className="soc-sub-action-row">
-                    <button
-                      type="button"
-                      className="soc-sub-act is-pvp"
-                      onClick={() => {
-                        sfx.open();
-                        const opp = buildDuelOpponentFromProfile(
-                          {
-                            userId: peer.userId,
-                            name: peer.name,
-                            chibiId,
-                            gender: peer.appearance.gender,
-                            level: peer.level,
-                            rodId: peer.appearance.rodId || 'rod_bamboo',
-                            cosmetics: peer.appearance.cosmetics,
-                            activeTitle: peer.titleId ?? null,
-                          },
-                          500,
-                        );
-                        sendPvpDuelInvite(peer.userId, peer.name, 500, opp);
-                        setInspectId(null);
-                      }}
-                    >
-                      ⚔️ Mời 1v1 Live
-                    </button>
-                    <button
-                      type="button"
-                      className="soc-sub-act is-party"
-                      onClick={() => {
-                        sfx.open();
-                        inviteToParty(peer.userId, peer.name);
-                        setInspectId(null);
-                      }}
-                    >
-                      🤝 Mời Tổ Đội
-                    </button>
-                    {(() => {
-                      const fSt = friendStatusMap[peer.userId] ?? 'none';
-                      return (
-                        <button
-                          type="button"
-                          className={`soc-sub-act ${fSt === 'accepted' ? 'is-friend' : ''}`}
-                          disabled={busyFriendId === peer.userId || fSt === 'accepted'}
-                          onClick={() => void handleFriendAction(peer)}
-                        >
-                          {fSt === 'accepted'
-                            ? '💚 Bạn Bè'
-                            : fSt === 'pending_sent'
-                              ? '⏳ Thu Hồi'
-                              : fSt === 'pending_received'
-                                ? '✅ Đồng Ý'
-                                : '➕ Kết Bạn'}
-                        </button>
-                      );
-                    })()}
-                    <button
-                      type="button"
-                      className="soc-sub-act"
-                      onClick={() => {
-                        sfx.open();
-                        const hint: Partial<PublicAnglerSummary> = {
-                          userId: peer.userId,
-                          name: peer.name,
-                          gender: peer.appearance.gender,
-                          chibiId,
-                          level: peer.level,
-                          rodId: peer.appearance.rodId || 'rod_bamboo',
-                          cosmetics: peer.appearance.cosmetics,
-                          activeTitle: peer.titleId ?? null,
-                        };
-                        setInspectId(null);
-                        setFullInspectTarget({ userId: peer.userId, hint });
-                      }}
-                    >
-                      🪪 Hồ Sơ Chi Tiết
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* ==================== 5. HỒ SƠ CHI TIẾT & SO SÁNH (BRIDGE VỚI SOCIAL API) ==================== */}
+      {/* ==================== 4. THẺ XEM HỒ SƠ ĐỐI PHƯƠNG HỢP NHẤT (TỨC THÌ 0ms) ==================== */}
       {fullInspectTarget && (
         <PlayerInspectModal
           targetId={fullInspectTarget.userId}
           fallbackHint={fullInspectTarget.hint}
+          livePeer={fullInspectTarget.livePeer}
           onClose={() => setFullInspectTarget(null)}
           onSocialChange={() => void useSocialStore.getState().refreshAll({ silent: true })}
         />
@@ -2229,112 +1605,7 @@ const SOCIAL_OVERLAY_CSS = `
   color: #fef08a;
 }
 
-/* ---- 2. BOTTOM-LEFT COZY ROOM CHAT ---- */
-.soc-chat-wrap {
-  position: fixed;
-  left: 16px;
-  bottom: calc(16px + env(safe-area-inset-bottom));
-  z-index: 25;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  width: min(318px, calc(100vw - 32px));
-  pointer-events: none;
-  font-family: var(--font-ui, 'Be Vietnam Pro', system-ui, sans-serif);
-}
-.soc-chat-wrap.is-open {
-  z-index: 44;
-}
-
-.soc-idle-feed {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  width: 100%;
-  pointer-events: none;
-}
-
-.soc-idle-bar {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  pointer-events: auto;
-}
-
-.soc-chat-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 33px;
-  padding: 0 11px;
-  border-radius: 999px;
-  background: linear-gradient(180deg, rgba(255, 252, 244, 0.94) 0%, rgba(248, 239, 220, 0.92) 100%);
-  border: 1.5px solid #d4a664;
-  color: #4a2e1b;
-  font: inherit;
-  font-size: 11.8px;
-  font-weight: 800;
-  cursor: pointer;
-  box-shadow: 0 6px 16px rgba(42, 26, 12, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
-}
-.soc-chat-pill:hover {
-  transform: translateY(-1px);
-  background: #fffdf8;
-  border-color: #c88b32;
-}
-.soc-chat-pill-ico {
-  display: inline-grid;
-  place-items: center;
-  color: #8c520a;
-}
-.soc-chat-kbd {
-  font: inherit;
-  font-size: 9.2px;
-  font-weight: 900;
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: #f2e2c2;
-  border: 1px solid #d9b273;
-  color: #7a4c18;
-}
-.soc-unread {
-  font-style: normal;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, #f43f5e, #e11d48);
-  color: #fff;
-  font-size: 10px;
-  font-weight: 900;
-  display: grid;
-  place-items: center;
-}
-
-.soc-roster-mini {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 33px;
-  padding: 0 10px;
-  border-radius: 999px;
-  background: linear-gradient(180deg, rgba(255, 252, 244, 0.94) 0%, rgba(248, 239, 220, 0.92) 100%);
-  border: 1.5px solid #d4a664;
-  color: #3a2415;
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 800;
-  cursor: pointer;
-  box-shadow: 0 6px 16px rgba(42, 26, 12, 0.20);
-  transition: transform 0.14s ease, border-color 0.14s ease;
-}
-.soc-roster-mini:hover {
-  transform: translateY(-1px);
-  border-color: #10b981;
-}
-
+/* ---- 2. UNIFIED 4-TAB COMMUNITY POPOVER (PHÒNG) + CLICK-THROUGH IDLE FEED ---- */
 .soc-dot {
   display: inline-block;
   width: 7px;
@@ -2344,45 +1615,216 @@ const SOCIAL_OVERLAY_CSS = `
 }
 .soc-dot.on {
   background: #10b981;
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.9);
+  box-shadow: 0 0 7px rgba(16, 185, 129, 0.85);
 }
 .soc-dot.wait {
   background: #f59e0b;
-  box-shadow: 0 0 8px rgba(245, 158, 11, 0.85);
+  box-shadow: 0 0 7px rgba(245, 158, 11, 0.85);
 }
 .soc-dot.off {
   background: #94a3b8;
 }
 
-.soc-chat-box {
-  pointer-events: auto;
-  width: 100%;
+/* Unified Fixed Community Popover Anchor (Opens left of Top-Right HUD column on Desktop/Landscape, cleanly under HUD on Portrait) */
+.soc-popover-panel {
+  position: fixed;
+  top: calc(14px + env(safe-area-inset-top));
+  right: calc(228px + 24px + env(safe-area-inset-right));
+  left: auto;
+  bottom: auto;
+  z-index: 45;
+  width: min(372px, calc(100vw - 268px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  max-height: calc(100dvh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 10px 11px;
-  border-radius: 18px;
-  background: linear-gradient(180deg, rgba(10, 18, 34, 0.93), rgba(6, 12, 24, 0.96));
-  backdrop-filter: blur(20px) saturate(150%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
-  border: 1px solid rgba(250, 204, 21, 0.32);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-  color: #f8fafc;
-  animation: socPop 0.14s ease-out;
-}
-@keyframes socPop {
-  from { opacity: 0; transform: translateY(6px) scale(0.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  pointer-events: auto;
+  font-family: var(--font-ui, 'Be Vietnam Pro', system-ui, sans-serif);
 }
 
-.soc-chat-head {
+/* Ephemeral Auto-Fading Chat Preview (Strictly click-through, bottom-left edge on Desktop only) */
+.soc-idle-feed {
+  position: fixed;
+  left: calc(14px + env(safe-area-inset-left));
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  z-index: 19;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: min(280px, calc(100vw - 32px));
+  pointer-events: none !important;
+  font-family: var(--font-ui, 'Be Vietnam Pro', system-ui, sans-serif);
+}
+
+.soc-hub-box {
+  pointer-events: auto;
+  width: 100%;
+  max-height: inherit;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(10, 18, 34, 0.96), rgba(6, 12, 24, 0.98));
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  border: 1.5px solid rgba(250, 204, 21, 0.40);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  overflow: hidden;
+  animation: socPop 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes socPop {
+  from { opacity: 0; transform: translateX(8px) scale(0.97); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+.soc-hub-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid rgba(250, 204, 21, 0.16);
 }
+
+.soc-hub-tabs {
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 12px;
+  background: rgba(2, 8, 22, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.soc-hub-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.soc-hub-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 4px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #cbd5e1;
+  font: inherit;
+  font-size: 10.4px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.soc-hub-tab:hover {
+  background: rgba(30, 41, 59, 0.75);
+  color: #ffffff;
+}
+.soc-hub-tab.on {
+  background: linear-gradient(135deg, #fde047 0%, #f59e0b 100%);
+  border-color: #fef9c3;
+  color: #1c1002;
+  box-shadow: 0 2px 10px rgba(245, 158, 11, 0.36);
+}
+.soc-tab-badge {
+  position: absolute;
+  top: -5px;
+  right: -2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  border: 1.5px solid #0b1326;
+  font-style: normal;
+  font-size: 8px;
+  font-weight: 900;
+  line-height: 11px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.soc-tab-badge.is-red { background: #e11d48; color: #ffffff; }
+.soc-tab-badge.is-em { background: #059669; color: #ffffff; }
+.soc-tab-badge.is-gold { background: linear-gradient(135deg, #f59e0b, #ea580c); color: #fffbeb; }
+.soc-tab-badge.is-amber { background: #d97706; color: #fffbeb; }
+
+.soc-hub-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(250, 204, 21, 0.3) transparent;
+}
+
+.soc-tab-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.soc-roster-tabs.is-compact {
+  padding: 0;
+  gap: 4px;
+}
+.soc-roster-tabs.is-compact button {
+  min-height: 29px;
+  padding: 4px 5px;
+  font-size: 10.6px;
+  border-radius: 9px;
+}
+.soc-roster-body.is-compact {
+  padding: 0;
+  gap: 6px;
+  max-height: min(260px, 42dvh);
+}
+.soc-roster-body.is-compact .soc-peer-row {
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: 12px;
+}
+.soc-roster-body.is-compact .soc-peer-av {
+  width: 34px;
+  height: 34px;
+}
+.soc-roster-body.is-compact .soc-peer-acts {
+  width: 100%;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.soc-roster-body.is-compact .soc-act-btn {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 10.5px;
+  border-radius: 8px;
+}
+.soc-roster-body.is-compact .soc-empty-card {
+  padding: 14px 12px;
+}
+.soc-hub-foot-tip {
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  font-size: 10.4px;
+  color: #a7f3d0;
+  text-align: center;
+}
+
 .soc-chat-title {
   display: inline-flex;
   align-items: center;
@@ -2466,13 +1908,19 @@ const SOCIAL_OVERLAY_CSS = `
   border-radius: 8px;
 }
 .soc-msg.is-compact {
-  background: rgba(8, 15, 30, 0.84);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-left: 3px solid rgba(125, 211, 252, 0.8);
-  backdrop-filter: blur(10px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.34);
+  background: rgba(8, 15, 30, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-left: 3px solid rgba(125, 211, 252, 0.75);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.26);
   padding: 3.5px 8px;
-  pointer-events: auto;
+  pointer-events: none !important;
+  opacity: 0.9;
+  animation: socIdleFadeIn 0.2s ease-out;
+}
+@keyframes socIdleFadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 0.9; transform: translateY(0); }
 }
 .soc-msg.is-compact.kind-catch {
   background: rgba(42, 24, 6, 0.88);
@@ -3125,19 +2573,19 @@ const SOCIAL_OVERLAY_CSS = `
 
 @media (max-width: 680px) {
   .soc-catch-banner {
-    top: calc(52px + env(safe-area-inset-top));
+    top: calc(198px + env(safe-area-inset-top));
     max-width: calc(100vw - 20px);
     padding: 5px 11px;
     font-size: 11px;
   }
   .soc-invite-stack {
-    top: calc(88px + env(safe-area-inset-top));
+    top: calc(204px + env(safe-area-inset-top));
     bottom: auto;
     width: calc(100vw - 20px);
   }
   body.chat-open .soc-invite-stack {
-    top: calc(54px + env(safe-area-inset-top));
-    bottom: auto;
+    top: auto;
+    bottom: calc(68px + env(safe-area-inset-bottom));
   }
   .soc-invite-card {
     padding: 8px 9px;
@@ -3162,24 +2610,11 @@ const SOCIAL_OVERLAY_CSS = `
     width: 34px;
     height: 34px;
   }
-  .soc-chat-wrap {
-    left: calc(10px + env(safe-area-inset-left));
-    bottom: calc(68px + env(safe-area-inset-bottom));
-    width: auto;
-    max-width: calc(100vw - 20px);
-  }
-  .soc-chat-wrap.is-open {
-    left: calc(8px + env(safe-area-inset-left));
-    right: calc(8px + env(safe-area-inset-right));
-    bottom: calc(8px + env(safe-area-inset-bottom));
-    width: auto;
-    max-width: none;
-  }
-  .soc-chat-box {
-    max-height: calc(100dvh - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  .soc-idle-feed {
+    display: none;
   }
   .soc-chat-log {
-    max-height: min(160px, 34dvh);
+    max-height: min(160px, 32dvh);
   }
   .soc-chat-input {
     font-size: 16px;
@@ -3198,32 +2633,6 @@ const SOCIAL_OVERLAY_CSS = `
   .soc-close-x {
     width: 36px;
     height: 36px;
-  }
-  .soc-chat-wrap.is-idle .soc-idle-feed {
-    display: none;
-  }
-  .soc-idle-bar {
-    flex-wrap: wrap;
-    gap: 5px;
-  }
-  .soc-chat-pill {
-    height: 34px;
-    padding: 0 10px;
-  }
-  .soc-roster-mini,
-  .soc-p8-mini-btn {
-    height: 34px;
-  }
-  .soc-chat-pill-txt,
-  .soc-chat-kbd {
-    display: none;
-  }
-  .soc-p8-pop {
-    width: min(306px, calc(100vw - 20px));
-    max-height: min(320px, calc(100dvh - 210px));
-    overflow-y: auto;
-    touch-action: pan-y;
-    overscroll-behavior: contain;
   }
   .soc-p8-pop-head button {
     width: 32px;
@@ -3249,9 +2658,11 @@ const SOCIAL_OVERLAY_CSS = `
     flex-wrap: wrap;
     gap: 5px;
   }
-  .soc-act-btn {
+  .soc-act-btn,
+  .soc-roster-body.is-compact .soc-act-btn {
     height: 34px;
     padding: 0 10px;
+    font-size: 11px;
   }
   .soc-inspect-grid {
     grid-template-columns: 1fr;
@@ -3272,58 +2683,93 @@ const SOCIAL_OVERLAY_CSS = `
   }
 }
 
-@media (pointer: coarse) {
-  .soc-chat-kbd {
-    display: none;
+@media (max-width: 640px) {
+  .soc-dot {
+    width: 6px;
+    height: 6px;
   }
-  .soc-chat-wrap.is-idle {
+  .soc-popover-panel {
+    top: calc(204px + env(safe-area-inset-top));
     left: calc(10px + env(safe-area-inset-left));
-    bottom: calc(172px + env(safe-area-inset-bottom));
+    right: calc(10px + env(safe-area-inset-right));
+    bottom: auto;
     width: auto;
+    max-height: calc(100dvh - 278px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   }
-  .soc-chat-wrap.is-idle .soc-idle-feed {
+  .soc-hub-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    touch-action: pan-x;
+    -webkit-overflow-scrolling: touch;
+  }
+  .soc-hub-tab {
+    flex: 1 0 auto;
+    height: 34px;
+    font-size: 10.6px;
+    padding: 0 8px;
+  }
+}
+
+@media (max-width: 370px) {
+  .soc-hub-tab {
+    font-size: 10px;
+    padding: 0 6px;
+  }
+}
+
+@media (pointer: coarse) {
+  .soc-idle-feed {
     display: none;
+  }
+  .soc-chat-input {
+    font-size: 16px;
+    min-height: 36px;
+  }
+  .soc-roster-body.is-compact .soc-act-btn {
+    height: 34px;
+    padding: 0 10px;
+  }
+  .soc-quick-reacts button {
+    min-height: 32px;
+    min-width: 32px;
   }
 }
 
 @media (max-height: 500px) {
-  .soc-chat-wrap.is-idle {
-    left: calc(12px + env(safe-area-inset-left));
-    bottom: calc(104px + env(safe-area-inset-bottom));
-    width: auto;
-  }
-  .soc-chat-wrap.is-idle .soc-idle-feed,
-  .soc-chat-pill-txt,
-  .soc-chat-kbd {
+  .soc-idle-feed {
     display: none;
   }
-  .soc-chat-wrap.is-open {
-    left: calc(10px + env(safe-area-inset-left));
-    right: calc(10px + env(safe-area-inset-right));
-    bottom: calc(6px + env(safe-area-inset-bottom));
-    width: auto;
-    max-width: 520px;
+  .soc-dot {
+    width: 6px;
+    height: 6px;
   }
-  .soc-chat-box {
+  .soc-popover-panel {
+    top: calc(6px + env(safe-area-inset-top));
+    right: calc(184px + 18px + env(safe-area-inset-right));
+    left: auto;
+    bottom: auto;
+    width: min(372px, calc(100vw - 216px - env(safe-area-inset-left) - env(safe-area-inset-right)));
     max-height: calc(100dvh - 14px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+  .soc-hub-box {
     padding: 7px 9px;
     gap: 5px;
+    border-radius: 14px;
+  }
+  .soc-hub-tab {
+    height: 30px;
+    font-size: 10px;
   }
   .soc-chat-log {
-    max-height: min(110px, 32dvh);
+    max-height: min(116px, 32dvh);
   }
-  .soc-p8-pop {
-    max-height: calc(100dvh - 120px);
-    overflow-y: auto;
-    touch-action: pan-y;
+  .soc-roster-body.is-compact {
+    max-height: min(176px, 44dvh);
   }
   .soc-invite-stack {
     top: calc(46px + env(safe-area-inset-top));
     bottom: auto;
-  }
-  .soc-roster-modal,
-  .soc-inspect-card {
-    max-height: calc(100dvh - 12px);
   }
 }
 
@@ -3349,62 +2795,23 @@ const SOCIAL_OVERLAY_CSS = `
   color: #052e16;
 }
 
-.soc-p8-mini-btn {
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 32px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1.5px solid #d4a664;
-  background: rgba(255, 251, 240, 0.94);
-  color: #3a2415;
-  font-family: var(--font-ui);
-  font-size: 11.5px;
-  font-weight: 800;
-  cursor: pointer;
-  white-space: nowrap;
-  box-shadow: 0 4px 12px rgba(42, 26, 12, 0.18);
-  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
-}
-.soc-p8-mini-btn:hover {
-  transform: translateY(-1px);
-  background: #fffdf7;
-  border-color: #c28735;
-}
-.soc-p8-mini-btn.is-on {
-  border-color: #10b981;
-  background: linear-gradient(180deg, #ecfdf5, #d1fae5);
-  color: #065f46;
-}
-.soc-p8-mini-btn.is-fest.is-on {
-  border-color: #f59e0b;
-  background: linear-gradient(180deg, #fffbeb, #fef3c7);
-  color: #92400e;
-}
-.soc-p8-mini-btn.is-ready {
-  border-color: #f59e0b;
-  background: linear-gradient(135deg, #fde047, #f59e0b);
-  color: #3b2007;
-  animation: ghRadarPulse 1.6s ease-in-out infinite;
-}
-
 .soc-p8-pop {
   pointer-events: auto;
-  width: min(306px, calc(100vw - 24px));
+  width: 100%;
+  box-sizing: border-box;
   padding: 10px 11px;
-  border-radius: 15px;
+  border-radius: 16px;
   background: rgba(9, 18, 36, 0.96);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1.5px solid rgba(52, 211, 153, 0.48);
   box-shadow: 0 16px 38px rgba(2, 6, 23, 0.62);
   color: #f1f5f9;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 0;
+  animation: socPop 0.15s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .soc-p8-pop.is-fest {
   border-color: rgba(250, 204, 21, 0.52);
@@ -3604,30 +3011,12 @@ const SOCIAL_OVERLAY_CSS = `
     width: 100%;
     justify-content: flex-end;
   }
-  .soc-p8-mini-btn {
-    height: 34px;
-  }
-  .soc-p8-pop {
-    width: min(306px, calc(100vw - 20px));
-    max-height: min(290px, calc(100dvh - 235px));
-    overflow-y: auto;
-    touch-action: pan-y;
-    -webkit-overflow-scrolling: touch;
-    overscroll-behavior: contain;
-  }
   .soc-p8-pop-head button {
     width: 32px;
     height: 32px;
   }
   .soc-p8-btn {
     min-height: 34px;
-  }
-}
-@media (max-height: 500px) {
-  .soc-p8-pop {
-    max-height: calc(100dvh - 160px);
-    overflow-y: auto;
-    touch-action: pan-y;
   }
 }
 `;

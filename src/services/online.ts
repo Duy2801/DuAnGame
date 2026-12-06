@@ -17,11 +17,13 @@ import type { TownMapId } from '../world/map';
 import { EMAIL_DOMAIN, ONLINE, SUPABASE_KEY, SUPABASE_URL } from './config';
 import { refreshChest, resetChest, syncWallet } from './fishingApi';
 import { loadCharacters, resetCharactersLocalState, syncActiveCharacterToDb, useCharacters } from './characterApi';
+import { devError, devWarn, safeUiError } from './safeError';
 import {
   clampFinite,
   createRemoteRateLimiter,
   isSafeHexColor,
   isValidUuid,
+  sanitizeGameState,
   sanitizeRealtimeText,
   verifySaveIntegrity,
 } from './security';
@@ -379,6 +381,8 @@ export function buildOnlinePlayerBroadcast(
 
 interface OnlineState {
   status: Status;
+  /** Phân biệt đăng xuất chủ động ('manual') với rớt phiên/hết hạn ('expired') để tránh đá văng đột ngột khi đang chơi */
+  authOutReason: 'none' | 'manual' | 'expired';
   username: string;
   error: string;
   /** lần cuối tải BXH thành công (Date.now) */
@@ -415,6 +419,7 @@ interface OnlineState {
 
 export const useOnline = create<OnlineState>()(() => ({
   status: ONLINE ? 'checking' : 'offline',
+  authOutReason: 'none',
   username: '',
   error: '',
   syncedAt: 0,
@@ -438,44 +443,157 @@ export const useOnline = create<OnlineState>()(() => ({
 export const useOnlineStore = useOnline;
 
 const ERRORS: [RegExp, string][] = [
-  [/captcha/i, 'Xác minh chống bot thất bại, thử lại'],
+  [/captcha/i, 'Xác minh chưa thành công, thử lại nhé'],
   [/invalid login credentials/i, 'Sai tên đăng nhập hoặc mật khẩu'],
   [/already registered|already exists/i, 'Tên đăng nhập này đã có người dùng'],
   [/at least \d+|password should/i, 'Mật khẩu chưa đủ mạnh (≥ 8 ký tự, gồm chữ & số)'],
-  // trigger trong database từ chối (tên giữ chỗ / sai định dạng) — Supabase chỉ trả câu chung chung
-  [/database error saving new user/i, 'Tên đăng nhập không hợp lệ hoặc đã bị giữ chỗ'],
-  [/email not confirmed/i, 'Máy chủ đang bật xác nhận email — chủ server cần tắt "Confirm email" (xem ONLINE.md)'],
-  [/signups not allowed|signup.*disabled/i, 'Máy chủ đang khóa đăng ký tài khoản mới'],
+  [/database error saving new user/i, 'Tên đăng nhập không hợp lệ hoặc đã được dùng'],
+  [/email not confirmed/i, 'Tài khoản chưa sẵn sàng, vui lòng thử lại sau'],
+  [/signups not allowed|signup.*disabled/i, 'Hiện tạm ngưng đăng ký tài khoản mới'],
   [/rate limit|too many/i, 'Thử lại quá nhiều lần, đợi một lát nhé'],
-  [/failed to fetch|network/i, 'Không kết nối được máy chủ — kiểm tra mạng'],
+  [/failed to fetch|network/i, 'Kết nối mạng chập chờn — kiểm tra mạng rồi thử lại'],
 ];
-const viError = (msg: string) => ERRORS.find(([re]) => re.test(msg))?.[1] ?? msg;
+const viError = (msg: string) =>
+  ERRORS.find(([re]) => re.test(msg))?.[1] ?? safeUiError(msg, 'Không thể kết nối lúc này, vui lòng thử lại sau.');
 
 let authListenerRegistered = false;
+let initOnlinePromise: Promise<void> | null = null;
+let manualLogoutInProgress = false;
 
-/** mở game: còn phiên đăng nhập cũ thì vào thẳng */
-export async function initOnline() {
+function teardownLocalSession(reason: 'manual' | 'expired') {
+  if (pushDebounceTimer !== undefined) {
+    window.clearTimeout(pushDebounceTimer);
+    pushDebounceTimer = undefined;
+  }
+  pushDeadline = 0;
+  pushInFlight = false;
+  user = null;
+  stopSync();
+  leaveMapRoom();
+  leaveWorldLobby();
+  remote.me = '';
+  remote.weeks = {};
+  remote.levels = null;
+  resetChest();
+  if (reason === 'manual') {
+    resetCharactersLocalState();
+    try {
+      localStorage.removeItem(OWNER_KEY);
+    } catch {
+      // bỏ qua
+    }
+    useGame.getState().resetGame();
+  }
+  sessionRodsOwner = '';
+  sessionPermRods.clear();
+  sessionLockedChibiId = null;
+  lastAppearanceSig = '';
+  lastLocalSnapshot = null;
+  lastScores = '';
+  lastSavePushAt = 0;
+  lastScorePushAt = 0;
+  lastWalletSyncAt = 0;
+  lastPushedMutationRev = -1;
+  seenInviteIds.clear();
+  seenReplyIds.clear();
+  seenPhase8Ids.clear();
+  pendingOutgoingPvp.clear();
+  lastInviteSentMap.clear();
+  remoteRate.clear();
+  useOnline.setState({
+    status: 'out',
+    authOutReason: reason,
+    username: '',
+    error: '',
+    appearance: null,
+    chatMessages: [],
+    unreadChat: 0,
+    lastCatchAlert: null,
+    pendingInvites: [],
+    party: null,
+    incomingPartyInvite: null,
+    incomingPvpInvite: null,
+    activeLiveDuel: null,
+  });
+  bus.emit('social_signal', { kind: 'auth_out', at: Date.now() });
+}
+
+/** mở game: còn phiên đăng nhập cũ thì vào thẳng (idempotent — chống gọi trùng) */
+export function initOnline(): Promise<void> {
+  if (!db) return Promise.resolve();
+  if (initOnlinePromise) return initOnlinePromise;
+  initOnlinePromise = initOnlineImpl().finally(() => {
+    initOnlinePromise = null;
+  });
+  return initOnlinePromise;
+}
+
+async function initOnlineImpl(): Promise<void> {
   if (!db) return;
   if (!authListenerRegistered) {
     authListenerRegistered = true;
     db.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT' || !session?.user) {
-        if (user) {
-          user = null;
-          stopSync();
-          leaveMapRoom();
-          leaveWorldLobby();
-          useOnline.setState({ status: 'out', username: '', error: '', appearance: null });
-          bus.emit('social_signal', { kind: 'auth_out', at: Date.now() });
+      // Bỏ qua INITIAL_SESSION để tránh race đá văng người chơi vừa bấm đăng nhập
+      if (event === 'INITIAL_SESSION') return;
+
+      if (event === 'SIGNED_OUT') {
+        if (manualLogoutInProgress) return;
+        // Xác minh lại trước khi hủy phiên: lỗi mạng/refresh token tạm thời KHÔNG được lập tức đá văng người đang chơi
+        void (async () => {
+          if (!db || manualLogoutInProgress || !user) return;
+          try {
+            const { data: check } = await db.auth.getSession();
+            if (check?.session?.user) {
+              user = check.session.user;
+              useOnline.setState({ status: 'in', authOutReason: 'none' });
+              return;
+            }
+            if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+              const { data: refreshed } = await db.auth.refreshSession();
+              if (refreshed?.session?.user) {
+                user = refreshed.session.user;
+                useOnline.setState({ status: 'in', authOutReason: 'none' });
+                return;
+              }
+            }
+          } catch {
+            // Nếu rớt mạng thoáng qua, vẫn lưu cục bộ an toàn trước khi đánh dấu hết hạn phiên
+          }
+          if (!manualLogoutInProgress && user) {
+            useGame.getState().saveNow();
+            teardownLocalSession('expired');
+          }
+        })();
+        return;
+      }
+
+      if ((event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') && session?.user) {
+        if (!user || user.id === session.user.id) {
+          user = session.user;
+          if (useOnline.getState().status === 'out' && useOnline.getState().authOutReason === 'expired') {
+            useOnline.setState({ status: 'in', authOutReason: 'none' });
+            startSync();
+          }
         }
-      } else if (event === 'TOKEN_REFRESHED' && session?.user) {
-        user = session.user;
       }
     });
   }
-  const { data } = await db.auth.getSession();
-  if (data.session) await startSession(data.session.user);
-  else useOnline.setState({ status: 'out' });
+  try {
+    const { data, error } = await db.auth.getSession();
+    if (error) {
+      devWarn('[online] getSession lỗi:', error.message);
+    }
+    if (data?.session?.user) {
+      await startSession(data.session.user);
+    } else if (!user) {
+      useOnline.setState({ status: 'out', authOutReason: 'none' });
+    }
+  } catch (e) {
+    devWarn('[online] Không đọc được phiên đăng nhập:', e);
+    if (!user) {
+      useOnline.setState({ status: 'out', authOutReason: 'none', error: '' });
+    }
+  }
 }
 
 /** đăng nhập hoặc tạo tài khoản; lỗi thì ghi vào useOnline.error */
@@ -517,99 +635,93 @@ export async function login(usernameRaw: string, passwordRaw: string, create: bo
   useOnline.setState({ status: 'loading', error: '' });
   const token = captchaToken || undefined;
 
-  if (create) {
-    const res = await db.auth.signUp({
+  try {
+    if (create) {
+      const res = await db.auth.signUp({
+        email: emailOf(username),
+        password,
+        options: { data: { username }, captchaToken: token },
+      });
+      const alreadyExists =
+        res.data.user && Array.isArray(res.data.user.identities) && res.data.user.identities.length === 0;
+      if (res.error || !res.data.user || alreadyExists) {
+        recordAuthFail();
+        const raw = alreadyExists ? 'already registered' : res.error?.message ?? 'Đăng ký không thành công';
+        useOnline.setState({ status: 'out', authOutReason: 'none', error: viError(raw) });
+        return false;
+      }
+      clearAuthFail();
+      // Đăng ký thành công: chỉ đăng xuất cục bộ nếu có phiên tạm để không ảnh hưởng thiết bị/tab khác
+      if (res.data.session) {
+        manualLogoutInProgress = true;
+        try {
+          await db.auth.signOut({ scope: 'local' });
+        } finally {
+          manualLogoutInProgress = false;
+        }
+      }
+      useOnline.setState({ status: 'out', authOutReason: 'none', error: '' });
+      return true;
+    }
+
+    const res = await db.auth.signInWithPassword({
       email: emailOf(username),
       password,
-      options: { data: { username }, captchaToken: token },
+      options: { captchaToken: token },
     });
-    const alreadyExists =
-      res.data.user && Array.isArray(res.data.user.identities) && res.data.user.identities.length === 0;
-    if (res.error || !res.data.user || alreadyExists) {
+    if (res.error || !res.data.user || !res.data.session) {
       recordAuthFail();
-      const raw = alreadyExists ? 'already registered' : res.error?.message ?? 'Đăng ký không thành công';
-      useOnline.setState({ status: 'out', error: viError(raw) });
+      useOnline.setState({ status: 'out', authOutReason: 'none', error: viError(res.error?.message ?? 'email not confirmed') });
       return false;
     }
     clearAuthFail();
-    // Đăng ký thành công: Đăng xuất phiên tạm thời để người dùng tự đăng nhập lại
-    await db.auth.signOut();
-    useOnline.setState({ status: 'out', error: '' });
+    await startSession(res.data.user);
     return true;
-  }
-
-  const res = await db.auth.signInWithPassword({
-    email: emailOf(username),
-    password,
-    options: { captchaToken: token },
-  });
-  if (res.error || !res.data.user || !res.data.session) {
-    recordAuthFail();
-    useOnline.setState({ status: 'out', error: viError(res.error?.message ?? 'email not confirmed') });
+  } catch (e) {
+    useOnline.setState({
+      status: 'out',
+      authOutReason: 'none',
+      error: viError(e instanceof Error ? e.message : 'Kết nối mạng chập chờn'),
+    });
     return false;
   }
-  clearAuthFail();
-  await startSession(res.data.user);
-  return true;
 }
 
 export async function logout() {
   if (!db) return;
-  if (pushDebounceTimer !== undefined) {
-    window.clearTimeout(pushDebounceTimer);
-    pushDebounceTimer = undefined;
-  }
+  manualLogoutInProgress = true;
   try {
-    await pushAll();
-  } catch (e) {
-    console.error('Lỗi lưu tiến trình trước khi đăng xuất:', e);
+    if (pushDebounceTimer !== undefined) {
+      window.clearTimeout(pushDebounceTimer);
+      pushDebounceTimer = undefined;
+    }
+    pushDeadline = 0;
+    try {
+      await pushAll();
+    } catch (e) {
+      devError('Lỗi lưu tiến trình trước khi đăng xuất:', e);
+    }
+    try {
+      const { error } = await db.auth.signOut({ scope: 'local' });
+      if (error) {
+        // Đảm bảo dọn token cục bộ kể cả khi offline
+        try {
+          for (const k of Object.keys(localStorage)) {
+            if (k.startsWith('sb-') && k.endsWith('-auth-token')) localStorage.removeItem(k);
+          }
+        } catch {}
+      }
+    } catch {
+      try {
+        for (const k of Object.keys(localStorage)) {
+          if (k.startsWith('sb-') && k.endsWith('-auth-token')) localStorage.removeItem(k);
+        }
+      } catch {}
+    }
+    teardownLocalSession('manual');
+  } finally {
+    manualLogoutInProgress = false;
   }
-  stopSync();
-  leaveMapRoom();
-  leaveWorldLobby();
-  await db.auth.signOut();
-  user = null;
-  remote.me = '';
-  remote.weeks = {};
-  remote.levels = null;
-  resetChest();
-  resetCharactersLocalState();
-  try {
-    localStorage.removeItem(OWNER_KEY);
-  } catch {
-    // bỏ qua
-  }
-  useGame.getState().resetGame();
-  sessionRodsOwner = '';
-  sessionPermRods.clear();
-  sessionLockedChibiId = null;
-  lastAppearanceSig = '';
-  lastLocalSnapshot = null;
-  lastScores = '';
-  lastSavePushAt = 0;
-  lastScorePushAt = 0;
-  pushInFlight = false;
-  seenInviteIds.clear();
-  seenReplyIds.clear();
-  seenPhase8Ids.clear();
-  pendingOutgoingPvp.clear();
-  lastInviteSentMap.clear();
-  remoteRate.clear();
-  useOnline.setState({
-    status: 'out',
-    username: '',
-    error: '',
-    appearance: null,
-    chatMessages: [],
-    unreadChat: 0,
-    lastCatchAlert: null,
-    pendingInvites: [],
-    party: null,
-    incomingPartyInvite: null,
-    incomingPvpInvite: null,
-    activeLiveDuel: null,
-  });
-  bus.emit('social_signal', { kind: 'auth_out', at: Date.now() });
 }
 
 let user: User | null = null;
@@ -703,9 +815,11 @@ function seedSessionPermRods(ownerKey: string, rods: string[] | undefined, locke
     !g0.derby;
   const needsPhase4 =
     !g0.rodEnchants ||
+    !g0.rodEnchantLines ||
+    !g0.rodEnchantCount ||
     typeof g0.enchantRelics !== 'number' ||
     typeof g0.cosmicRelics !== 'number' ||
-    !g0.totems ||
+    Boolean(g0.activeTotem) ||
     !Array.isArray(g0.crabTraps) ||
     typeof g0.crabTrapTier !== 'number' ||
     !g0.aquariumMuseum;
@@ -762,13 +876,20 @@ async function startSession(u: User) {
       if (rawUserSave) userLocalSave = JSON.parse(rawUserSave);
     } catch {}
 
-    // Lấy bản lưu từ Supabase (nếu lỗi mạng thì dùng bản lưu trên máy, tuyệt đối không đăng xuất người chơi)
+    // Lấy bản lưu từ Supabase (nếu lỗi mạng thì dùng bản lưu trên máy, TUYỆT ĐỐI không resetGame xóa save!)
     let cloud: any = null;
+    let cloudFetchFailed = false;
     try {
-      const { data: row } = await db.from('saves').select('data').eq('user_id', u.id).maybeSingle();
-      cloud = row?.data;
+      const { data: row, error: saveErr } = await db.from('saves').select('data').eq('user_id', u.id).maybeSingle();
+      if (saveErr) {
+        cloudFetchFailed = true;
+        devWarn('[online] không tải được save:', saveErr.message);
+      } else {
+        cloud = row?.data;
+      }
     } catch (err) {
-      console.warn('[online] không tải được save từ mây, sử dụng save trên máy:', err);
+      cloudFetchFailed = true;
+      devWarn('[online] không tải được save, dùng bản lưu cục bộ:', err);
     }
 
     remote.me = u.id;
@@ -805,17 +926,17 @@ async function startSession(u: User) {
         store.loadGame(userLocalSave);
       } else {
         if (!store.loadGame(cloud)) {
-          console.warn('[online] Save mây lỗi, thử load save local');
+          devWarn('[online] Save lỗi, thử load bản dự phòng');
           if (userLocalSave && verifySaveIntegrity(userLocalSave)) store.loadGame(userLocalSave);
         }
       }
     }
-    // 2. Mây chưa có nhưng bản lưu riêng của tài khoản này trên máy đã có nhân vật (kiểm tra chữ ký chống bơm trước khi đồng bộ)
-    else if (userLocalSave && userLocalSave.profile?.created && verifySaveIntegrity(userLocalSave)) {
+    // 2. Mây chưa có nhưng bản lưu riêng của tài khoản này trên máy đã có nhân vật
+    else if (userLocalSave && userLocalSave.profile?.created && (cloudFetchFailed || verifySaveIntegrity(userLocalSave))) {
       store.loadGame(userLocalSave);
     }
-    // 3. Tài khoản mới chưa có nhân vật trên mây: reset để vào màn tạo nhân vật
-    else {
+    // 3. Tài khoản mới chắc chắn chưa có nhân vật trên mây (không phải lỗi mạng): reset để vào màn tạo nhân vật
+    else if (!cloudFetchFailed) {
       store.resetGame();
     }
 
@@ -834,15 +955,17 @@ async function startSession(u: User) {
     syncOnlineAppearanceState(loadedGame);
 
     try {
+      const cleanSnap = sanitizeGameState(structuredClone(loadedGame));
+      const snapStr = JSON.stringify(cleanSnap);
       localStorage.setItem(OWNER_KEY, u.id);
-      localStorage.setItem(userSaveKey, JSON.stringify(loadedGame));
-      localStorage.setItem('nong-trai-mao-hiem:save', JSON.stringify(loadedGame));
+      localStorage.setItem(userSaveKey, snapStr);
+      localStorage.setItem('nong-trai-mao-hiem:save', snapStr);
     } catch {
       // bỏ qua
     }
 
     // Vào thẳng màn chọn nhân vật với danh sách nhân vật tải trực tiếp từ DB!
-    useOnline.setState({ status: 'in', username, error: '' });
+    useOnline.setState({ status: 'in', authOutReason: 'none', username, error: '' });
     await loadCharacters();
     const activeChar = useCharacters.getState().list[0];
     if (activeChar && useGame.getState().game.profile.created) {
@@ -866,13 +989,13 @@ async function startSession(u: User) {
     void refreshChest({ quiet: true });
     bus.emit('social_signal', { kind: 'auth_in', at: Date.now() });
   } catch (e) {
-    console.error('[online] Lỗi trong startSession:', e);
+    devError('[online] Lỗi trong startSession:', e);
     // Nếu vẫn có user/phiên hợp lệ, cho vào game bằng save cục bộ thay vì tự động đá văng ra màn đăng nhập
     if (user) {
-      useOnline.setState({ status: 'in', username, error: '' });
+      useOnline.setState({ status: 'in', authOutReason: 'none', username, error: '' });
       startSync();
     } else {
-      useOnline.setState({ status: 'out', error: viError(e instanceof Error ? e.message : String(e)) });
+      useOnline.setState({ status: 'out', authOutReason: 'none', error: viError(e instanceof Error ? e.message : String(e)) });
     }
   }
 }
@@ -884,17 +1007,18 @@ let lastScores = '';
 let pushDebounceTimer: number | undefined;
 let pushDeadline = 0;
 const SAVE_MIN_GAP_MS = 5600;
+const WALLET_SYNC_GAP_MS = 30_000;
 let lastSavePushAt = 0;
 let lastScorePushAt = 0;
+let lastWalletSyncAt = 0;
+let lastPushedMutationRev = -1;
 let pushInFlight = false;
 
 /**
- * Đẩy save lên DB Supabase:
- * - Lưu ngay lập tức vào localStorage (0ms)
- * - Tự động debounce đẩy lên mây (mặc định 600ms) gom các thao tác thay đồ / mua đồ nhanh
+ * Đẩy save lên DB Supabase (tách biệt với localStorage debounce để không gây bão JSON.stringify mỗi giây):
+ * - Chỉ gom các thay đổi thực tế (apply/act) sau delayMs rồi đẩy 1 lần lên mây
  */
-export function pushAllDebounced(delayMs = 600) {
-  useGame.getState().saveNow();
+export function pushAllDebounced(delayMs = 1500) {
   if (!user || !db) return;
   const targetTime = Date.now() + delayMs;
   if (pushDebounceTimer !== undefined && pushDeadline > 0 && pushDeadline <= targetTime) {
@@ -908,10 +1032,11 @@ export function pushAllDebounced(delayMs = 600) {
     pushDebounceTimer = undefined;
     pushDeadline = 0;
     void pushAll();
-  }, Math.max(50, targetTime - Date.now()));
+  }, Math.max(80, targetTime - Date.now()));
 }
 
-// Bảo vệ Cần Vĩnh Viễn / Sò Biển / `chibiId` cố định + tự động đẩy save lên Supabase sau 4s khi có thay đổi trạng thái game
+// Theo dõi thay đổi thực tế của game (mutationRev) — KHÔNG kích hoạt khi tick() 1s rảnh rỗi!
+// Đồng thời tôn trọng cơ chế gãy mất cần (rodBrokenCount tăng) và không gọi apply() đồng bộ bên trong subscribe!
 useGame.subscribe((s, prev) => {
   if (s.game === prev.game) return;
   const ownerKey = user?.id ?? 'local';
@@ -920,8 +1045,11 @@ useGame.subscribe((s, prev) => {
     syncOnlineAppearanceState(s.game);
     return;
   }
+
+  // Nếu vừa có cần câu bị gãy do hết độ bền, xóa cây cần đã gãy khỏi danh sách bảo vệ thay vì hồi sinh nó!
+  const brokeRod = (s.game.rodBrokenCount ?? 0) > (prev.game.rodBrokenCount ?? 0);
   const currentChibi = resolveProfileChibiId(s.game.profile);
-  if (ownerKey !== sessionRodsOwner) {
+  if (ownerKey !== sessionRodsOwner || brokeRod) {
     seedSessionPermRods(ownerKey, s.game.fishingGear?.rods, currentChibi);
   } else {
     if (!sessionLockedChibiId || !isPlayableChibiIdForGender(sessionLockedChibiId, s.game.profile.gender)) {
@@ -932,36 +1060,31 @@ useGame.subscribe((s, prev) => {
     }
   }
 
-  if (!restoringRods && s.game.profile.created) {
-    const curRods = s.game.fishingGear?.rods ?? [];
-    const missingRod = Array.from(sessionPermRods).some((id) => !curRods.includes(id));
+  if (!restoringRods && !brokeRod && s.game.profile.created) {
     const hasRodExpiry = Boolean(s.game.itemExpiry && Object.keys(s.game.itemExpiry).some((k) => k.startsWith('rod_')));
     const missingFields = typeof s.game.shells !== 'number' || typeof s.game.rodBoxResonance !== 'number';
     const expectedChibi = sessionLockedChibiId ?? currentChibi;
     const chibiDrifted = s.game.profile.chibiId !== expectedChibi;
-    if (missingRod || hasRodExpiry || missingFields || chibiDrifted) {
+    if (hasRodExpiry || missingFields || chibiDrifted) {
       restoringRods = true;
-      try {
-        const prevRod = prev.game.fishingGear?.rod;
-        useGame.getState().apply((draft) => {
-          migrateShellRodState(draft);
-          draft.profile.chibiId = expectedChibi;
-          const merged = new Set<string>(['rod_bamboo', ...draft.fishingGear.rods, ...sessionPermRods]);
-          draft.fishingGear.rods = Array.from(merged);
-          if (draft.fishingGear.rod === 'rod_bamboo' && prevRod && prevRod !== 'rod_bamboo' && merged.has(prevRod)) {
-            draft.fishingGear.rod = prevRod;
-          }
-        });
-      } finally {
-        restoringRods = false;
-      }
+      queueMicrotask(() => {
+        try {
+          useGame.getState().apply((draft) => {
+            migrateShellRodState(draft);
+            draft.profile.chibiId = expectedChibi;
+          });
+        } finally {
+          restoringRods = false;
+        }
+      });
       return;
     }
   }
 
   syncOnlineAppearanceState(s.game);
 
-  if (user && db && s.game.profile.created) {
+  // Chỉ đẩy lên Supabase khi có thao tác thực sự thay đổi tiến trình (mutationRev tăng), KHÔNG đẩy vì tick() 1s!
+  if (user && db && s.game.profile.created && s.mutationRev !== prev.mutationRev) {
     pushAllDebounced(5800);
   }
 });
@@ -969,7 +1092,13 @@ useGame.subscribe((s, prev) => {
 function startSync() {
   stopSync();
   timer = window.setInterval(() => {
-    void pushAll().then(refreshBoards);
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const curRev = useGame.getState().mutationRev;
+    if (curRev !== lastPushedMutationRev) {
+      void pushAll().then(refreshBoards);
+    } else {
+      void refreshBoards();
+    }
   }, SYNC_MS);
 }
 
@@ -978,28 +1107,34 @@ function stopSync() {
   timer = undefined;
 }
 
-/** đẩy save + điểm của mình lên máy chủ */
-export async function pushAll() {
-  if (!db || !user) return;
-  const uid = user.id;
-  const now = new Date().toISOString();
-  const g = useGame.getState().game;
-  migrateShellRodState(g);
-  migrateProfileChibiId(g);
-  migratePhase3State(g);
-  migratePhase4State(g);
-  migratePhase8State(g);
-  g.lastTick = Math.max(g.lastTick || 0, Date.now());
-
-  // Luôn sao lưu vào localStorage riêng của tài khoản này để phòng ngừa rớt mạng
-  try {
-    localStorage.setItem(`nong-trai-mao-hiem:save:${uid}`, JSON.stringify(g));
-    localStorage.setItem('nong-trai-mao-hiem:save', JSON.stringify(g));
-    localStorage.setItem(OWNER_KEY, uid);
-  } catch {}
+/** đẩy save + điểm của mình lên máy chủ (không mutate live state & luôn giữ chữ ký _sig hợp lệ) */
+export async function pushAll(opts?: { light?: boolean }) {
+  const activeUser = user;
+  if (!db || !activeUser) return;
+  const uid = activeUser.id;
+  const nowIso = new Date().toISOString();
+  const rawG = useGame.getState().game;
 
   // Chưa tạo nhân vật thì không đẩy save lên mây để tránh đè save trắng
-  if (!g.profile.created) return;
+  if (!rawG.profile.created) return;
+
+  // Clone + sanitize để tính đúng chữ ký _sig khớp với lastTick mà KHÔNG mutate live React state
+  const snap = structuredClone(rawG);
+  migrateShellRodState(snap);
+  migrateProfileChibiId(snap);
+  migratePhase3State(snap);
+  migratePhase4State(snap);
+  migratePhase8State(snap);
+  snap.lastTick = Math.max(snap.lastTick || 0, Date.now());
+  const cleanSnap = sanitizeGameState(snap);
+
+  // Luôn sao lưu bản đã ký _sig hợp lệ vào localStorage phòng ngừa rớt mạng
+  try {
+    const serialized = JSON.stringify(cleanSnap);
+    localStorage.setItem(`nong-trai-mao-hiem:save:${uid}`, serialized);
+    localStorage.setItem('nong-trai-mao-hiem:save', serialized);
+    localStorage.setItem(OWNER_KEY, uid);
+  } catch {}
 
   // Chống gửi trùng/gửi nhanh hơn giới hạn 5s của trigger DB (`P0429`)
   const nowMs = Date.now();
@@ -1009,33 +1144,44 @@ export async function pushAll() {
   }
   const sinceSave = nowMs - lastSavePushAt;
   if (lastSavePushAt > 0 && sinceSave < SAVE_MIN_GAP_MS) {
-    pushAllDebounced(SAVE_MIN_GAP_MS - sinceSave + 200);
+    pushAllDebounced(SAVE_MIN_GAP_MS - sinceSave + 250);
     return;
   }
 
   pushInFlight = true;
+  const revAtStart = useGame.getState().mutationRev;
   try {
     try {
       lastSavePushAt = Date.now();
-      const res = await db.from('saves').upsert({ user_id: uid, data: g, updated_at: now });
+      const res = await db.from('saves').upsert({ user_id: uid, data: cleanSnap, updated_at: nowIso });
       if (res.error) {
         if (res.error.code === 'P0429') {
-          pushAllDebounced(SAVE_MIN_GAP_MS + 400);
+          pushAllDebounced(SAVE_MIN_GAP_MS + 500);
         } else {
-          console.warn('[online] lỗi lưu saves lên Supabase:', res.error);
+          devWarn('[online] lỗi lưu saves:', res.error);
         }
+      } else {
+        lastPushedMutationRev = revAtStart;
       }
-      await syncActiveCharacterToDb(g);
+      if (!opts?.light) {
+        await syncActiveCharacterToDb(cleanSnap);
+      }
     } catch (e) {
-      console.warn('[online] lỗi lưu saves lên Supabase:', e);
+      devWarn('[online] lỗi lưu saves:', e);
     }
 
-    // Đồng bộ ví server & bảng xếp hạng điểm
+    if (opts?.light) return;
+
+    // Đồng bộ ví server (tối đa mỗi 30s) & bảng xếp hạng điểm
     try {
-      await syncWallet({ quiet: true });
-      const name = g.profile.name;
-      const weeks = myWeeklyScores(g);
-      const sig = JSON.stringify([name, g.player.level, weeks]);
+      const walletNow = Date.now();
+      if (walletNow - lastWalletSyncAt >= WALLET_SYNC_GAP_MS) {
+        lastWalletSyncAt = walletNow;
+        await syncWallet({ quiet: true });
+      }
+      const name = cleanSnap.profile.name;
+      const weeks = myWeeklyScores(cleanSnap);
+      const sig = JSON.stringify([name, cleanSnap.player.level, weeks]);
       if (sig === lastScores) return;
       const scoreNowMs = Date.now();
       if (lastScorePushAt > 0 && scoreNowMs - lastScorePushAt < SAVE_MIN_GAP_MS) {
@@ -1043,15 +1189,30 @@ export async function pushAll() {
         return;
       }
       lastScorePushAt = scoreNowMs;
-      const p1 = db.from('players').upsert({ user_id: uid, username: usernameOf(user), name, level: g.player.level, updated_at: now });
+      const p1 = db.from('players').upsert({
+        user_id: uid,
+        username: usernameOf(activeUser),
+        name,
+        level: cleanSnap.player.level,
+        updated_at: nowIso,
+      });
       const p2 = db
         .from('weekly_scores')
-        .upsert(Object.entries(weeks).map(([wk, scores]) => ({ user_id: uid, week_key: wk, name, scores, updated_at: now })), { onConflict: 'user_id,week_key' });
+        .upsert(
+          Object.entries(weeks).map(([wk, scores]) => ({
+            user_id: uid,
+            week_key: wk,
+            name,
+            scores,
+            updated_at: nowIso,
+          })),
+          { onConflict: 'user_id,week_key' },
+        );
       const [r1, r2] = await Promise.all([p1, p2]);
       if (r1.error || r2.error) throw r1.error ?? r2.error;
       lastScores = sig;
     } catch (e) {
-      console.warn('[online] đẩy ví/điểm lỗi', e);
+      devWarn('[online] đẩy ví/điểm lỗi', e);
     }
   } finally {
     pushInFlight = false;
@@ -1075,20 +1236,26 @@ export async function refreshBoards() {
     remote.weeks = weeks;
     remote.levels = p.data.map((r) => ({ id: r.user_id, name: r.name, scores: { level: r.level } }));
 
-    // Tự động đồng bộ điểm câu cá tuần từ server về state máy nếu điểm trên server cao hơn
+    // Chỉ cập nhật qua store.apply() khi thực sự có điểm tuần/kỷ lục từ server cao hơn (không mutate trực tiếp)
     const myFishRow = weeks[g.fishing.week.key]?.find((r) => r.id === uid);
-    if (myFishRow?.scores?.fish !== undefined && myFishRow.scores.fish > g.fishing.week.points) {
-      g.fishing.week.points = myFishRow.scores.fish;
+    const needWeekPts = myFishRow?.scores?.fish !== undefined && myFishRow.scores.fish > g.fishing.week.points;
+    const needBigCm = myFishRow?.scores?.fish_big !== undefined && myFishRow.scores.fish_big > (g.fishing.biggest?.cm ?? 0);
+    if (needWeekPts || needBigCm) {
+      useGame.getState().apply((draft, nowMs) => {
+        if (needWeekPts && myFishRow?.scores?.fish !== undefined) {
+          draft.fishing.week.points = myFishRow.scores.fish;
+        }
+        if (needBigCm && myFishRow?.scores?.fish_big !== undefined) {
+          if (!draft.fishing.biggest) draft.fishing.biggest = { id: 'fish_perch', cm: myFishRow.scores.fish_big };
+          else draft.fishing.biggest.cm = myFishRow.scores.fish_big;
+        }
+        syncTopTitles(draft, nowMs);
+      });
     }
-    if (myFishRow?.scores?.fish_big !== undefined && myFishRow.scores.fish_big > (g.fishing.biggest?.cm ?? 0)) {
-      if (!g.fishing.biggest) g.fishing.biggest = { id: 'fish_perch', cm: myFishRow.scores.fish_big };
-      else g.fishing.biggest.cm = myFishRow.scores.fish_big;
-    }
-    syncTopTitles(g, Date.now());
 
     useOnline.setState({ syncedAt: Date.now() });
   } catch (e) {
-    console.warn('[online] tải BXH lỗi', e);
+    devWarn('[online] tải BXH lỗi', e);
   }
 }
 
@@ -1098,7 +1265,11 @@ if (db) {
       window.clearTimeout(pushDebounceTimer);
       pushDebounceTimer = undefined;
     }
-    void pushAll();
+    pushDeadline = 0;
+    useGame.getState().saveNow();
+    if (user && useGame.getState().mutationRev !== lastPushedMutationRev) {
+      void pushAll({ light: true });
+    }
   };
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushSync();
@@ -1260,15 +1431,117 @@ export function clearUnreadChat(): void {
   }
 }
 
-function publishPeersStore() {
+let peersPublishTimer: number | undefined;
+let lastPeersPublishAt = 0;
+
+function pruneStalePeers(): boolean {
   const now = Date.now();
+  let removed = false;
   // Chỉ dọn người chơi khi đã mất mặt trong Presence lẫn không có gói broadcast > 55 giây
   for (const [uid, p] of peerMap.entries()) {
     if (!presentKeys.has(uid) && now - p.updatedAt > 55_000) {
       peerMap.delete(uid);
+      removed = true;
     }
   }
+  return removed;
+}
+
+function flushPeersStore() {
+  if (peersPublishTimer !== undefined) {
+    window.clearTimeout(peersPublishTimer);
+    peersPublishTimer = undefined;
+  }
+  pruneStalePeers();
+  lastPeersPublishAt = Date.now();
   useOnline.setState({ peers: Array.from(peerMap.values()) });
+}
+
+/** Đẩy danh sách peers vào Zustand: immediate=true cho join/leave/emote; gộp tối đa 4Hz (250ms) cho gói di chuyển để chống bão re-render */
+function publishPeersStore(immediate = false) {
+  if (immediate) {
+    flushPeersStore();
+    return;
+  }
+  const now = Date.now();
+  const elapsed = now - lastPeersPublishAt;
+  if (elapsed >= 240) {
+    flushPeersStore();
+    return;
+  }
+  if (peersPublishTimer === undefined) {
+    peersPublishTimer = window.setTimeout(flushPeersStore, Math.max(40, 240 - elapsed));
+  }
+}
+
+const DEFAULT_REMOTE_COSMETICS: OnlineCosmeticSlots = {
+  hat: null,
+  top: null,
+  bottom: null,
+  shoes: null,
+  neck: null,
+  ear: null,
+  face: null,
+  back: null,
+  wings: null,
+  pet: null,
+};
+
+function normalizeRemoteAppearance(
+  raw: Partial<OnlinePlayerAppearance> | null | undefined,
+  fallback?: OnlinePlayerAppearance | null,
+): OnlinePlayerAppearance {
+  const base = fallback ?? {
+    chibiId: 'boy_1' as PlayableChibiId,
+    gender: 'm' as const,
+    hair: 0,
+    hairStyle: 'short',
+    skin: 1,
+    eyes: 0,
+    eyeStyle: 'sparkle',
+    cloth: 0,
+    rodId: '',
+    cosmetics: { ...DEFAULT_REMOTE_COSMETICS },
+  };
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...base,
+      cosmetics: { ...DEFAULT_REMOTE_COSMETICS, ...(base.cosmetics ?? {}) },
+    };
+  }
+  const gender: 'm' | 'f' = raw.gender === 'f' ? 'f' : raw.gender === 'm' ? 'm' : base.gender;
+  const chibiId = isPlayableChibiIdForGender(raw.chibiId, gender)
+    ? raw.chibiId
+    : isPlayableChibiIdForGender(base.chibiId, gender)
+      ? base.chibiId
+      : inferDefaultChibiId(gender, raw.hairStyle ?? base.hairStyle);
+  const rawCos = raw.cosmetics && typeof raw.cosmetics === 'object' ? raw.cosmetics : null;
+  const baseCos = base.cosmetics ?? DEFAULT_REMOTE_COSMETICS;
+  const pickStr = (v: unknown, fb: string | null) =>
+    v === null ? null : typeof v === 'string' && v.length <= 48 ? v : fb;
+  return {
+    chibiId,
+    gender,
+    hair: Math.round(clampFinite(raw.hair, 0, 20, base.hair)),
+    hairStyle: typeof raw.hairStyle === 'string' && raw.hairStyle ? raw.hairStyle.slice(0, 32) : base.hairStyle,
+    skin: Math.round(clampFinite(raw.skin, 0, 12, base.skin)),
+    eyes: Math.round(clampFinite(raw.eyes, 0, 20, base.eyes)),
+    eyeStyle: typeof raw.eyeStyle === 'string' && raw.eyeStyle ? raw.eyeStyle.slice(0, 32) : base.eyeStyle,
+    cloth: Math.round(clampFinite(raw.cloth, 0, 20, base.cloth)),
+    rodId: typeof raw.rodId === 'string' ? raw.rodId.slice(0, 48) : base.rodId,
+    cosmetics: {
+      hat: pickStr(rawCos?.hat, baseCos.hat),
+      top: pickStr(rawCos?.top, baseCos.top),
+      bottom: pickStr(rawCos?.bottom, baseCos.bottom),
+      shoes: pickStr(rawCos?.shoes, baseCos.shoes),
+      neck: pickStr(rawCos?.neck, baseCos.neck),
+      ear: pickStr(rawCos?.ear, baseCos.ear),
+      face: pickStr(rawCos?.face, baseCos.face),
+      back: pickStr(rawCos?.back, baseCos.back),
+      wings: pickStr(rawCos?.wings, baseCos.wings),
+      pet: pickStr(rawCos?.pet, baseCos.pet),
+    },
+  };
 }
 
 function mergePresencePeer(raw: unknown, myId: string): OnlinePlayerBroadcast | null {
@@ -1300,7 +1573,7 @@ function mergePresencePeer(raw: unknown, myId: string): OnlinePlayerBroadcast | 
     x: clampFinite(p.x, 0, 4096, existing?.x ?? 36 * 16),
     y: clampFinite(p.y, 0, 4096, existing?.y ?? 20 * 16),
     dir: safeDir,
-    appearance: p.appearance,
+    appearance: normalizeRemoteAppearance(p.appearance, existing?.appearance),
     titleId: typeof p.titleId === 'string' ? p.titleId.slice(0, 48) : existing?.titleId ?? null,
     inBoat: Boolean(p.inBoat),
     boatId: p.boatId ?? existing?.boatId ?? 'boat_bamboo',
@@ -1402,8 +1675,14 @@ function syncLobbyPlayers(ch: RealtimeChannel, myId: string) {
   useOnline.setState({ worldPlayers: list });
 }
 
-/** Rời sảnh toàn thế giới */
+let lobbyJoinSeq = 0;
+let lobbyTeardownPromise: Promise<void> = Promise.resolve();
+let lobbyRetryCount = 0;
+
+/** Rời sảnh toàn thế giới (đợi removeChannel tuần tự tránh đụng topic) */
 export function leaveWorldLobby(): void {
+  lobbyJoinSeq++;
+  lobbyRetryCount = 0;
   if (lobbyReconnectTimer !== undefined) {
     window.clearTimeout(lobbyReconnectTimer);
     lobbyReconnectTimer = undefined;
@@ -1412,17 +1691,20 @@ export function leaveWorldLobby(): void {
   const old = lobbyChannel;
   lobbyChannel = null;
   if (old && db) {
-    try {
-      void old.untrack().catch(() => {});
-      void db.removeChannel(old);
-    } catch {
-      // bỏ qua lỗi đóng kênh
-    }
+    const client = db;
+    lobbyTeardownPromise = lobbyTeardownPromise.then(async () => {
+      try {
+        await old.untrack().catch(() => {});
+        await client.removeChannel(old);
+      } catch {
+        // bỏ qua lỗi đóng kênh
+      }
+    });
   }
   useOnline.setState({ worldPlayers: [], pendingInvites: [] });
 }
 
-/** Tham gia sảnh toàn 6 thế giới (`fishing-world:lobby`) để biết ai đang câu ở bản đồ nào & nhận lời rủ đi câu xuyên bản đồ */
+/** Tham gia sảnh toàn 6 thế giới (`fishing-world:lobby`) — serialize teardown trước khi mở cùng topic */
 export function joinWorldLobby(mapId: string): void {
   if (!db || !user || !ONLINE) {
     if (lobbyChannel) leaveWorldLobby();
@@ -1434,55 +1716,65 @@ export function joinWorldLobby(mapId: string): void {
     return;
   }
 
-  try {
-    const ch = db.channel('fishing-world:lobby', {
-      config: { presence: { key: myId }, broadcast: { self: false } },
-    });
+  const seq = ++lobbyJoinSeq;
+  void lobbyTeardownPromise.then(() => {
+    if (seq !== lobbyJoinSeq || !db || !user || !ONLINE || lobbyChannel) return;
+    try {
+      const ch = db.channel('fishing-world:lobby', {
+        config: { presence: { key: myId }, broadcast: { self: false } },
+      });
 
-    ch.on('presence', { event: 'sync' }, () => {
-      syncLobbyPlayers(ch, myId);
-    });
-    ch.on('presence', { event: 'join' }, () => {
-      syncLobbyPlayers(ch, myId);
-    });
-    ch.on('presence', { event: 'leave' }, () => {
-      syncLobbyPlayers(ch, myId);
-    });
-    ch.on('broadcast', { event: 'fishing_invite' }, ({ payload }) => {
-      if (lobbyChannel !== ch) return;
-      receiveFishingInvite(payload, myId);
-    });
-    ch.on('broadcast', { event: 'fishing_invite_reply' }, ({ payload }) => {
-      if (lobbyChannel !== ch) return;
-      receiveFishingInviteReply(payload, myId);
-    });
-    registerPhase8ChannelListeners(ch, myId, false);
+      ch.on('presence', { event: 'sync' }, () => {
+        if (lobbyChannel !== ch) return;
+        syncLobbyPlayers(ch, myId);
+      });
+      ch.on('presence', { event: 'join' }, () => {
+        if (lobbyChannel !== ch) return;
+        syncLobbyPlayers(ch, myId);
+      });
+      ch.on('presence', { event: 'leave' }, () => {
+        if (lobbyChannel !== ch) return;
+        syncLobbyPlayers(ch, myId);
+      });
+      ch.on('broadcast', { event: 'fishing_invite' }, ({ payload }) => {
+        if (lobbyChannel !== ch) return;
+        receiveFishingInvite(payload, myId);
+      });
+      ch.on('broadcast', { event: 'fishing_invite_reply' }, ({ payload }) => {
+        if (lobbyChannel !== ch) return;
+        receiveFishingInviteReply(payload, myId);
+      });
+      registerPhase8ChannelListeners(ch, myId, false);
 
-    lobbyChannel = ch;
-    ch.subscribe((status) => {
-      if (lobbyChannel !== ch) return;
-      if (status === 'SUBSCRIBED') {
-        lobbyReady = true;
-        const g = useGame.getState().game;
-        if (g.profile.created) {
-          lastLobbyTrackAt = Date.now();
-          void ch.track(buildLobbyPresencePayload(g, activeRoomMap || mapId));
+      lobbyChannel = ch;
+      ch.subscribe((status) => {
+        if (lobbyChannel !== ch) return;
+        if (status === 'SUBSCRIBED') {
+          lobbyReady = true;
+          lobbyRetryCount = 0;
+          const g = useGame.getState().game;
+          if (g.profile.created) {
+            lastLobbyTrackAt = Date.now();
+            void ch.track(buildLobbyPresencePayload(g, activeRoomMap || mapId));
+          }
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          lobbyReady = false;
+          if (lobbyReconnectTimer === undefined && user && ONLINE && lobbyRetryCount < 6) {
+            const delay = Math.min(30_000, 4000 * 2 ** lobbyRetryCount);
+            lobbyRetryCount++;
+            lobbyReconnectTimer = window.setTimeout(() => {
+              lobbyReconnectTimer = undefined;
+              const curMap = activeRoomMap || mapId;
+              leaveWorldLobby();
+              if (activeRoomMap) joinWorldLobby(curMap);
+            }, delay);
+          }
         }
-      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-        lobbyReady = false;
-        if (lobbyReconnectTimer === undefined && user && ONLINE) {
-          lobbyReconnectTimer = window.setTimeout(() => {
-            lobbyReconnectTimer = undefined;
-            const curMap = activeRoomMap || mapId;
-            leaveWorldLobby();
-            if (activeRoomMap) joinWorldLobby(curMap);
-          }, 5000);
-        }
-      }
-    });
-  } catch (e) {
-    console.warn('[online] Không kết nối được World Lobby:', e);
-  }
+      });
+    } catch (e) {
+      devWarn('[online] Không kết nối được World Lobby:', e);
+    }
+  });
 }
 
 /** Cập nhật vị trí bản đồ / trạng thái trên sảnh toàn 6 thế giới */
@@ -1500,8 +1792,14 @@ export function updateWorldLobbyPresence(
   void lobbyChannel.track(buildLobbyPresencePayload(g, mapId, extra));
 }
 
-/** Rời phòng Realtime hiện tại và dọn sạch kênh/peers */
+let roomJoinSeq = 0;
+let roomTeardownPromise: Promise<void> = Promise.resolve();
+let roomRetryCount = 0;
+
+/** Rời phòng Realtime hiện tại và dọn sạch kênh/peers (chờ removeChannel tuần tự tránh đụng topic) */
 export function leaveMapRoom(): void {
+  roomJoinSeq++;
+  roomRetryCount = 0;
   if (roomReconnectTimer !== undefined) {
     window.clearTimeout(roomReconnectTimer);
     roomReconnectTimer = undefined;
@@ -1510,17 +1808,24 @@ export function leaveMapRoom(): void {
     window.clearInterval(roomSweeperTimer);
     roomSweeperTimer = undefined;
   }
+  if (peersPublishTimer !== undefined) {
+    window.clearTimeout(peersPublishTimer);
+    peersPublishTimer = undefined;
+  }
   activeRoomReady = false;
   const old = activeRoomChannel;
   activeRoomChannel = null;
   activeRoomMap = null;
   if (old && db) {
-    try {
-      void old.untrack().catch(() => {});
-      void db.removeChannel(old);
-    } catch {
-      // bỏ qua lỗi đóng kênh
-    }
+    const client = db;
+    roomTeardownPromise = roomTeardownPromise.then(async () => {
+      try {
+        await old.untrack().catch(() => {});
+        await client.removeChannel(old);
+      } catch {
+        // bỏ qua lỗi đóng kênh
+      }
+    });
   }
   peerMap.clear();
   presentKeys.clear();
@@ -1545,112 +1850,120 @@ export function joinMapRoom(mapId: string): void {
   }
 
   leaveMapRoom();
+  const seq = ++roomJoinSeq;
   const myId = user.id;
   activeRoomMap = mapId;
   useOnline.setState({ roomMapId: mapId, roomStatus: 'connecting', peers: [] });
   joinWorldLobby(mapId);
 
-  try {
-    const ch = db.channel(`fishing-room:${mapId}`, {
-      config: {
-        presence: { key: myId },
-        broadcast: { self: false },
-      },
-    });
+  void roomTeardownPromise.then(() => {
+    if (seq !== roomJoinSeq || !db || !user || !ONLINE || activeRoomMap !== mapId) return;
+    try {
+      const ch = db.channel(`fishing-room:${mapId}`, {
+        config: {
+          presence: { key: myId },
+          broadcast: { self: false },
+        },
+      });
 
-    ch.on('presence', { event: 'sync' }, () => {
-      if (activeRoomChannel !== ch) return;
-      syncPresenceFromChannel(ch, myId);
-    });
+      ch.on('presence', { event: 'sync' }, () => {
+        if (activeRoomChannel !== ch) return;
+        syncPresenceFromChannel(ch, myId);
+      });
 
-    ch.on('presence', { event: 'join' }, ({ key, newPresences }) => {
-      if (activeRoomChannel !== ch || key === myId) return;
-      const wasKnown = key ? peerMap.has(String(key)) : false;
-      let joinedPeer: OnlinePlayerBroadcast | null = null;
-      if (Array.isArray(newPresences)) {
-        for (const raw of newPresences) {
-          const p = mergePresencePeer(raw, myId);
-          if (p) {
-            presentKeys.add(p.userId);
-            joinedPeer = p;
+      ch.on('presence', { event: 'join' }, ({ key, newPresences }) => {
+        if (activeRoomChannel !== ch || key === myId) return;
+        const wasKnown = key ? peerMap.has(String(key)) : false;
+        let joinedPeer: OnlinePlayerBroadcast | null = null;
+        if (Array.isArray(newPresences)) {
+          for (const raw of newPresences) {
+            const p = mergePresencePeer(raw, myId);
+            if (p) {
+              presentKeys.add(p.userId);
+              joinedPeer = p;
+            }
           }
         }
-      }
-      if (joinedPeer) {
-        publishPeersStore();
+        if (joinedPeer) {
+          publishPeersStore(true);
+          if (!wasKnown) {
+            appendChatMessage(
+              {
+                kind: 'system',
+                userId: joinedPeer.userId,
+                name: joinedPeer.name,
+                text: `vừa ghé ${MAP_SHORT_LABEL[mapId] ?? 'vùng nước này'}`,
+                emoji: '✨',
+                at: Date.now(),
+                map: mapId,
+              },
+              false,
+            );
+          }
+        }
+        // Gửi ngay ảnh chụp trạng thái mới nhất để người mới vào thấy mình tức thì (<150ms)
         if (!wasKnown) {
-          appendChatMessage(
-            {
-              kind: 'system',
-              userId: joinedPeer.userId,
-              name: joinedPeer.name,
-              text: `vừa ghé ${MAP_SHORT_LABEL[mapId] ?? 'vùng nước này'}`,
-              emoji: '✨',
-              at: Date.now(),
-              map: mapId,
-            },
-            false,
-          );
+          const g = useGame.getState().game;
+          if (g.profile.created) {
+            const snap = lastLocalSnapshot && lastLocalSnapshot.map === mapId
+              ? { ...lastLocalSnapshot, updatedAt: Date.now() }
+              : { ...buildOnlinePlayerBroadcast(g), map: mapId };
+            broadcastPlayerState(snap, { force: true });
+          }
         }
-      }
-      // Gửi ngay ảnh chụp trạng thái mới nhất để người mới vào thấy mình tức thì (<150ms)
-      if (!wasKnown) {
-        const g = useGame.getState().game;
-        if (g.profile.created) {
-          const snap = lastLocalSnapshot && lastLocalSnapshot.map === mapId
-            ? { ...lastLocalSnapshot, updatedAt: Date.now() }
-            : { ...buildOnlinePlayerBroadcast(g), map: mapId };
-          broadcastPlayerState(snap, { force: true });
-        }
-      }
-    });
-
-    ch.on('presence', { event: 'leave' }, ({ key, currentPresences }) => {
-      if (activeRoomChannel !== ch || !key) return;
-      // Nếu người chơi chỉ cập nhật track() hoặc còn phiên khác thì KHÔNG xóa (tránh chớp tắt nhân vật!)
-      if (Array.isArray(currentPresences) && currentPresences.length > 0) return;
-      const uid = String(key);
-      presentKeys.delete(uid);
-      if (peerMap.delete(uid)) {
-        publishPeersStore();
-      }
-    });
-
-    ch.on('broadcast', { event: 'player_state' }, ({ payload }) => {
-      if (activeRoomChannel !== ch) return;
-      const p = payload as OnlinePlayerBroadcast | undefined;
-      if (!p || !p.userId || p.userId === myId || p.map !== activeRoomMap) return;
-      if (!presentKeys.has(p.userId) && !isValidUuid(p.userId)) return;
-      const existing = peerMap.get(p.userId);
-      if (!existing && peerMap.size >= MAX_ROOM_PEERS) return;
-      const now = Date.now();
-      const keepEmote = existing && existing.emoteAt && now - existing.emoteAt < 5000;
-      const safeDir = typeof p.dir === 'string' && VALID_DIRS.has(p.dir) ? p.dir : existing?.dir ?? 'down';
-      peerMap.set(p.userId, {
-        ...existing,
-        ...p,
-        name: sanitizeRealtimeText(p.name, 24) || existing?.name || 'Cần Thủ',
-        level: Math.round(clampFinite(p.level, 1, 100, existing?.level ?? 1)),
-        x: clampFinite(p.x, 0, 4096, existing?.x ?? 36 * 16),
-        y: clampFinite(p.y, 0, 4096, existing?.y ?? 20 * 16),
-        dir: safeDir,
-        petEvoLv: Math.round(clampFinite(p.petEvoLv, 0, 10, existing?.petEvoLv ?? 0)),
-        fishing: p.fishing
-          ? {
-              phase: p.fishing.phase,
-              bx: clampFinite(p.fishing.bx, 0, 4096, 0),
-              by: clampFinite(p.fishing.by, 0, 4096, 0),
-              bobberId: typeof p.fishing.bobberId === 'string' ? p.fishing.bobberId.slice(0, 40) : undefined,
-              tension: clampFinite(p.fishing.tension, 0, 1, 0),
-            }
-          : null,
-        updatedAt: now,
-        ...(keepEmote && !p.activeEmote
-          ? { activeEmote: existing.activeEmote, chatText: existing.chatText, emoteAt: existing.emoteAt }
-          : {}),
       });
-      publishPeersStore();
-    });
+
+      ch.on('presence', { event: 'leave' }, ({ key, currentPresences }) => {
+        if (activeRoomChannel !== ch || !key) return;
+        // Nếu người chơi chỉ cập nhật track() hoặc còn phiên khác thì KHÔNG xóa (tránh chớp tắt nhân vật!)
+        if (Array.isArray(currentPresences) && currentPresences.length > 0) return;
+        const uid = String(key);
+        presentKeys.delete(uid);
+        if (peerMap.delete(uid)) {
+          publishPeersStore(true);
+        }
+      });
+
+      ch.on('broadcast', { event: 'player_state' }, ({ payload }) => {
+        if (activeRoomChannel !== ch) return;
+        const p = payload as Partial<OnlinePlayerBroadcast> | undefined;
+        if (!p || !p.userId || p.userId === myId || p.map !== activeRoomMap) return;
+        if (!presentKeys.has(p.userId) && !isValidUuid(p.userId)) return;
+        const existing = peerMap.get(p.userId);
+        if (!existing && peerMap.size >= MAX_ROOM_PEERS) return;
+        const now = Date.now();
+        const keepEmote = existing && existing.emoteAt && now - existing.emoteAt < 5000;
+        const safeDir = typeof p.dir === 'string' && VALID_DIRS.has(p.dir) ? p.dir : existing?.dir ?? 'down';
+        const safeAppearance = normalizeRemoteAppearance(p.appearance, existing?.appearance);
+        const phaseChanged = Boolean(existing?.fishing?.phase !== p.fishing?.phase);
+        peerMap.set(p.userId, {
+          ...existing,
+          ...p,
+          userId: p.userId,
+          map: activeRoomMap,
+          name: sanitizeRealtimeText(p.name, 24) || existing?.name || 'Cần Thủ',
+          level: Math.round(clampFinite(p.level, 1, 100, existing?.level ?? 1)),
+          x: clampFinite(p.x, 0, 4096, existing?.x ?? 36 * 16),
+          y: clampFinite(p.y, 0, 4096, existing?.y ?? 20 * 16),
+          dir: safeDir,
+          appearance: safeAppearance,
+          petEvoLv: Math.round(clampFinite(p.petEvoLv, 0, 10, existing?.petEvoLv ?? 0)),
+          fishing: p.fishing
+            ? {
+                phase: p.fishing.phase,
+                bx: clampFinite(p.fishing.bx, 0, 4096, 0),
+                by: clampFinite(p.fishing.by, 0, 4096, 0),
+                bobberId: typeof p.fishing.bobberId === 'string' ? p.fishing.bobberId.slice(0, 40) : undefined,
+                tension: clampFinite(p.fishing.tension, 0, 1, 0),
+              }
+            : null,
+          updatedAt: now,
+          ...(keepEmote && !p.activeEmote
+            ? { activeEmote: existing.activeEmote, chatText: existing.chatText, emoteAt: existing.emoteAt }
+            : {}),
+        });
+        publishPeersStore(!existing || phaseChanged);
+      });
 
     ch.on('broadcast', { event: 'fishing_invite' }, ({ payload }) => {
       if (activeRoomChannel !== ch) return;
@@ -1873,55 +2186,61 @@ export function joinMapRoom(mapId: string): void {
       });
     });
 
-    activeRoomChannel = ch;
-    ch.subscribe((status) => {
-      if (activeRoomChannel !== ch) return;
-      if (status === 'SUBSCRIBED') {
-        activeRoomReady = true;
-        useOnline.setState({ roomStatus: 'connected' });
-        const g = useGame.getState().game;
-        if (g.profile.created) {
-          const initial = { ...buildOnlinePlayerBroadcast(g), map: mapId };
-          lastLocalSnapshot = initial;
-          lastPresenceTrackAt = Date.now();
-          void ch.track(initial);
-          broadcastPlayerState(initial, { force: true });
+      activeRoomChannel = ch;
+      ch.subscribe((status) => {
+        if (activeRoomChannel !== ch) return;
+        if (status === 'SUBSCRIBED') {
+          activeRoomReady = true;
+          roomRetryCount = 0;
+          useOnline.setState({ roomStatus: 'connected' });
+          const g = useGame.getState().game;
+          if (g.profile.created) {
+            const initial = { ...buildOnlinePlayerBroadcast(g), map: mapId };
+            lastLocalSnapshot = initial;
+            lastPresenceTrackAt = Date.now();
+            void ch.track(initial);
+            broadcastPlayerState(initial, { force: true });
+          }
+          updateWorldLobbyPresence(mapId, undefined, true);
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          activeRoomReady = false;
+          useOnline.setState({ roomStatus: 'error' });
+          if (roomReconnectTimer === undefined && user && ONLINE && roomRetryCount < 6) {
+            const retryMap = mapId;
+            const delay = Math.min(30_000, 4000 * 2 ** roomRetryCount);
+            roomRetryCount++;
+            roomReconnectTimer = window.setTimeout(() => {
+              roomReconnectTimer = undefined;
+              if (activeRoomMap === retryMap) {
+                leaveMapRoom();
+                joinMapRoom(retryMap);
+              }
+            }, delay);
+          }
         }
-        updateWorldLobbyPresence(mapId, undefined, true);
-      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-        activeRoomReady = false;
-        useOnline.setState({ roomStatus: 'error' });
-        if (roomReconnectTimer === undefined && user && ONLINE) {
-          const retryMap = mapId;
-          roomReconnectTimer = window.setTimeout(() => {
-            roomReconnectTimer = undefined;
-            if (activeRoomMap === retryMap) {
-              leaveMapRoom();
-              joinMapRoom(retryMap);
-            }
-          }, 4000);
-        }
-      }
-    });
+      });
 
-    roomSweeperTimer = window.setInterval(() => {
-      publishPeersStore();
-      const nowMs = Date.now();
-      const curState = useOnline.getState();
-      if (curState.pendingInvites.some((inv) => inv.expiresAt <= nowMs)) {
-        useOnline.setState({ pendingInvites: curState.pendingInvites.filter((inv) => inv.expiresAt > nowMs) });
-      }
-      if (curState.incomingPartyInvite && curState.incomingPartyInvite.expiresAt <= nowMs) {
-        useOnline.setState({ incomingPartyInvite: null });
-      }
-      if (curState.incomingPvpInvite && curState.incomingPvpInvite.expiresAt <= nowMs) {
-        useOnline.setState({ incomingPvpInvite: null });
-      }
-    }, 5_000);
-  } catch (e) {
-    console.warn('[online] Không kết nối được Realtime room:', e);
-    useOnline.setState({ roomStatus: 'error' });
-  }
+      roomSweeperTimer = window.setInterval(() => {
+        if (pruneStalePeers()) {
+          flushPeersStore();
+        }
+        const nowMs = Date.now();
+        const curState = useOnline.getState();
+        if (curState.pendingInvites.some((inv) => inv.expiresAt <= nowMs)) {
+          useOnline.setState({ pendingInvites: curState.pendingInvites.filter((inv) => inv.expiresAt > nowMs) });
+        }
+        if (curState.incomingPartyInvite && curState.incomingPartyInvite.expiresAt <= nowMs) {
+          useOnline.setState({ incomingPartyInvite: null });
+        }
+        if (curState.incomingPvpInvite && curState.incomingPvpInvite.expiresAt <= nowMs) {
+          useOnline.setState({ incomingPvpInvite: null });
+        }
+      }, 5_000);
+    } catch (e) {
+      devWarn('[online] Không kết nối được Realtime room:', e);
+      useOnline.setState({ roomStatus: 'error' });
+    }
+  });
 }
 
 /** Phát vị trí, hướng, thuyền, câu cá & ngoại hình Paper-Doll (`chibiId` + 10 ô) cho người chơi khác (~8.5Hz) */

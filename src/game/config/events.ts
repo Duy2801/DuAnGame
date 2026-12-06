@@ -3,12 +3,12 @@ import { FISHING_ZONES, PERMANENT_FISHING_ZONES, ZONE_BY_ID } from './fishingZon
 
 /**
  * Chu kỳ sự kiện Sốt Đàn Cá Vàng cố định theo thời gian thực (đồng bộ 100% mọi nơi):
- * - 3 phút ĐANG DIỄN RA (×2 tỉ lệ cá hiếm, +50% vàng bán cá)
- * - 2 phút ĐẾM NGƯỢC chuyển sang vùng câu kế tiếp (xoay vòng 18 vùng thường trực V1 → V18)
+ * - 2.5 phút ĐANG DIỄN RA (+28% tỉ lệ cá hiếm, +20% vàng bán cá)
+ * - 3.5 phút ĐẾM NGƯỢC chuyển sang vùng câu kế tiếp (xoay vòng 18 vùng thường trực V1 → V18)
  * - 2 Thế Giới Khung Giờ (V19–V20 `sunset_mirage` & V21–V22 `starfall_abyss`) có sự kiện độc quyền riêng!
  */
-export const EVENT_ACTIVE_MS = 3 * 60_000;
-export const EVENT_COOLDOWN_MS = 2 * 60_000;
+export const EVENT_ACTIVE_MS = 2.5 * 60_000;
+export const EVENT_COOLDOWN_MS = 3.5 * 60_000;
 export const EVENT_CYCLE_MS = EVENT_ACTIVE_MS + EVENT_COOLDOWN_MS;
 
 export type EventMapId = FishingMapId;
@@ -253,8 +253,8 @@ export function getActiveLakeEvent(nowMs: number = Date.now()): ActiveLakeEvent 
     mapName,
     active,
     remainingMs: Math.max(0, remainingMs),
-    rareMult: active ? 2.0 : 1.0,
-    goldMult: active ? 1.5 : 1.0,
+    rareMult: active ? 1.28 : 1.0,
+    goldMult: active ? 1.2 : 1.0,
     color: zone.color,
   };
 }
@@ -326,8 +326,8 @@ export function formatLongCountdown(ms: number): string {
 export const WARP_PASS_DURATION_MS = 15 * 60_000;
 
 export const WARP_PASS_COST: Record<TimedMapId, { gold: number; shells: number }> = {
-  sunset_mirage: { gold: 800, shells: 3 },
-  starfall_abyss: { gold: 1000, shells: 4 },
+  sunset_mirage: { gold: 12000, shells: 5 },
+  starfall_abyss: { gold: 18000, shells: 6 },
 };
 
 export interface TimedMapConfig {
@@ -365,12 +365,12 @@ export const TIMED_MAPS_CONFIG: Record<TimedMapId, TimedMapConfig> = {
     spawn: [18, 36],
     eventTitle: 'Nhật Thực Hoàng Kim',
     eventEmoji: '🌅',
-    eventDesc: 'Mặt biển gương phản chiếu ráng chiều vàng hồng — cá hiếm ×2.5, đột biến Nhật Thực ×2.5, thưởng +50% vàng!',
+    eventDesc: 'Mặt biển gương phản chiếu ráng chiều vàng hồng — cá hiếm +32%, đột biến Nhật Thực ×1.38, thưởng +22% vàng!',
     scheduleText: '05:00–08:00 · 16:00–19:00 & mỗi giờ chẵn :00–:20',
-    rareMult: 2.5,
-    goldMult: 1.5,
+    rareMult: 1.32,
+    goldMult: 1.22,
     mutationId: 'solar',
-    mutationMult: 2.5,
+    mutationMult: 1.38,
     accent: '#fb923c',
     accentSecondary: '#f472b6',
     bannerGradient: 'linear-gradient(135deg, #431407 0%, #9a3412 38%, #db2777 78%, #fbbf24 100%)',
@@ -386,12 +386,12 @@ export const TIMED_MAPS_CONFIG: Record<TimedMapId, TimedMapConfig> = {
     spawn: [36, 40],
     eventTitle: 'Mưa Sao Băng',
     eventEmoji: '🌠',
-    eventDesc: 'Đầm tinh vân thiên thạch rực sáng sao băng — cá hiếm ×2.5, đột biến Tinh Vân ×2.8, thưởng +60% vàng!',
+    eventDesc: 'Đầm tinh vân thiên thạch rực sáng sao băng — cá hiếm +32%, đột biến Tinh Vân ×1.45, thưởng +25% vàng!',
     scheduleText: '19:00–03:00 & mỗi giờ lẻ :30–:50',
-    rareMult: 2.5,
-    goldMult: 1.6,
+    rareMult: 1.32,
+    goldMult: 1.25,
     mutationId: 'nebula',
-    mutationMult: 2.8,
+    mutationMult: 1.45,
     accent: '#818cf8',
     accentSecondary: '#22d3ee',
     bannerGradient: 'linear-gradient(135deg, #0f0728 0%, #312e81 42%, #6d28d9 74%, #0891b2 100%)',
@@ -565,7 +565,7 @@ const DERBY_TEMPLATES: {
     emoji: '🎣',
     unit: 'con',
     desc: 'Câu đủ số lượng cá bất kỳ trong khung giờ :00–:45 để mở 3 rương thưởng.',
-    targets: [3, 7, 12],
+    targets: [10, 24, 42],
   },
   {
     kind: 'total_kg',
@@ -573,7 +573,7 @@ const DERBY_TEMPLATES: {
     emoji: '⚖️',
     unit: 'kg',
     desc: 'Tích lũy tổng cân nặng cá câu được trong giờ để rinh Vàng, Kim Cương & Sò Biển.',
-    targets: [4, 12, 25],
+    targets: [22, 65, 140],
   },
   {
     kind: 'rare_count',
@@ -581,7 +581,7 @@ const DERBY_TEMPLATES: {
     emoji: '💎',
     unit: 'cá hiếm',
     desc: 'Câu cá từ phẩm Hiếm (Rare) trở lên trong giờ để nhận thưởng cao cấp.',
-    targets: [2, 4, 7],
+    targets: [4, 11, 22],
   },
 ];
 
@@ -619,19 +619,19 @@ export function getHourlyDerby(nowMs: number = Date.now()): HourlyDerbyInfo {
         tier: 0,
         label: 'Rương Đồng',
         target: tpl.targets[0],
-        reward: { gold: 600, gems: 3, shells: 1 },
+        reward: { gold: 350, gems: 1 },
       },
       {
         tier: 1,
         label: 'Rương Bạc',
         target: tpl.targets[1],
-        reward: { gold: 1800, gems: 8, shells: 2 },
+        reward: { gold: 900, gems: 3, shells: 1 },
       },
       {
         tier: 2,
         label: 'Rương Vàng',
         target: tpl.targets[2],
-        reward: { gold: 4500, gems: 18, shells: 4, titles: ['title_derby_champion'] },
+        reward: { gold: 2000, gems: 6, shells: 2, titles: ['title_derby_champion'] },
         titleReward: 'title_derby_champion',
       },
     ],
@@ -654,7 +654,7 @@ export interface GoldenTideStatus {
   scheduleText: string;
 }
 
-/** Triều Vàng Chợ Nổi diễn ra phút :15–:30 và :45–:00 mỗi giờ (+35% Vàng bán cá!) */
+/** Triều Vàng Chợ Nổi diễn ra phút :20–:30 và :50–:00 mỗi giờ (+18% Vàng bán cá!) */
 export function getGoldenTideStatus(nowMs: number = Date.now()): GoldenTideStatus {
   const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
   const d = new Date(safeNow);
@@ -664,36 +664,36 @@ export function getGoldenTideStatus(nowMs: number = Date.now()): GoldenTideStatu
   let active = false;
   let remainingMs = 0;
   let nextOpenMs = 0;
-  let nextOpenAt = hourStart + 15 * 60_000;
+  let nextOpenAt = hourStart + 20 * 60_000;
 
-  if (min >= 15 && min < 30) {
+  if (min >= 20 && min < 30) {
     active = true;
     remainingMs = Math.max(0, hourStart + 30 * 60_000 - safeNow);
-    nextOpenAt = hourStart + 45 * 60_000;
-  } else if (min >= 45) {
+    nextOpenAt = hourStart + 50 * 60_000;
+  } else if (min >= 50) {
     active = true;
     remainingMs = Math.max(0, hourStart + 60 * 60_000 - safeNow);
-    nextOpenAt = hourStart + 75 * 60_000;
-  } else if (min < 15) {
+    nextOpenAt = hourStart + 80 * 60_000;
+  } else if (min < 20) {
     active = false;
-    nextOpenAt = hourStart + 15 * 60_000;
+    nextOpenAt = hourStart + 20 * 60_000;
     nextOpenMs = Math.max(0, nextOpenAt - safeNow);
   } else {
     active = false;
-    nextOpenAt = hourStart + 45 * 60_000;
+    nextOpenAt = hourStart + 50 * 60_000;
     nextOpenMs = Math.max(0, nextOpenAt - safeNow);
   }
 
   return {
     active,
-    sellMult: active ? 1.35 : 1.0,
-    bonusPct: 35,
+    sellMult: active ? 1.18 : 1.0,
+    bonusPct: 18,
     remainingMs,
     nextOpenMs,
     nextOpenLabel: fmtHHMM(new Date(nextOpenAt)),
     title: 'Triều Vàng Chợ Nổi',
     emoji: '🪙',
-    scheduleText: 'Phút :15–:30 & :45–:00 mỗi giờ',
+    scheduleText: 'Phút :20–:30 & :50–:00 mỗi giờ',
   };
 }
 
@@ -743,7 +743,7 @@ export function getActiveWorldEvents(
       countdownMs: frenzy.remainingMs,
       countdownLabel: formatEventCountdown(frenzy.remainingMs),
       accent: '#facc15',
-      tags: ['×2 Hiếm', '+50% Vàng', `V${frenzy.zoneId}`],
+      tags: ['+28% Hiếm', '+20% Vàng', `V${frenzy.zoneId}`],
       mapId: frenzy.mapId,
       zoneId: frenzy.zoneId,
       ctaLabel: 'Tới Ngay',
@@ -762,7 +762,7 @@ export function getActiveWorldEvents(
       countdownMs: sunset.open ? sunset.remainingMs : sunset.nextOpenMs,
       countdownLabel: formatLongCountdown(sunset.open ? sunset.remainingMs : sunset.nextOpenMs),
       accent: TIMED_MAPS_CONFIG.sunset_mirage.accent,
-      tags: ['×2.5 Hiếm', '🌅 Đột biến ×2.5', '+50% Vàng'],
+      tags: ['+32% Hiếm', '🌅 Đột biến ×1.38', '+22% Vàng'],
       mapId: 'sunset_mirage',
       zoneId: 19,
       ctaLabel: sunset.open ? 'Vào Ngay' : 'Mở Cổng',
@@ -781,7 +781,7 @@ export function getActiveWorldEvents(
       countdownMs: starfall.open ? starfall.remainingMs : starfall.nextOpenMs,
       countdownLabel: formatLongCountdown(starfall.open ? starfall.remainingMs : starfall.nextOpenMs),
       accent: TIMED_MAPS_CONFIG.starfall_abyss.accent,
-      tags: ['×2.5 Hiếm', '🌌 Đột biến ×2.8', '+60% Vàng'],
+      tags: ['+32% Hiếm', '🌌 Đột biến ×1.45', '+25% Vàng'],
       mapId: 'starfall_abyss',
       zoneId: 21,
       ctaLabel: starfall.open ? 'Vào Ngay' : 'Mở Cổng',
@@ -797,7 +797,7 @@ export function getActiveWorldEvents(
       countdownMs: tide.active ? tide.remainingMs : tide.nextOpenMs,
       countdownLabel: formatEventCountdown(tide.active ? tide.remainingMs : tide.nextOpenMs),
       accent: '#fbbf24',
-      tags: ['+35% Bán cá', '15 phút'],
+      tags: ['+18% Bán cá', '10 phút'],
       ctaLabel: 'Mở Kho Cá',
       action: 'open_fishbag',
     },
@@ -856,7 +856,7 @@ export function getDailyEventTimeline(nowMs: number = Date.now()): DailyEventTim
     starfallNatural: hour >= 19 || hour < 3,
     starfallPortal: hour % 2 === 1 && !(hour >= 19 || hour < 3),
     derbyMinuteRange: ':00–:45',
-    goldenTideRanges: [':15–:30', ':45–:00'],
+    goldenTideRanges: [':20–:30', ':50–:00'],
   }));
 
   return {
@@ -939,9 +939,9 @@ export const FISH_MUTATIONS: Record<FishMutationId, FishMutationDef> = {
   },
 };
 
-export const GOLDEN_SPOT_RARE_MULT = 2.2;
-export const GOLDEN_SPOT_SUPER_MULT = 2.6;
-export const GOLDEN_SPOT_MUTATION_MULT = 1.55;
+export const GOLDEN_SPOT_RARE_MULT = 1.32;
+export const GOLDEN_SPOT_SUPER_MULT = 1.45;
+export const GOLDEN_SPOT_MUTATION_MULT = 1.22;
 
 export interface RollMutationInput {
   zoneId: number;
@@ -956,31 +956,32 @@ export interface RollMutationInput {
 
 /**
  * Quay đột biến cá theo thứ tự ưu tiên nghiêm ngặt: `nebula > solar > golden > frost > crystal`.
- * - Được cộng dồn từ bản đồ khung giờ, Điểm Sủi Bọt (`hotspot`), Giật Hoàn Hảo (`perfectHook`), chuỗi (`comboStreak`) và Sốt Cá Vàng.
+ * - Dùng đường cong logarit chống cộng dồn quá đà để cá Đột Biến thật sự quý hiếm & có giá trị sưu tầm!
  */
 export function rollFishMutation(opts: RollMutationInput): FishMutationId | undefined {
   const mapId = opts.mapId ?? resolveZoneMapId(opts.zoneId);
   const streak = Math.max(0, Math.floor(opts.comboStreak ?? 0));
-  const streakMult = 1 + Math.min(0.6, streak * 0.06);
-  const perfectMult = opts.perfectHook ? 1.65 : 1.0;
-  const hotspotMult = opts.hotspot ? 1.4 : 1.0;
-  const luckMult = 1 + Math.max(0, Math.min(1.0, opts.luckBonus ?? 0));
+  const streakMult = 1 + Math.min(0.24, streak * 0.024);
+  const perfectMult = opts.perfectHook ? 1.24 : 1.0;
+  const hotspotMult = opts.hotspot ? 1.16 : 1.0;
+  const luckMult = 1 + Math.max(0, Math.min(0.5, (opts.luckBonus ?? 0) * 0.45));
   const frenzyEv = opts.nowMs ? getActiveLakeEvent(opts.nowMs) : null;
-  const frenzyMult = frenzyEv && frenzyEv.active && frenzyEv.zoneId === opts.zoneId ? 1.35 : 1.0;
+  const frenzyMult = frenzyEv && frenzyEv.active && frenzyEv.zoneId === opts.zoneId ? 1.15 : 1.0;
   const goldenMult = opts.goldenSpot ? GOLDEN_SPOT_MUTATION_MULT : 1.0;
 
-  const boost = streakMult * perfectMult * hotspotMult * luckMult * frenzyMult * goldenMult;
+  const rawBoost = streakMult * perfectMult * hotspotMult * luckMult * frenzyMult * goldenMult;
+  const boost = rawBoost <= 1 ? 1 : Math.min(2.3, 1 + Math.log1p(rawBoost - 1) * 0.72);
 
   const isStarfall = mapId === 'starfall_abyss' || opts.zoneId === 21 || opts.zoneId === 22;
   const isSunset = mapId === 'sunset_mirage' || opts.zoneId === 19 || opts.zoneId === 20;
   const isFrostZone = mapId === 'aurora_fjord' || opts.zoneId === 6;
 
   const chanceById: Record<FishMutationId, number> = {
-    nebula: Math.min(0.28, (isStarfall ? 0.085 : 0.006) * boost),
-    solar: Math.min(0.26, (isSunset ? 0.085 : 0.008) * boost),
-    golden: Math.min(0.20, (frenzyMult > 1 ? 0.045 : 0.022) * boost),
-    frost: Math.min(0.22, (isFrostZone ? 0.065 : 0.014) * boost),
-    crystal: Math.min(0.22, 0.032 * boost),
+    nebula: Math.min(0.045, (isStarfall ? 0.018 : 0.0012) * boost),
+    solar: Math.min(0.042, (isSunset ? 0.018 : 0.0015) * boost),
+    golden: Math.min(0.038, (frenzyMult > 1 ? 0.011 : 0.0052) * boost),
+    frost: Math.min(0.038, (isFrostZone ? 0.016 : 0.0032) * boost),
+    crystal: Math.min(0.035, 0.0072 * boost),
   };
 
   for (const id of FISH_MUTATION_ORDER) {

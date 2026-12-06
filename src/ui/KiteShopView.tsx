@@ -14,7 +14,7 @@ import { AvatarView } from './AvatarView';
 import { OddsBar, RARITY_NAME, RARITY_STARS, ServerBoxGrid } from './FishingShopView';
 import { KitePreview } from './KiteGame';
 
-// Tiệm Diều Bé Na: vài diều bán thẳng, còn lại mở hộp diều ngẫu nhiên (tỉ lệ công khai, ×10 chắc chắn SR+).
+// Tiệm Diều Bé Na: vài diều bán thẳng, còn lại mở hộp diều thuần ngẫu nhiên (tỉ lệ công khai, không bảo hiểm).
 // Sân thử diều cho xem diều bay thật + chỉ số & kỹ năng khi thả ở Đồi Gió.
 
 /** thanh chỉ số 0..1 */
@@ -176,7 +176,7 @@ export function KiteShop() {
           <p>"Mỗi chiếc diều một tài riêng: có diều hút xu, có diều miễn sét, có diều dọa chim! Mở hộp thử vận may nha!" — Bé Na</p>
           <div className="fshop-badges">
             <span>{DURATION_ODDS_TEXT}</span>
-            {online ? <span>🌐 Kết quả quay trên máy chủ</span> : <span>🎯 Mở ×10 chắc chắn có SR+</span>}
+            <span>🎲 Quay thuần ngẫu nhiên · Diều càng VIP càng hiếm</span>
             {!online && <span>♻️ Trùng Vĩnh Viễn đổi vàng</span>}
           </div>
         </div>

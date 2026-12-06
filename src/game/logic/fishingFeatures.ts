@@ -24,7 +24,10 @@ import {
   type OceanBottleDef,
 } from '../config/fishingFeatures';
 import { ROD_BY_ID } from '../config/shops';
+import { getBossLootTableForBossId, type BossBonusDropEntry } from '../config/phase7Events';
 import { addToHotbar } from './hotbar';
+import { formatBossBonusDropsSummary, rollBossBonusDrops } from './phase7Events';
+import { initFreshRodDurability } from './rodUpgrade';
 import { ZONE_BY_ID } from '../config/fishingZones';
 import { FISH_BY_ID } from '../config/life';
 import type {
@@ -35,7 +38,7 @@ import type {
   GameState,
 } from '../types';
 import { fail, fmt } from '../utils';
-import { addItem, earnGold, earnShells, spendGold, spendShells } from './core';
+import { addItem, earnGold, earnShells, spendGold, spendShells, track } from './core';
 import { gainXp } from './player';
 
 const RARITY_ORDER: Record<CaughtFish['rarity'], number> = {
@@ -62,10 +65,12 @@ export function getBoatStats(g: GameState) {
   const up = getBoatUpgrades(g);
   const hullSpeedMult = up.hull > 0 ? BOAT_UPGRADE_BY_ID.hull.levels[up.hull - 1].value : 1;
   const nightRareBonus = up.lantern > 0 ? BOAT_UPGRADE_BY_ID.lantern.levels[up.lantern - 1].value : 0;
-  const nightMutationBonus = up.lantern >= 3 ? 0.2 : 0;
-  const sonarCooldownMs = up.sonar === 3 ? 9_000 : up.sonar === 2 ? 11_000 : up.sonar === 1 ? 14_000 : 18_000;
-  const sonarLootMult = up.sonar === 3 ? 1.75 : up.sonar === 2 ? 1.45 : up.sonar === 1 ? 1.2 : 1;
-  const sonarBottleChance = up.sonar === 3 ? 0.45 : up.sonar === 2 ? 0.36 : up.sonar === 1 ? 0.28 : 0.22;
+  const nightMutationBonus = up.lantern >= 3 ? 0.1 : 0;
+  const boatRareUpgradeBonus = up.sonar > 0 ? BOAT_UPGRADE_BY_ID.sonar.levels[up.sonar - 1].value : 0;
+  const boatSizeUpgradeBonus = up.sonar === 3 ? 0.16 : up.sonar === 2 ? 0.1 : up.sonar === 1 ? 0.05 : 0;
+  const sonarCooldownMs = up.sonar === 3 ? 10_000 : up.sonar === 2 ? 13_000 : up.sonar === 1 ? 16_000 : 20_000;
+  const sonarLootMult = up.sonar === 3 ? 1.45 : up.sonar === 2 ? 1.28 : up.sonar === 1 ? 1.12 : 1;
+  const sonarBottleChance = up.sonar === 3 ? 0.34 : up.sonar === 2 ? 0.28 : up.sonar === 1 ? 0.22 : 0.16;
   const bagCapacity = up.fishWell > 0 ? BOAT_UPGRADE_BY_ID.fishWell.levels[up.fishWell - 1].value : 200;
   const trawlIntervalMs = up.trawlNet > 0 ? BOAT_UPGRADE_BY_ID.trawlNet.levels[up.trawlNet - 1].value : 0;
   return {
@@ -73,6 +78,8 @@ export function getBoatStats(g: GameState) {
     hullSpeedMult,
     nightRareBonus,
     nightMutationBonus,
+    boatRareUpgradeBonus,
+    boatSizeUpgradeBonus,
     sonarCooldownMs,
     sonarLootMult,
     sonarBottleChance,
@@ -259,7 +266,8 @@ export function rollBottleDiscovery(
   };
 
   let treasureStarted: ActiveTreasureMapState | undefined;
-  if (!g.activeTreasureMap) {
+  const alreadyClaimedTreasure = (g.claimedTreasureBottles ?? []).includes(bottle.id);
+  if (!g.activeTreasureMap && !alreadyClaimedTreasure) {
     const targetZone = ZONE_BY_ID[bottle.zoneId];
     treasureStarted = {
       bottleId: bottle.id,
@@ -274,23 +282,31 @@ export function rollBottleDiscovery(
   return { bottle, isNew, treasureStarted };
 }
 
-/** Kiểm tra nếu người chơi vừa câu trúng đúng vùng của Bản Đồ Kho Báu đang theo dấu */
+/** Kiểm tra nếu người chơi vừa câu trúng đúng vùng của Bản Đồ Kho Báu đang theo dấu (mỗi Chai Thư chỉ mở 1 lần!) */
 export function maybeClaimActiveTreasureMap(
   g: GameState,
   zoneId: number,
 ): { claimed: boolean; msg: string; gold: number; shells: number; gems: number; relics: number } | null {
   const tm = g.activeTreasureMap;
   if (!tm || tm.zoneId !== zoneId) return null;
+  if (!g.claimedTreasureBottles) g.claimedTreasureBottles = [];
+  if (g.claimedTreasureBottles.includes(tm.bottleId)) {
+    g.activeTreasureMap = null;
+    return null;
+  }
+  g.claimedTreasureBottles.push(tm.bottleId);
   const bottle = OCEAN_BOTTLE_BY_ID[tm.bottleId];
-  const gold = bottle?.rewardGold ?? 2500;
-  const shells = bottle?.rewardShells ?? 6;
-  const gems = bottle?.rewardGems ?? 8;
-  const relics = 1;
+  const gold = Math.max(400, Math.round((bottle?.rewardGold ?? 1500) * 0.4));
+  const shells = Math.max(1, Math.round((bottle?.rewardShells ?? 4) * 0.4));
+  const gems = Math.max(2, Math.round((bottle?.rewardGems ?? 6) * 0.35));
+  const relics = (bottle?.zoneId ?? 1) >= 10 && Math.random() < 0.35 ? 1 : 0;
 
   earnGold(g, gold);
   earnShells(g, shells);
   g.gems += gems;
-  g.enchantRelics = Math.max(0, Math.floor(Number(g.enchantRelics) || 0)) + relics;
+  if (relics > 0) {
+    g.enchantRelics = Math.max(0, Math.floor(Number(g.enchantRelics) || 0)) + relics;
+  }
   g.treasureMapsFound = (g.treasureMapsFound ?? 0) + 1;
   g.activeTreasureMap = null;
 
@@ -300,15 +316,18 @@ export function maybeClaimActiveTreasureMap(
     shells,
     gems,
     relics,
-    msg: `🗺️ GIẢI MÃ KHO BÁU "${bottle?.title ?? 'Đại Dương'}"! +🪙${fmt(gold)} · +🐚${shells} · +💎${gems} · +🔮1 Cổ Vật!`,
+    msg: `🗺️ GIẢI MÃ KHO BÁU "${bottle?.title ?? 'Đại Dương'}"! +🪙${fmt(gold)} · +🐚${shells} · +💎${gems}${relics > 0 ? ' · +🔮1 Cổ Vật' : ''}!`,
   };
 }
 
-/** Kích hoạt lại 1 Bản Đồ Kho Báu từ Chai Thư đã sưu tầm (nếu đang không có bản đồ nào) */
+/** Kích hoạt Bản Đồ Kho Báu từ Chai Thư đã sưu tầm (chỉ dùng được 1 lần cho mỗi Chai Thư chưa giải mã) */
 export function startTreasureMapFromBottle(g: GameState, bottleId: string, now: number = Date.now()): { ok: boolean; msg: string } {
   const bottle = OCEAN_BOTTLE_BY_ID[bottleId];
   if (!bottle || !(g.discoveredBottles ?? []).includes(bottleId)) {
     return { ok: false, msg: 'Bạn chưa sở hữu Chai Thư này!' };
+  }
+  if ((g.claimedTreasureBottles ?? []).includes(bottleId)) {
+    return { ok: false, msg: `Kho báu của "${bottle.title}" đã được giải mã trước đó (mỗi Chai Thư chỉ mở kho báu 1 lần)!` };
   }
   const targetZone = ZONE_BY_ID[bottle.zoneId];
   g.activeTreasureMap = {
@@ -364,6 +383,7 @@ export function cookSeafoodDish(
   if (!g.cookedDishes) g.cookedDishes = {};
   g.cookedDishes[recipeId] = (g.cookedDishes[recipeId] ?? 0) + 1;
   g.stats.cooked = (g.stats.cooked ?? 0) + 1;
+  track(g, 'order');
   g.fishingStats = {
     ...(g.fishingStats ?? {}),
     dishesCooked: (g.fishingStats?.dishesCooked ?? 0) + 1,
@@ -372,9 +392,9 @@ export function cookSeafoodDish(
 
   if (eatImmediately) {
     const eatRes = eatSeafoodDish(g, recipeId, now);
-    return { ok: true, msg: `🍳 Đã nấu & thưởng thức ${rec.emoji} ${rec.name} (+${rec.cookXp} XP)! ${eatRes.buffText ?? ''}` };
+    return { ok: true, msg: `🍳 Đã nấu & thưởng thức ${rec.emoji} ${rec.name}! ${eatRes.buffText ?? ''}` };
   }
-  return { ok: true, msg: `🍳 Đã nấu thành công ${rec.emoji} ${rec.name} (+${rec.cookXp} XP)!` };
+  return { ok: true, msg: `🍳 Đã nấu thành công ${rec.emoji} ${rec.name}!` };
 }
 
 export function eatSeafoodDish(
@@ -410,12 +430,12 @@ const ORDER_TEMPLATES = [
     npcName: 'Ông Năm Lão Ngư',
     npcEmoji: '👴',
     title: 'Giỏ Cá Tươi Bờ Hồ',
-    desc: 'Giao 3 con cá bất kỳ để Ông Năm làm tiệc tiếp khách ven bến.',
-    req: { count: 3 },
-    rewardGold: 780,
+    desc: 'Giao 4 con cá bất kỳ để Ông Năm làm tiệc tiếp khách ven bến.',
+    req: { count: 4 },
+    rewardGold: 620,
     rewardShells: 2,
     rewardGems: 1,
-    rewardXp: 65,
+    rewardXp: 70,
     expiresAt: now + 60 * 60_000,
   }),
   (idx: number, now: number): FishOrderSlot => ({
@@ -423,25 +443,25 @@ const ORDER_TEMPLATES = [
     npcName: 'Đầu Bếp Phú',
     npcEmoji: '👨‍🍳',
     title: 'Nguyên Liệu Sashimi Quán Ven Hồ',
-    desc: 'Giao 2 con cá phẩm Hiếm (Rare) trở lên để chế biến thực đơn tối.',
-    req: { count: 2, minRarity: 'rare' },
-    rewardGold: 1650,
-    rewardShells: 4,
-    rewardGems: 3,
-    rewardXp: 120,
+    desc: 'Giao 3 con cá phẩm Hiếm (Rare) trở lên để chế biến thực đơn tối.',
+    req: { count: 3, minRarity: 'rare' },
+    rewardGold: 1450,
+    rewardShells: 3,
+    rewardGems: 2,
+    rewardXp: 125,
     expiresAt: now + 60 * 60_000,
   }),
   (idx: number, now: number): FishOrderSlot => ({
     id: `ord_${now}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
     npcName: 'Cô Tư Chợ Cá',
     npcEmoji: '🧺',
-    title: 'Săn Cá Khổ Lớn Trên 40cm',
-    desc: 'Giao 2 con cá có chiều dài từ 40cm trở lên để bán đấu giá.',
-    req: { count: 2, minCm: 40 },
-    rewardGold: 1900,
-    rewardShells: 4,
-    rewardGems: 3,
-    rewardXp: 140,
+    title: 'Săn Cá Khổ Lớn Trên 45cm',
+    desc: 'Giao 3 con cá có chiều dài từ 45cm trở lên để bán đấu giá.',
+    req: { count: 3, minCm: 45 },
+    rewardGold: 1650,
+    rewardShells: 3,
+    rewardGems: 2,
+    rewardXp: 145,
     expiresAt: now + 60 * 60_000,
   }),
   (idx: number, now: number): FishOrderSlot => ({
@@ -449,12 +469,12 @@ const ORDER_TEMPLATES = [
     npcName: 'Bé Na Ven Bờ',
     npcEmoji: '🎀',
     title: 'Bể Cá Mini Cho Bé Na',
-    desc: 'Giao 2 con cá tại Hồ Thanh Bình để Bé Na thả vào bể thủy tinh nhỏ.',
-    req: { count: 2, mapId: 'lake' },
-    rewardGold: 850,
+    desc: 'Giao 4 con cá tại Hồ Thanh Bình để Bé Na thả vào bể thủy tinh nhỏ.',
+    req: { count: 4, mapId: 'lake' },
+    rewardGold: 750,
     rewardShells: 2,
-    rewardGems: 2,
-    rewardXp: 80,
+    rewardGems: 1,
+    rewardXp: 85,
     expiresAt: now + 60 * 60_000,
   }),
   (idx: number, now: number): FishOrderSlot => ({
@@ -462,12 +482,12 @@ const ORDER_TEMPLATES = [
     npcName: 'Lão Tiêu Chèo Đò',
     npcEmoji: '🚣',
     title: 'Nồi Canh Chua Bến Thuyền',
-    desc: 'Giao 4 con cá bất kỳ để Lão Tiêu đãi anh em chèo đò buổi chiều.',
-    req: { count: 4 },
-    rewardGold: 1250,
+    desc: 'Giao 6 con cá bất kỳ để Lão Tiêu đãi anh em chèo đò buổi chiều.',
+    req: { count: 6 },
+    rewardGold: 1050,
     rewardShells: 3,
     rewardGems: 2,
-    rewardXp: 105,
+    rewardXp: 115,
     expiresAt: now + 60 * 60_000,
   }),
   (idx: number, now: number): FishOrderSlot => ({
@@ -475,12 +495,12 @@ const ORDER_TEMPLATES = [
     npcName: 'Nhà Sưu Tầm Ngọc',
     npcEmoji: '🧐',
     title: 'Cá Quý Đảo San Hô',
-    desc: 'Giao 2 con cá câu tại Quần Đảo San Hô Hoàng Hôn.',
-    req: { count: 2, mapId: 'coral_island' },
-    rewardGold: 2200,
-    rewardShells: 5,
-    rewardGems: 4,
-    rewardXp: 160,
+    desc: 'Giao 3 con cá câu tại Quần Đảo San Hô Hoàng Hôn.',
+    req: { count: 3, mapId: 'coral_island' },
+    rewardGold: 1850,
+    rewardShells: 4,
+    rewardGems: 3,
+    rewardXp: 165,
     expiresAt: now + 60 * 60_000,
   }),
   (idx: number, now: number): FishOrderSlot => ({
@@ -488,12 +508,12 @@ const ORDER_TEMPLATES = [
     npcName: 'Đèn Lồng Cô Nương',
     npcEmoji: '🏮',
     title: 'Đặc Sản Cổ Trấn Đèn Lồng',
-    desc: 'Giao 2 con cá câu tại Cổ Trấn Đèn Lồng cho đêm hội hoa đăng.',
-    req: { count: 2, mapId: 'lantern_town' },
-    rewardGold: 2600,
-    rewardShells: 6,
-    rewardGems: 5,
-    rewardXp: 185,
+    desc: 'Giao 3 con cá câu tại Cổ Trấn Đèn Lồng cho đêm hội hoa đăng.',
+    req: { count: 3, mapId: 'lantern_town' },
+    rewardGold: 2200,
+    rewardShells: 5,
+    rewardGems: 4,
+    rewardXp: 190,
     expiresAt: now + 60 * 60_000,
   }),
   (idx: number, now: number): FishOrderSlot => ({
@@ -501,12 +521,12 @@ const ORDER_TEMPLATES = [
     npcName: 'Thủy Thủ Bắc Cực',
     npcEmoji: '❄️',
     title: 'Cá Hiếm Vịnh Cực Quang',
-    desc: 'Giao 2 con cá câu tại Vịnh Cực Quang lạnh giá.',
-    req: { count: 2, mapId: 'aurora_fjord' },
-    rewardGold: 3100,
-    rewardShells: 7,
-    rewardGems: 6,
-    rewardXp: 210,
+    desc: 'Giao 3 con cá câu tại Vịnh Cực Quang lạnh giá.',
+    req: { count: 3, mapId: 'aurora_fjord' },
+    rewardGold: 2650,
+    rewardShells: 6,
+    rewardGems: 5,
+    rewardXp: 220,
     expiresAt: now + 60 * 60_000,
   }),
   (idx: number, now: number): FishOrderSlot => ({
@@ -514,12 +534,12 @@ const ORDER_TEMPLATES = [
     npcName: 'Học Giả Hải Dương',
     npcEmoji: '📜',
     title: 'Mẫu Vật Cá Sử Thi',
-    desc: 'Giao 1 con cá Sử Thi (Epic) trở lên cho viện nghiên cứu.',
-    req: { count: 1, minRarity: 'epic' },
-    rewardGold: 3600,
-    rewardShells: 8,
-    rewardGems: 8,
-    rewardXp: 250,
+    desc: 'Giao 2 con cá Sử Thi (Epic) trở lên cho viện nghiên cứu.',
+    req: { count: 2, minRarity: 'epic' },
+    rewardGold: 3200,
+    rewardShells: 7,
+    rewardGems: 6,
+    rewardXp: 265,
     expiresAt: now + 60 * 60_000,
   }),
 ];
@@ -596,8 +616,8 @@ export function fulfillFishOrder(
   const chosen = matches.slice(0, order.req.count);
   const chosenIds = new Set(chosen.map((c) => c.uuid));
   const fishBaseSum = chosen.reduce((s, f) => s + Math.max(0, f.priceGold || 0), 0);
-  // Đảm bảo thưởng Vàng LUÔN hậu hĩnh hơn ít nhất 1.85× tổng giá trị cá nộp!
-  const finalGold = Math.max(order.rewardGold, Math.round(fishBaseSum * 1.95));
+  // Đảm bảo thưởng Vàng luôn hời hơn ít nhất 1.45× giá bán trực tiếp!
+  const finalGold = Math.max(order.rewardGold, Math.round(fishBaseSum * 1.45));
 
   g.fishing.fishBag = (g.fishing.fishBag ?? []).filter((f) => !chosenIds.has(f.uuid));
   earnGold(g, finalGold);
@@ -605,6 +625,7 @@ export function fulfillFishOrder(
   if (order.rewardGems > 0) g.gems += order.rewardGems;
   gainXp(g, order.rewardXp);
   g.stats.orders = (g.stats.orders ?? 0) + 1;
+  track(g, 'order');
   g.fishingStats = {
     ...(g.fishingStats ?? {}),
     ordersDone: (g.fishingStats?.ordersDone ?? 0) + 1,
@@ -615,17 +636,25 @@ export function fulfillFishOrder(
 
   return {
     ok: true,
-    msg: `📋 Giao đơn « ${order.title} » thành công! +🪙${fmt(finalGold)} · +🐚${order.rewardShells}${order.rewardGems ? ` · +💎${order.rewardGems}` : ''} · +${order.rewardXp} XP!`,
+    msg: `📋 Giao đơn « ${order.title} » thành công! +🪙${fmt(finalGold)} · +🐚${order.rewardShells}${order.rewardGems ? ` · +💎${order.rewardGems}` : ''}!`,
   };
 }
 
+export const ORDER_SKIP_COOLDOWN_MS = 90_000;
+
 export function skipFishOrder(g: GameState, orderId: string, now: number = Date.now()): { ok: boolean; msg: string } {
+  const skipUntil = Number(g.orderSkipUntil) || 0;
+  if (skipUntil > now) {
+    const leftSec = Math.ceil((skipUntil - now) / 1000);
+    return { ok: false, msg: `⏳ Đổi đơn đang hồi chiêu — chờ thêm ${leftSec} giây!` };
+  }
   const orders = ensureFishOrders(g, now);
   const idx = orders.findIndex((o) => o.id === orderId);
   if (idx === -1) return { ok: false, msg: 'Không tìm thấy đơn hàng' };
   orders.splice(idx, 1);
+  g.orderSkipUntil = now + ORDER_SKIP_COOLDOWN_MS;
   ensureFishOrders(g, now);
-  return { ok: true, msg: '🔄 Đã đổi sang đơn hàng dân làng mới!' };
+  return { ok: true, msg: '🔄 Đã đổi sang đơn hàng dân làng mới (hồi chiêu 90 giây)!' };
 }
 
 /* ==================== 6. XÔ THÍNH DỤ CÁ (GROUNDBAIT CHUM) ==================== */
@@ -670,16 +699,16 @@ export interface MidReelTreasureLoot {
 
 /** Trao thưởng khi người chơi câu trúng 🧰 Rương Báu ngay trong minigame kéo cá! */
 export function grantMidReelTreasure(g: GameState, zoneId: number, now: number = Date.now()): MidReelTreasureLoot {
-  const gold = 280 + Math.floor(Math.random() * 480) + zoneId * 35;
-  const shells = 1 + Math.floor(Math.random() * 3);
-  const gems = Math.random() < 0.35 ? 2 + Math.floor(Math.random() * 4) : 0;
-  const relics = Math.random() < 0.25 ? 1 : 0;
-  const chum = Math.random() < 0.2 ? 1 : 0;
+  const gold = 220 + Math.floor(Math.random() * 300) + zoneId * 25;
+  const shells = 1 + (Math.random() < 0.45 ? 1 : 0);
+  const gems = Math.random() < 0.24 ? 1 + Math.floor(Math.random() * 3) : 0;
+  const relics = Math.random() < 0.15 ? 1 : 0;
+  const chum = Math.random() < 0.14 ? 1 : 0;
   let baitId: string | undefined;
   let baitQty: number | undefined;
-  if (Math.random() < 0.45) {
+  if (Math.random() < 0.38) {
     baitId = zoneId >= 11 ? 'bait_glow' : zoneId >= 7 ? 'bait_squid' : 'bait_shrimp';
-    baitQty = 3;
+    baitQty = 2;
     addItem(g, baitId, baitQty);
   }
 
@@ -694,7 +723,7 @@ export function grantMidReelTreasure(g: GameState, zoneId: number, now: number =
     treasureChests: (g.fishingStats?.treasureChests ?? 0) + 1,
   };
 
-  const btl = rollBottleDiscovery(g, zoneId, 0.32, now);
+  const btl = rollBottleDiscovery(g, zoneId, 0.2, now);
 
   const parts = [`+🪙${fmt(gold)}`, `+🐚${shells}`];
   if (gems > 0) parts.push(`+💎${gems}`);
@@ -718,12 +747,15 @@ export function grantMidReelTreasure(g: GameState, zoneId: number, now: number =
 
 /* ==================== 8. VƯƠNG MIỆN KÍCH THƯỚC (KING / MINI CROWN) ==================== */
 
-export function computeFishCrown(fishId: string, cm: number): 'king' | 'mini' | undefined {
+export function computeFishCrown(fishId: string, cm: number, crownLuckBonus = 0): 'king' | 'mini' | undefined {
   const def = FISH_BY_ID[fishId];
   if (!def || def.cm[1] <= def.cm[0]) return undefined;
   const pct = (cm - def.cm[0]) / (def.cm[1] - def.cm[0]);
-  if (pct >= 0.92) return 'king';
-  if (pct <= 0.08) return 'mini';
+  const bonus = Math.max(0, Math.min(0.4, crownLuckBonus));
+  const kingThreshold = Math.max(0.84, 0.92 - bonus * 0.22);
+  const miniThreshold = Math.min(0.13, 0.08 + bonus * 0.12);
+  if (pct >= kingThreshold) return 'king';
+  if (pct <= miniThreshold) return 'mini';
   return undefined;
 }
 
@@ -840,6 +872,7 @@ export function craftWorldRod(g: GameState, rodId: string): { ok: boolean; msg: 
 
   g.fishingGear.rods.push(rodId);
   g.fishingGear.rod = rodId;
+  initFreshRodDurability(g, rodId);
   if (g.itemExpiry) delete g.itemExpiry[rodId];
   addToHotbar(g, rodId, true);
   if (!g.craftedRods) g.craftedRods = [];
@@ -864,20 +897,55 @@ export interface DredgeSalvageLoot {
   msg: string;
 }
 
+export const DREDGE_MAX_CHARGES = 3;
+export const DREDGE_RECHARGE_MS = 360_000;
+
+/** Đọc trạng thái Pin Tời Trục Vớt (tối đa 3 lượt, hồi 1 lượt mỗi 6 phút) */
+export function getDredgeWinchStatus(
+  g: GameState,
+  now: number = Date.now(),
+): { charges: number; maxCharges: number; nextChargeMs: number } {
+  const st = g.dredgeWinch;
+  if (!st || !Number.isFinite(st.charges) || !Number.isFinite(st.updatedAt)) {
+    return { charges: DREDGE_MAX_CHARGES, maxCharges: DREDGE_MAX_CHARGES, nextChargeMs: 0 };
+  }
+  const base = Math.max(0, Math.min(DREDGE_MAX_CHARGES, Math.floor(st.charges)));
+  if (base >= DREDGE_MAX_CHARGES) {
+    return { charges: DREDGE_MAX_CHARGES, maxCharges: DREDGE_MAX_CHARGES, nextChargeMs: 0 };
+  }
+  const elapsed = Math.max(0, now - st.updatedAt);
+  const gained = Math.floor(elapsed / DREDGE_RECHARGE_MS);
+  const charges = Math.min(DREDGE_MAX_CHARGES, base + gained);
+  const nextChargeMs = charges >= DREDGE_MAX_CHARGES ? 0 : DREDGE_RECHARGE_MS - (elapsed % DREDGE_RECHARGE_MS);
+  return { charges, maxCharges: DREDGE_MAX_CHARGES, nextChargeMs };
+}
+
 export function grantDredgeSalvageLoot(
   g: GameState,
   orbsCollected: number,
   perfectRun: boolean,
   zoneId = 1,
   now: number = Date.now(),
+  difficultyMode: 'relaxed' | 'standard' | 'hardcore' = 'standard',
 ): DredgeSalvageLoot {
+  // Tiêu hao 1 lượt pin tời khi trục vớt thành công (thất bại không mất lượt!)
+  const winchBefore = getDredgeWinchStatus(g, now);
+  const remainCharges = Math.max(0, winchBefore.charges - 1);
+  const carryElapsed =
+    winchBefore.charges >= DREDGE_MAX_CHARGES ? 0 : Math.max(0, DREDGE_RECHARGE_MS - winchBefore.nextChargeMs);
+  g.dredgeWinch = { charges: remainCharges, updatedAt: now - carryElapsed };
+
+  const modeMult = difficultyMode === 'hardcore' ? 1.35 : difficultyMode === 'relaxed' ? 0.6 : 1.0;
   const bonus = Math.max(0, orbsCollected);
-  const salvageParts = 2 + Math.floor(bonus * 0.6) + (perfectRun ? 2 : 0);
-  const gold = 420 + bonus * 160 + (perfectRun ? 450 : 0);
-  const shells = 1 + Math.floor(bonus / 2) + (perfectRun ? 2 : 0);
-  const gems = perfectRun || Math.random() < 0.35 ? 2 + Math.floor(Math.random() * 4) : 0;
-  const relics = perfectRun || Math.random() < 0.28 ? 1 : 0;
-  const bossToken = Math.random() < (perfectRun ? 0.35 : 0.14) ? 1 : 0;
+  const salvageParts = Math.max(1, Math.round((1 + bonus * 0.35 + (perfectRun ? 1 : 0)) * modeMult));
+  const gold = Math.round((160 + bonus * 55 + (perfectRun ? 160 : 0)) * modeMult);
+  const shells = Math.max(1, Math.round((0.8 + Math.floor(bonus / 3) + (perfectRun ? 0.8 : 0)) * modeMult));
+  const gemChance = difficultyMode === 'hardcore' ? 0.25 : difficultyMode === 'relaxed' ? 0.05 : 0.12;
+  const gems = Math.random() < gemChance ? (perfectRun && difficultyMode === 'hardcore' ? 2 : 1) : 0;
+  const relicChance = difficultyMode === 'hardcore' ? 0.2 : difficultyMode === 'relaxed' ? 0.03 : 0.08;
+  const relics = Math.random() < relicChance ? 1 : 0;
+  const tokenChance = difficultyMode === 'hardcore' ? (perfectRun ? 0.24 : 0.12) : difficultyMode === 'relaxed' ? 0.03 : perfectRun ? 0.12 : 0.05;
+  const bossToken = Math.random() < tokenChance ? 1 : 0;
 
   earnGold(g, gold);
   earnShells(g, shells);
@@ -886,15 +954,19 @@ export function grantDredgeSalvageLoot(
   if (relics > 0) g.enchantRelics = (g.enchantRelics ?? 0) + relics;
   if (bossToken > 0) g.bossTokens = (g.bossTokens ?? 0) + bossToken;
   g.dredgeWins = (g.dredgeWins ?? 0) + 1;
-  gainXp(g, 85 + bonus * 18);
+  track(g, 'event_play');
+  gainXp(g, Math.round((70 + bonus * 14) * modeMult));
 
-  const btl = rollBottleDiscovery(g, zoneId, perfectRun ? 0.55 : 0.32, now);
+  const btl = rollBottleDiscovery(g, zoneId, difficultyMode === 'hardcore' ? 0.4 : perfectRun ? 0.26 : 0.15, now);
 
   const parts = [`+⚙️${salvageParts} Mảnh Trục Vớt`, `+🪙${fmt(gold)}`, `+🐚${shells}`];
   if (gems > 0) parts.push(`+💎${gems}`);
   if (relics > 0) parts.push(`+🔮${relics}`);
   if (bossToken > 0) parts.push(`+🗿1 Lệnh Thủy Quái`);
   if (btl) parts.push(`+🍾 Chai Thư "${btl.bottle.title}"`);
+
+  const modeTag =
+    difficultyMode === 'hardcore' ? ' [☠️ CỰC HẠN ×1.65]' : difficultyMode === 'relaxed' ? ' [🌿 Thư Giãn]' : '';
 
   return {
     salvageParts,
@@ -904,7 +976,7 @@ export function grantDredgeSalvageLoot(
     relics,
     bossToken,
     bottle: btl?.bottle,
-    msg: `⚓ Trục Vớt Tàu Đắm${perfectRun ? ' HOÀN HẢO' : ''}: ${parts.join(' · ')}!`,
+    msg: `⚓ Trục Vớt Tàu Đắm${perfectRun ? ' HOÀN HẢO' : ''}${modeTag}: ${parts.join(' · ')}!`,
   };
 }
 
@@ -915,17 +987,16 @@ export function collectBoatTrawlScoop(
   now: number = Date.now(),
 ): { gold: number; shells: number; salvage: number; relic: number; bottle?: OceanBottleDef; text: string } {
   const lv = getBoatUpgrades(g).trawlNet;
-  const mult = lv >= 3 ? 2 : lv === 2 ? 1.4 : 1;
-  const gold = Math.round((85 + Math.floor(Math.random() * 110)) * mult);
-  const shells = Math.random() < 0.45 + lv * 0.15 ? (lv >= 3 ? 2 : 1) : 0;
-  const salvage = Math.random() < 0.35 + lv * 0.15 ? 1 : 0;
-  const relic = lv >= 3 && Math.random() < 0.12 ? 1 : 0;
+  const mult = lv >= 3 ? 1.5 : lv === 2 ? 1.2 : 1;
+  const gold = Math.round((45 + Math.floor(Math.random() * 55)) * mult);
+  const shells = Math.random() < 0.22 + lv * 0.08 ? 1 : 0;
+  const salvage = Math.random() < 0.22 + lv * 0.08 ? 1 : 0;
+  const relic = 0;
 
   earnGold(g, gold);
   if (shells > 0) earnShells(g, shells);
   if (salvage > 0) g.salvageParts = (g.salvageParts ?? 0) + salvage;
-  if (relic > 0) g.enchantRelics = (g.enchantRelics ?? 0) + relic;
-  const btl = rollBottleDiscovery(g, zoneId, 0.08 + lv * 0.04, now);
+  const btl = rollBottleDiscovery(g, zoneId, 0.03 + lv * 0.02, now);
 
   const items = [`+${gold}🪙`];
   if (shells > 0) items.push(`+${shells}🐚`);
@@ -953,15 +1024,26 @@ export function buyBossSummonToken(g: GameState, currency: 'gold' | 'shells' = '
   return { ok: true, msg: `🗿 Đã mua +1 Lệnh Triệu Hồi Thủy Quái (Đang có: ×${g.bossTokens})!` };
 }
 
-export function canEnterBossHuntFree(now: number = Date.now()): boolean {
-  return getApexVortexStatus(now).active;
+export function canEnterBossHuntFree(now: number = Date.now(), g?: GameState): boolean {
+  const apex = getApexVortexStatus(now);
+  if (!apex.active) return false;
+  if (g && g.lastFreeBossCycle === apex.cycleKey) return false;
+  return true;
 }
 
 export function consumeBossHuntEntry(g: GameState, now: number = Date.now()): { ok: boolean; free: boolean; msg: string } {
-  if (canEnterBossHuntFree(now)) {
-    return { ok: true, free: true, msg: '🐋 Xoáy Thủy Quái đang mở — vào chiến đấu MIỄN PHÍ!' };
+  const apex = getApexVortexStatus(now);
+  if (canEnterBossHuntFree(now, g)) {
+    return { ok: true, free: true, msg: '🐋 Xoáy Thủy Quái đang mở — 1 chiến thắng MIỄN PHÍ trong chu kỳ này!' };
   }
   if ((g.bossTokens ?? 0) < 1) {
+    if (apex.active && g.lastFreeBossCycle === apex.cycleKey) {
+      return {
+        ok: false,
+        free: false,
+        msg: 'Bạn đã thắng 1 lượt miễn phí trong chu kỳ Xoáy này — chờ Xoáy kế tiếp hoặc dùng 1 🗿 Lệnh Triệu Hồi!',
+      };
+    }
     return { ok: false, free: false, msg: 'Cần chờ 🐋 Xoáy Thủy Quái (mỗi 15 phút) hoặc dùng 1 🗿 Lệnh Triệu Hồi Thủy Quái!' };
   }
   g.bossTokens = (g.bossTokens ?? 1) - 1;
@@ -980,15 +1062,22 @@ export function grantBossHuntVictory(
   scales: number;
   salvage: number;
   cosmicRelic: boolean;
+  bonusDrops: BossBonusDropEntry[];
   msg: string;
 } {
-  const perfMult = 1 + Math.min(0.45, perfectStrikes * 0.06);
-  const gold = Math.round(boss.rewardGold * perfMult);
-  const shells = boss.rewardShells;
-  const gems = boss.rewardGems;
+  // Ghi nhận đã tiêu thụ 1 lượt thắng miễn phí của chu kỳ Xoáy hiện tại (thua thì không mất quyền thử lại!)
+  const apex = getApexVortexStatus(now);
+  if (apex.active && g.lastFreeBossCycle !== apex.cycleKey) {
+    g.lastFreeBossCycle = apex.cycleKey;
+  }
+
+  const perfMult = 1 + Math.min(0.24, perfectStrikes * 0.03);
+  const gold = Math.round(boss.rewardGold * 0.55 * perfMult);
+  const shells = Math.max(3, Math.round(boss.rewardShells * 0.55));
+  const gems = Math.max(3, Math.round(boss.rewardGems * 0.45));
   const scales = boss.rewardScales;
-  const salvage = boss.rewardSalvage;
-  const cosmicRelic = boss.id === 'boss_nebula_leviathan' || Math.random() < 0.38;
+  const salvage = Math.max(1, Math.round(boss.rewardSalvage * 0.6));
+  const cosmicRelic = Math.random() < (boss.id === 'boss_nebula_leviathan' ? 0.25 : 0.1);
 
   earnGold(g, gold);
   earnShells(g, shells);
@@ -996,15 +1085,25 @@ export function grantBossHuntVictory(
   g.bossScales = (g.bossScales ?? 0) + scales;
   g.salvageParts = (g.salvageParts ?? 0) + salvage;
   if (cosmicRelic) g.cosmicRelics = (g.cosmicRelics ?? 0) + 1;
-  else g.enchantRelics = (g.enchantRelics ?? 0) + 1;
+  else if (Math.random() < 0.55) g.enchantRelics = (g.enchantRelics ?? 0) + 1;
   g.bossHuntWins = (g.bossHuntWins ?? 0) + 1;
+  track(g, 'event_play');
   gainXp(g, Math.round(280 * perfMult));
 
   // Thưởng luôn 1 Chai Thư ngẫu nhiên nếu chưa đủ bộ
-  rollBottleDiscovery(g, 1, 0.5, now);
+  rollBottleDiscovery(g, 1, 0.35, now);
 
-  const msg = `🏆 HẠ GỤC ${boss.emoji} ${boss.name.toUpperCase()}! +🪙${fmt(gold)} · +🐚${shells} · +💎${gems} · +🐉${scales} Vảy · +⚙️${salvage} Mảnh · +${cosmicRelic ? '🌌1 Cổ Vật Vũ Trụ' : '🔮1 Cổ Vật'}!`;
-  return { gold, shells, gems, scales, salvage, cosmicRelic, msg };
+  // Roll kho báu Cần Hiếm & Vật Phẩm Quý theo Bậc Thủy Quái (Chuẩn Tâm tăng tới +25% may mắn!)
+  const lootTable = getBossLootTableForBossId(boss.id);
+  const dropLuck = 1 + Math.min(0.25, perfectStrikes * 0.04);
+  const bonusDrops = rollBossBonusDrops(g, lootTable, {
+    mode: 'defeat',
+    luckMult: dropLuck,
+  });
+  const dropText = formatBossBonusDropsSummary(bonusDrops);
+
+  const msg = `🏆 HẠ GỤC ${boss.emoji} ${boss.name.toUpperCase()}! +🪙${fmt(gold)} · +🐚${shells} · +💎${gems} · +🐉${scales} Vảy · +⚙️${salvage} Mảnh · +${cosmicRelic ? '🌌1 Cổ Vật Vũ Trụ' : '🔮1 Cổ Vật'}${dropText ? ` · 🌟 RƠI THÊM: ${dropText}` : ''}!`;
+  return { gold, shells, gems, scales, salvage, cosmicRelic, bonusDrops, msg };
 }
 
 /** Chơi nốt nhạc trên Đàn Kalimba Ven Hồ (tặng buff May Mắn Hoà Âm nhẹ 10 phút) */
@@ -1013,7 +1112,7 @@ export function applyKalimbaHarmonyBuff(g: GameState, now: number = Date.now()) 
   const cur = g.buffs.luck;
   const left = cur && cur.until > now ? cur.until - now : 0;
   g.buffs.luck = {
-    value: Math.max(0.12, cur && left > 0 ? cur.value : 0),
+    value: Math.max(0.08, cur && left > 0 ? cur.value : 0),
     until: Math.max(cur?.until ?? 0, now + 10 * 60_000),
   };
 }

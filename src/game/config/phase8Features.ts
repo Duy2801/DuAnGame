@@ -19,8 +19,9 @@ export interface CustomBoatDef {
   emoji: string;
   rarity: RodRarity;
   speedMult: number;
-  sonarRangeMult: number;
-  /** Bonus tỉ lệ cá hiếm khi câu trên thuyền / vùng biển sâu (vd 0.28 = +28%) */
+  /** Bonus kích thước & cân nặng cá khi câu trên thuyền (vd 0.14 = +14%) */
+  boatSizeBonus: number;
+  /** Bonus tỉ lệ cá hiếm khi câu trên thuyền / vùng nước sâu (vd 0.28 = +28%) */
   deepRareBonus: number;
   wakeColor: string;
   glowColor: string;
@@ -37,13 +38,13 @@ export const CUSTOM_BOATS: CustomBoatDef[] = [
     emoji: '🛶',
     rarity: 'N',
     speedMult: 1.0,
-    sonarRangeMult: 1.0,
-    deepRareBonus: 0,
+    boatSizeBonus: 0.03,
+    deepRareBonus: 0.03,
     wakeColor: '#bae6fd',
     glowColor: '#7dd3fc',
     accentColor: '#d97706',
     cost: {},
-    tagline: 'Mộc mạc, nhẹ mái chèo',
+    tagline: 'Mộc mạc, nhẹ mái chèo ra vùng cá hiếm',
   },
   {
     id: 'boat_coral',
@@ -51,14 +52,14 @@ export const CUSTOM_BOATS: CustomBoatDef[] = [
     shortName: 'Buồm San Hô',
     emoji: '⛵',
     rarity: 'R',
-    speedMult: 1.14,
-    sonarRangeMult: 1.15,
-    deepRareBonus: 0.1,
+    speedMult: 1.09,
+    boatSizeBonus: 0.06,
+    deepRareBonus: 0.07,
     wakeColor: '#38bdf8',
     glowColor: '#0ea5e9',
     accentColor: '#fb7185',
-    cost: { gold: 1800 },
-    tagline: 'Lướt sóng vịnh xanh cực êm',
+    cost: { gold: 14000 },
+    tagline: 'Lướt sóng vịnh xanh, tăng tỉ lệ cá quý',
   },
   {
     id: 'boat_lantern',
@@ -66,14 +67,14 @@ export const CUSTOM_BOATS: CustomBoatDef[] = [
     shortName: 'Đò Hoa Đăng',
     emoji: '🏮',
     rarity: 'SR',
-    speedMult: 1.24,
-    sonarRangeMult: 1.25,
-    deepRareBonus: 0.18,
+    speedMult: 1.17,
+    boatSizeBonus: 0.1,
+    deepRareBonus: 0.12,
     wakeColor: '#fbbf24',
     glowColor: '#f59e0b',
     accentColor: '#ef4444',
-    cost: { gold: 4500, salvageParts: 4 },
-    tagline: 'Tỏa ánh đèn lồng gọi cá quý',
+    cost: { gold: 45000, salvageParts: 6 },
+    tagline: 'Tỏa ánh đèn lồng thu hút đàn cá hiếm',
   },
   {
     id: 'boat_pirate',
@@ -81,14 +82,14 @@ export const CUSTOM_BOATS: CustomBoatDef[] = [
     shortName: 'Thuyền Hải Tặc',
     emoji: '🏴‍☠️',
     rarity: 'SSR',
-    speedMult: 1.34,
-    sonarRangeMult: 1.4,
-    deepRareBonus: 0.28,
+    speedMult: 1.25,
+    boatSizeBonus: 0.14,
+    deepRareBonus: 0.17,
     wakeColor: '#f97316',
     glowColor: '#ea580c',
     accentColor: '#facc15',
-    cost: { gold: 12000, salvageParts: 8, bossScales: 4 },
-    tagline: 'Xé sóng đại dương săn kho báu',
+    cost: { gold: 125000, salvageParts: 12, bossScales: 5 },
+    tagline: 'Xé sóng đại dương săn đàn cá lớn ngoài khơi',
   },
   {
     id: 'boat_aurora',
@@ -96,14 +97,14 @@ export const CUSTOM_BOATS: CustomBoatDef[] = [
     shortName: 'Du Thuyền Cực Quang',
     emoji: '🌌',
     rarity: 'UR',
-    speedMult: 1.46,
-    sonarRangeMult: 1.55,
-    deepRareBonus: 0.4,
+    speedMult: 1.33,
+    boatSizeBonus: 0.18,
+    deepRareBonus: 0.22,
     wakeColor: '#a78bfa',
     glowColor: '#8b5cf6',
     accentColor: '#22d3ee',
-    cost: { gold: 28000, salvageParts: 14, bossScales: 8, shells: 10 },
-    tagline: 'Vệt sóng cực quang rẽ màn đêm',
+    cost: { gold: 320000, salvageParts: 20, bossScales: 10, shells: 15 },
+    tagline: 'Vệt sóng cực quang gọi cá thần thoại vùng sâu',
   },
   {
     id: 'boat_phoenix',
@@ -111,14 +112,14 @@ export const CUSTOM_BOATS: CustomBoatDef[] = [
     shortName: 'Thiên Chu Phượng',
     emoji: '🔥',
     rarity: 'MYTHIC',
-    speedMult: 1.6,
-    sonarRangeMult: 1.75,
-    deepRareBonus: 0.55,
+    speedMult: 1.42,
+    boatSizeBonus: 0.24,
+    deepRareBonus: 0.28,
     wakeColor: '#fb7185',
     glowColor: '#f43f5e',
     accentColor: '#fde047',
-    cost: { gold: 55000, salvageParts: 20, bossScales: 15, shells: 20 },
-    tagline: 'Thần chu rực lửa bá chủ biển cả',
+    cost: { gold: 750000, salvageParts: 30, bossScales: 18, shells: 28 },
+    tagline: 'Thần chu rực lửa bá chủ mọi vùng cá hiếm',
   },
 ];
 
@@ -155,48 +156,48 @@ export const ROOM_BLESSINGS: RoomBlessingDef[] = [
     name: 'Pháo Hoa Rực Rỡ',
     shortName: 'Pháo Hoa',
     emoji: '🎆',
-    priceGold: 1200,
+    priceGold: 9000,
     durationMs: ROOM_BLESSING_DURATION_MS,
     color: '#f472b6',
     glow: 'rgba(244, 114, 182, 0.55)',
-    rareBonus: 0.35,
-    goldBonus: 0.25,
-    mutationBonus: 0.1,
+    rareBonus: 0.16,
+    goldBonus: 0.14,
+    mutationBonus: 0.05,
     xpBonus: 0,
     biteMult: 1,
-    summary: '+35% Hiếm · +25% Vàng (3p)',
+    summary: '+16% Hiếm · +14% Vàng (3p)',
   },
   {
     kind: 'sky_lantern',
     name: 'Đèn Trời Ước Nguyện',
     shortName: 'Đèn Trời',
     emoji: '🏮',
-    priceGold: 1500,
+    priceGold: 11500,
     durationMs: ROOM_BLESSING_DURATION_MS,
     color: '#fbbf24',
     glow: 'rgba(251, 191, 36, 0.55)',
-    rareBonus: 0.15,
+    rareBonus: 0.08,
     goldBonus: 0,
-    mutationBonus: 0.4,
-    xpBonus: 0.2,
+    mutationBonus: 0.2,
+    xpBonus: 0.12,
     biteMult: 1,
-    summary: '+40% Đột Biến · +20% XP (3p)',
+    summary: '+20% Đột Biến · +12% XP (3p)',
   },
   {
     kind: 'golden_feast',
     name: 'Tiệc Thính Hoàng Kim',
     shortName: 'Tiệc Thính',
     emoji: '✨',
-    priceGold: 1800,
+    priceGold: 14000,
     durationMs: ROOM_BLESSING_DURATION_MS,
     color: '#f59e0b',
     glow: 'rgba(245, 158, 11, 0.55)',
-    rareBonus: 0.2,
-    goldBonus: 0.35,
+    rareBonus: 0.1,
+    goldBonus: 0.16,
     mutationBonus: 0,
     xpBonus: 0,
-    biteMult: 0.7,
-    summary: '+30% Cắn Nhanh · +35% Vàng (3p)',
+    biteMult: 0.85,
+    summary: '-15% Chờ Cắn · +16% Vàng (3p)',
   },
 ];
 
@@ -237,8 +238,8 @@ export const MYTHIC_FORGE_RECIPES: MythicForgeRecipeDef[] = [
     rarity: 'MYTHIC',
     category: 'gear',
     oneTime: true,
-    shortEffect: '+24% Tốc · +12% Vàng · +8% XP',
-    cost: { gold: 18000, bossScales: 6, salvageParts: 10, shells: 8 },
+    shortEffect: '+15% Tốc · +5% Vàng · +4% XP',
+    cost: { gold: 260000, bossScales: 8, salvageParts: 14, shells: 12 },
     output: { cosmeticId: 'wings_leviathan_crest' },
   },
   {
@@ -248,8 +249,8 @@ export const MYTHIC_FORGE_RECIPES: MythicForgeRecipeDef[] = [
     rarity: 'MYTHIC',
     category: 'gear',
     oneTime: true,
-    shortEffect: '+24% Tốc · +10% Vàng · +12% XP',
-    cost: { gold: 22000, bossScales: 8, salvageParts: 12, shells: 10 },
+    shortEffect: '+15% Tốc · +5% Vàng · +5% XP',
+    cost: { gold: 320000, bossScales: 10, salvageParts: 16, shells: 14 },
     output: { cosmeticId: 'wings_phoenix_crown' },
   },
   {
@@ -259,8 +260,8 @@ export const MYTHIC_FORGE_RECIPES: MythicForgeRecipeDef[] = [
     rarity: 'MYTHIC',
     category: 'gear',
     oneTime: true,
-    shortEffect: '×2.75 Hiếm · +58% Cỡ · Cắn siêu nhanh',
-    cost: { gold: 14000, bossScales: 5, salvageParts: 8 },
+    shortEffect: '×1.66 Hiếm · +36% Cỡ · -27% Chờ',
+    cost: { gold: 185000, bossScales: 7, salvageParts: 12 },
     output: { bobberId: 'bobber_leviathan_orb' },
   },
   {
@@ -270,8 +271,8 @@ export const MYTHIC_FORGE_RECIPES: MythicForgeRecipeDef[] = [
     rarity: 'MYTHIC',
     category: 'gear',
     oneTime: true,
-    shortEffect: '×2.85 Hiếm · +55% Cỡ · Rực lửa',
-    cost: { gold: 16000, bossScales: 6, salvageParts: 8, shells: 6 },
+    shortEffect: '×1.70 Hiếm · +35% Cỡ · -28% Chờ',
+    cost: { gold: 220000, bossScales: 8, salvageParts: 12, shells: 8 },
     output: { bobberId: 'bobber_phoenix_flame' },
   },
   {
@@ -282,7 +283,7 @@ export const MYTHIC_FORGE_RECIPES: MythicForgeRecipeDef[] = [
     category: 'festival',
     oneTime: false,
     shortEffect: '+3 Pháo Hoa Rực Rỡ (Buff cả phòng)',
-    cost: { gold: 2400, salvageParts: 2 },
+    cost: { gold: 20000, salvageParts: 3 },
     output: { blessingKind: 'fireworks', blessingQty: 3 },
   },
   {
@@ -292,8 +293,8 @@ export const MYTHIC_FORGE_RECIPES: MythicForgeRecipeDef[] = [
     rarity: 'SR',
     category: 'festival',
     oneTime: false,
-    shortEffect: '+3 Đèn Trời (+40% Đột Biến cả phòng)',
-    cost: { gold: 2800, salvageParts: 3 },
+    shortEffect: '+3 Đèn Trời (+20% Đột Biến cả phòng)',
+    cost: { gold: 25000, salvageParts: 4 },
     output: { blessingKind: 'sky_lantern', blessingQty: 3 },
   },
   {
@@ -304,7 +305,7 @@ export const MYTHIC_FORGE_RECIPES: MythicForgeRecipeDef[] = [
     category: 'consumable',
     oneTime: false,
     shortEffect: '+2 Cổ Vật Vũ Trụ (Phù phép SR+)',
-    cost: { gold: 6000, bossScales: 3, shells: 5 },
+    cost: { gold: 48000, bossScales: 4, shells: 8 },
     output: { cosmicRelics: 2 },
   },
   {
@@ -315,7 +316,7 @@ export const MYTHIC_FORGE_RECIPES: MythicForgeRecipeDef[] = [
     category: 'consumable',
     oneTime: false,
     shortEffect: '+3 Huyết Tinh · +2 Long Châu',
-    cost: { gold: 4800, salvageParts: 4, bossScales: 2 },
+    cost: { gold: 36000, salvageParts: 5, bossScales: 3 },
     output: { items: { bait_dragon_blood: 3, bait_abyss: 2 } },
   },
 ];
@@ -337,12 +338,12 @@ export const PET_EVO_CONFIG = {
   tier1Level: PET_EVO_TIER1_LV,
   tier2Level: PET_EVO_TIER2_LV,
   tierNames: ['Sơ Khai', 'Hào Quang Tinh Tú', 'Hào Quang Huyền Thoại'] as const,
-  /** Chi phí Vàng nâng cấp từ level -> level + 1 (index = level - 1; Lv.1→2 chỉ 400🪙!) */
-  goldCosts: [400, 750, 1200, 1900, 2900, 4200, 6000, 8500, 12000] as const,
+  /** Chi phí Vàng nâng cấp từ level -> level + 1 (index = level - 1) */
+  goldCosts: [3500, 7500, 14000, 24000, 40000, 62000, 95000, 145000, 220000] as const,
   /** Chi phí Sò Biển thay thế cho mỗi cấp */
-  shellCosts: [1, 2, 3, 4, 6, 8, 10, 13, 16] as const,
+  shellCosts: [2, 3, 5, 7, 10, 13, 17, 22, 28] as const,
   /** Số cá thường/nhỏ chưa khóa cho ăn để nâng 1 cấp */
-  fishFeedCosts: [2, 3, 4, 5, 6, 8, 10, 12, 15] as const,
+  fishFeedCosts: [4, 6, 8, 10, 14, 18, 22, 28, 35] as const,
   /** XP cộng mỗi cấp để hiện thanh tiến trình */
   xpPerLevel: [100, 150, 220, 300, 420, 560, 720, 900, 1200] as const,
 };
@@ -352,8 +353,9 @@ export const PET_EVO_CONFIG = {
 // ============================================================================
 
 export const PARTY_MAX_MEMBERS = 4;
-export const PARTY_GOAL_CATCHES = 10;
-export const PARTY_GOAL_RARE = 1;
+export const PARTY_GOAL_CATCHES = 25;
+export const PARTY_GOAL_RARE = 5;
+export const PARTY_CHEST_MAX_PER_DAY = 3;
 
 export interface PartyBonusSummary {
   active: boolean;
@@ -365,13 +367,19 @@ export interface PartyBonusSummary {
 
 export function getPartyBonusSummary(memberCount: number): PartyBonusSummary {
   const n = Math.max(0, Math.min(PARTY_MAX_MEMBERS, Math.floor(memberCount)));
-  if (n <= 0) {
-    return { active: false, memberCount: 0, rareBonus: 0, goldBonus: 0, label: 'Chưa có Tổ Đội' };
+  if (n <= 1) {
+    return {
+      active: false,
+      memberCount: n,
+      rareBonus: 0,
+      goldBonus: 0,
+      label: n === 1 ? 'Cần ≥2 thành viên để kích hoạt buff Tổ Đội' : 'Chưa có Tổ Đội',
+    };
   }
-  // Có tổ đội: +15% Hiếm · +15% Vàng ngay lập tức, thêm +5% mỗi đồng đội tăng cường (tối đa +30% ở 4 người)
-  const extra = Math.max(0, n - 1) * 0.05;
-  const rareBonus = Number((0.15 + extra).toFixed(2));
-  const goldBonus = Number((0.15 + extra).toFixed(2));
+  // Tổ đội từ 2 thành viên trở lên: 2 người +6%, 3 người +11%, 4 người +16%
+  const extra = (n - 2) * 0.05;
+  const rareBonus = Number((0.06 + extra).toFixed(2));
+  const goldBonus = Number((0.06 + extra).toFixed(2));
   return {
     active: true,
     memberCount: n,

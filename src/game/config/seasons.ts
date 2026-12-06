@@ -19,7 +19,7 @@ export const SEASONS: Record<SeasonId, SeasonDef> = {
     emoji: '🌸',
     color: '#ff85b3',
     desc: 'Trăm hoa đua nở, vạn vật hồi sinh. Dòng nước ấm áp đánh thức các loài cá cổ tích.',
-    bonusDesc: 'Cá mùa Xuân xuất hiện · Tăng 20% tỉ lệ cắn câu ban ngày',
+    bonusDesc: 'Cá mùa Xuân xuất hiện · Tăng 12% tốc độ cắn câu ban ngày',
   },
   summer: {
     id: 'summer',
@@ -35,7 +35,7 @@ export const SEASONS: Record<SeasonId, SeasonDef> = {
     emoji: '🍁',
     color: '#ea580c',
     desc: 'Lá vàng rơi rụng, tiết trời se lạnh. Mùa cá tích trữ năng lượng trước kỳ đông miên.',
-    bonusDesc: 'Cá mùa Thu xuất hiện · Tăng 25% giá bán cá lấy Vàng',
+    bonusDesc: 'Cá mùa Thu xuất hiện · Tăng 12% giá bán cá lấy Vàng',
   },
   winter: {
     id: 'winter',

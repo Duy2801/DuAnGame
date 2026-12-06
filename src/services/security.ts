@@ -1,6 +1,10 @@
 import type { GameState } from '../game/types';
 import { ITEMS } from '../game/config/farm';
-import { RODS, KITES } from '../game/config/shops';
+import { RODS, ROD_BY_ID, KITES } from '../game/config/shops';
+import { BOBBERS, BOBBER_BOXES, REELS, REEL_BOXES } from '../game/config/tackle';
+import { getRodMaxUpgrade } from '../game/config/rodUpgrade';
+import { getEnchantSlotCount, sanitizeEnchantLine } from '../game/config/enchants';
+import type { RodEnchantLine } from '../game/types';
 import { BUFF_INFO } from '../game/config/buffs';
 import { MONSTERS } from '../game/config/combat';
 import { ALL_FISH_SPECIES } from '../game/config/fishingZones';
@@ -133,6 +137,10 @@ export function freezeGameConfigs() {
     if (typeof Object.freeze === 'function') {
       deepFreeze(ITEMS);
       deepFreeze(RODS);
+      deepFreeze(REELS);
+      deepFreeze(BOBBERS);
+      deepFreeze(REEL_BOXES);
+      deepFreeze(BOBBER_BOXES);
       deepFreeze(KITES);
       deepFreeze(BUFF_INFO);
       deepFreeze(MONSTERS);
@@ -154,6 +162,8 @@ export function sanitizeGameState(g: GameState): GameState {
   g.gems = Math.min(Math.max(0, Math.floor(Number(g.gems) || 0)), 10_000_000);
   g.shells = Math.min(Math.max(0, Math.floor(Number(g.shells) || 0)), 10_000_000);
   g.rodBoxResonance = Math.min(Math.max(0, Math.floor(Number(g.rodBoxResonance) || 0)), 100);
+  g.reelBoxResonance = Math.min(Math.max(0, Math.floor(Number(g.reelBoxResonance) || 0)), 100);
+  g.bobberBoxResonance = Math.min(Math.max(0, Math.floor(Number(g.bobberBoxResonance) || 0)), 100);
   if (typeof g.enchantRelics === 'number') {
     g.enchantRelics = Math.min(Math.max(0, Math.floor(g.enchantRelics || 0)), 99_999);
   }
@@ -167,7 +177,8 @@ export function sanitizeGameState(g: GameState): GameState {
     g.memories = g.memories.slice(-200);
   }
   if (g.fishing && Array.isArray(g.fishing.fishBag) && g.fishing.fishBag.length > 500) {
-    g.fishing.fishBag = g.fishing.fishBag.slice(-500);
+    // Cá mới câu được unshift vào đầu mảng — giữ 500 con mới nhất thay vì xóa nhầm cá mới câu!
+    g.fishing.fishBag = g.fishing.fishBag.slice(0, 500);
   }
 
   // Giới hạn cấp và XP
@@ -188,6 +199,155 @@ export function sanitizeGameState(g: GameState): GameState {
     }
   }
 
+  // Chuẩn hóa hệ thống độ bền, cải tiến (giới hạn theo phẩm +2..+8), số lượt phù phép & kho vật liệu cần câu
+  if (g.rodUpgrades && typeof g.rodUpgrades === 'object') {
+    for (const [id, lv] of Object.entries(g.rodUpgrades)) {
+      if (typeof lv !== 'number' || !Number.isFinite(lv) || lv <= 0) delete g.rodUpgrades[id];
+      else g.rodUpgrades[id] = Math.min(getRodMaxUpgrade(id), Math.floor(lv));
+    }
+  }
+  if (g.rodEnchantCount && typeof g.rodEnchantCount === 'object') {
+    for (const [id, cnt] of Object.entries(g.rodEnchantCount)) {
+      if (typeof cnt !== 'number' || !Number.isFinite(cnt) || cnt <= 0) {
+        delete g.rodEnchantCount[id];
+      } else {
+        g.rodEnchantCount[id] = Math.min(999_999, Math.floor(cnt));
+      }
+    }
+  }
+  if (g.rodEnchantLines && typeof g.rodEnchantLines === 'object') {
+    for (const [id, rawArr] of Object.entries(g.rodEnchantLines)) {
+      const rod = ROD_BY_ID[id];
+      if (!rod || !Array.isArray(rawArr)) {
+        delete g.rodEnchantLines[id];
+        continue;
+      }
+      const maxSlots = getEnchantSlotCount(rod.rarity);
+      const maxLocks = Math.max(0, maxSlots - 1);
+      const clean: RodEnchantLine[] = [];
+      const seen = new Set<string>();
+      let locks = 0;
+      for (const item of rawArr) {
+        const line = sanitizeEnchantLine(item, rod.rarity);
+        if (!line || seen.has(line.stat) || clean.length >= maxSlots) continue;
+        seen.add(line.stat);
+        if (line.locked) {
+          if (locks < maxLocks) locks++;
+          else line.locked = false;
+        }
+        clean.push(line);
+      }
+      if (clean.length > 0) g.rodEnchantLines[id] = clean;
+      else delete g.rodEnchantLines[id];
+    }
+  }
+  if (g.pendingRodEnchant) {
+    const p = g.pendingRodEnchant;
+    const rod = p && typeof p.rodId === 'string' ? ROD_BY_ID[p.rodId] : undefined;
+    if (!rod || !Array.isArray(p.lines)) {
+      g.pendingRodEnchant = null;
+    } else {
+      const maxSlots = getEnchantSlotCount(rod.rarity);
+      const maxLocks = Math.max(0, maxSlots - 1);
+      const clean: RodEnchantLine[] = [];
+      const seen = new Set<string>();
+      let locks = 0;
+      for (const item of p.lines) {
+        const line = sanitizeEnchantLine(item, rod.rarity);
+        if (!line || seen.has(line.stat) || clean.length >= maxSlots) continue;
+        seen.add(line.stat);
+        if (line.locked) {
+          if (locks < maxLocks) locks++;
+          else line.locked = false;
+        }
+        clean.push(line);
+      }
+      g.pendingRodEnchant = clean.length > 0
+        ? {
+            rodId: rod.id,
+            lines: clean,
+            cosmic: Boolean(p.cosmic),
+            rolledAt: Number.isFinite(p.rolledAt) ? p.rolledAt : Date.now(),
+          }
+        : null;
+    }
+  }
+  if (g.activeTotem) g.activeTotem = null;
+  if (g.rodDurability && typeof g.rodDurability === 'object') {
+    for (const [id, dur] of Object.entries(g.rodDurability)) {
+      if (typeof dur !== 'number' || !Number.isFinite(dur)) delete g.rodDurability[id];
+      else g.rodDurability[id] = Math.min(5000, Math.max(0, Math.round(dur)));
+    }
+  }
+  if (g.reelDurability && typeof g.reelDurability === 'object') {
+    for (const [id, dur] of Object.entries(g.reelDurability)) {
+      if (typeof dur !== 'number' || !Number.isFinite(dur)) delete g.reelDurability[id];
+      else g.reelDurability[id] = Math.min(5000, Math.max(0, Math.round(dur)));
+    }
+  }
+  if (g.bobberDurability && typeof g.bobberDurability === 'object') {
+    for (const [id, dur] of Object.entries(g.bobberDurability)) {
+      if (typeof dur !== 'number' || !Number.isFinite(dur)) delete g.bobberDurability[id];
+      else g.bobberDurability[id] = Math.min(5000, Math.max(0, Math.round(dur)));
+    }
+  }
+  if (g.rodUpgradePity && typeof g.rodUpgradePity === 'object') {
+    for (const [id, pct] of Object.entries(g.rodUpgradePity)) {
+      if (typeof pct !== 'number' || !Number.isFinite(pct) || pct <= 0) delete g.rodUpgradePity[id];
+      else g.rodUpgradePity[id] = Math.min(100, Math.floor(pct));
+    }
+  }
+  if (g.rodMaterials && typeof g.rodMaterials === 'object') {
+    for (const [id, count] of Object.entries(g.rodMaterials)) {
+      if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) delete g.rodMaterials[id];
+      else g.rodMaterials[id] = Math.min(99_999, Math.floor(count));
+    }
+  }
+  if (g.rodShopDaily && typeof g.rodShopDaily === 'object') {
+    const day = typeof g.rodShopDaily.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(g.rodShopDaily.day)
+      ? g.rodShopDaily.day
+      : '';
+    const bought: Record<string, number> = {};
+    if (g.rodShopDaily.bought && typeof g.rodShopDaily.bought === 'object') {
+      for (const [id, cnt] of Object.entries(g.rodShopDaily.bought)) {
+        if (typeof cnt === 'number' && Number.isFinite(cnt) && cnt > 0) {
+          bought[id] = Math.min(999, Math.floor(cnt));
+        }
+      }
+    }
+    if (!day) delete g.rodShopDaily;
+    else g.rodShopDaily = { day, bought };
+  }
+  if (g.fishCollectionClaims && typeof g.fishCollectionClaims === 'object') {
+    for (const [k, v] of Object.entries(g.fishCollectionClaims)) {
+      if (typeof v !== 'string' || v.length > 32) delete g.fishCollectionClaims[k];
+    }
+  }
+  if (g.fishTradeDaily && typeof g.fishTradeDaily === 'object') {
+    const day = typeof g.fishTradeDaily.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(g.fishTradeDaily.day)
+      ? g.fishTradeDaily.day
+      : '';
+    const count = typeof g.fishTradeDaily.count === 'number' && Number.isFinite(g.fishTradeDaily.count)
+      ? Math.min(50, Math.max(0, Math.floor(g.fishTradeDaily.count)))
+      : 0;
+    if (!day) delete g.fishTradeDaily;
+    else g.fishTradeDaily = { day, count };
+  }
+  if (Array.isArray(g.processedTradeIds)) {
+    g.processedTradeIds = g.processedTradeIds
+      .filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 80)
+      .slice(-120);
+  }
+  if (typeof g.rodBrokenCount === 'number') {
+    g.rodBrokenCount = Math.min(999_999, Math.max(0, Math.floor(g.rodBrokenCount || 0)));
+  }
+  if (typeof g.reelBrokenCount === 'number') {
+    g.reelBrokenCount = Math.min(999_999, Math.max(0, Math.floor(g.reelBrokenCount || 0)));
+  }
+  if (typeof g.bobberBrokenCount === 'number') {
+    g.bobberBrokenCount = Math.min(999_999, Math.max(0, Math.floor(g.bobberBrokenCount || 0)));
+  }
+
   // Gắn chữ ký bảo mật mới nhất
   (g as any)._sig = generateSaveSignature(g);
 
@@ -198,14 +358,14 @@ export function sanitizeGameState(g: GameState): GameState {
  * In cảnh báo an ninh lên Browser Console để răn đe
  */
 export function initConsoleSecurityWarning() {
-  if (typeof window === 'undefined' || !window.console) return;
+  if (typeof window === 'undefined' || !window.console || import.meta.env?.DEV) return;
 
-  const titleStyle = 'color: #ef4444; font-size: 20px; font-weight: bold; text-shadow: 1px 1px #000;';
-  const textStyle = 'color: #fbbf24; font-size: 13px; line-height: 1.5;';
+  const titleStyle = 'color: #f59e0b; font-size: 18px; font-weight: bold;';
+  const textStyle = 'color: #94a3b8; font-size: 12px; line-height: 1.5;';
 
-  console.log('%c🛑 CẢNH BÁO AN NINH HỆ THỐNG', titleStyle);
+  console.log('%cHồ Thanh Bình', titleStyle);
   console.log(
-    '%cĐây là giao diện lập trình trình duyệt. Mọi hành vi tiêm mã, can thiệp RAM, sửa save hoặc gọi RPC giả mạo sẽ bị máy chủ ghi nhận vi phạm và tự động khóa tài khoản theo chính sách Row-Level Security!',
+    '%cKhông dán mã lạ vào đây để bảo vệ tài khoản của bạn.',
     textStyle
   );
 }

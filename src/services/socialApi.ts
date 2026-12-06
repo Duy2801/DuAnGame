@@ -14,6 +14,7 @@ import { WEEK_MS, hashStr, mulberry32, weekKey, weekStart } from '../game/utils'
 import { useGame } from '../store';
 import { bus } from '../world/bus';
 import { ONLINE } from './config';
+import { devWarn, safeUiError } from './safeError';
 import {
   db,
   getActiveUser,
@@ -142,12 +143,15 @@ export interface FriendsState {
 
 export type FriendGiftKind = 'bait_pack' | 'lucky_gold' | 'shell_pearl';
 
+export const MAX_DAILY_FRIEND_GIFTS = 5;
+
 export interface FriendGiftDef {
   kind: FriendGiftKind;
   name: string;
   shortName: string;
   emoji: string;
   color: string;
+  costGold: number;
   desc: string;
   buildReward: (tierLevel: number) => { reward: Reward; xp: number };
 }
@@ -219,22 +223,15 @@ export const FRIEND_GIFT_DEFS: readonly FriendGiftDef[] = [
     shortName: 'Mồi Ngon',
     emoji: '🦐',
     color: '#38bdf8',
-    desc: 'Tặng miễn phí Mồi Tôm / Mực & Vàng · +15 Độ Thân Mật',
-    buildReward: (tier) => {
-      const items: Record<string, number> =
-        tier >= 4
-          ? { bait_squid: 3, bait_shrimp: 3 }
-          : tier >= 3
-            ? { bait_shrimp: 4, bait_squid: 1 }
-            : { bait_shrimp: 3 };
-      return {
-        reward: {
-          gold: 250 + tier * 90,
-          items,
-        },
-        xp: 25 + tier * 10,
-      };
-    },
+    costGold: 150,
+    desc: 'Phí 150🪙 · Gửi Mồi Tôm & Vàng nhỏ · +15 Độ Thân Mật (tối đa 5 lượt/ngày)',
+    buildReward: (tier) => ({
+      reward: {
+        gold: 90 + tier * 20,
+        items: { bait_shrimp: tier >= 4 ? 3 : 2 },
+      },
+      xp: 15 + tier * 5,
+    }),
   },
   {
     kind: 'lucky_gold',
@@ -242,10 +239,11 @@ export const FRIEND_GIFT_DEFS: readonly FriendGiftDef[] = [
     shortName: 'Lì Xì Vàng',
     emoji: '🪙',
     color: '#fbbf24',
-    desc: 'Lì xì Vàng may mắn + XP · +15 Độ Thân Mật',
+    costGold: 250,
+    desc: 'Phí 250🪙 · Gửi lì xì Vàng thân tình · +15 Độ Thân Mật (tối đa 5 lượt/ngày)',
     buildReward: (tier) => ({
-      reward: { gold: 520 + tier * 200 },
-      xp: 35 + tier * 15,
+      reward: { gold: 180 + tier * 35 },
+      xp: 20 + tier * 6,
     }),
   },
   {
@@ -254,10 +252,11 @@ export const FRIEND_GIFT_DEFS: readonly FriendGiftDef[] = [
     shortName: 'Ngọc Sò',
     emoji: '🐚',
     color: '#c084fc',
-    desc: 'Tặng Sò Biển quý + Vàng · +15 Độ Thân Mật',
+    costGold: 200,
+    desc: 'Phí 200🪙 · Gửi 1 Sò Biển kỷ niệm · +15 Độ Thân Mật (tối đa 5 lượt/ngày)',
     buildReward: (tier) => ({
-      reward: { shells: 1 + Math.floor((tier + 1) / 2), gold: 180 + tier * 70 },
-      xp: 30 + tier * 10,
+      reward: { shells: 1, gold: 60 + tier * 15 },
+      xp: 18 + tier * 5,
     }),
   },
 ];
@@ -1731,7 +1730,7 @@ export async function fetchRichLeaderboard(
           });
       }
     } catch (e) {
-      console.warn('[socialApi] fetchRichLeaderboard error:', e);
+      devWarn('[socialApi] fetchRichLeaderboard error:', e);
     }
   }
 
@@ -1781,11 +1780,134 @@ export async function fetchRichLeaderboard(
   return { rows: ranked, source };
 }
 
-/** Lấy hồ sơ công khai đầy đủ của 1 cần thủ bất kỳ (để mở `PlayerInspectModal`) */
+// ----------------------------------------------------------------------------
+// IN-MEMORY PROFILE CACHE (45s TTL) + INSTANT SEED FOR ZERO-LAG INSPECT
+// ----------------------------------------------------------------------------
+
+const PROFILE_CACHE_TTL_MS = 45_000;
+const profileCache = new Map<string, { data: PublicAnglerProfile; at: number }>();
+
+/** Trả về hồ sơ đã cache (nếu còn mới trong 45s) để mở thẻ đối phương tức thì 0ms */
+export function getCachedAnglerProfile(targetId: string): PublicAnglerProfile | null {
+  const hit = profileCache.get(targetId);
+  if (!hit) return null;
+  if (Date.now() - hit.at > PROFILE_CACHE_TTL_MS) {
+    profileCache.delete(targetId);
+    return null;
+  }
+  return hit.data;
+}
+
+/** Cập nhật cục bộ 1 phần hồ sơ đang cache (ví dụ khi vừa thả tim/kết bạn/tặng quà) */
+export function patchCachedAnglerProfile(targetId: string, patch: Partial<PublicAnglerProfile>): void {
+  const hit = profileCache.get(targetId);
+  if (!hit) return;
+  profileCache.set(targetId, { data: { ...hit.data, ...patch }, at: Date.now() });
+}
+
+/** Xóa cache hồ sơ 1 người hoặc toàn bộ (khi đăng xuất / đổi phiên) */
+export function invalidateAnglerProfileCache(targetId?: string): void {
+  if (targetId) profileCache.delete(targetId);
+  else profileCache.clear();
+}
+
+/** Dựng bản xem trước tức thì 0ms từ dữ liệu live peer / fallbackHint / cache trong lúc tải bổ sung DB */
+export function buildInstantProfileSeed(
+  targetId: string,
+  fallbackHint?: Partial<PublicAnglerSummary>,
+  livePeer?: OnlinePlayerBroadcast | null,
+  gInput?: GameState,
+): PublicAnglerProfile | null {
+  const meId = getActiveUser()?.id ?? null;
+  if (targetId === 'self' || (meId && targetId === meId)) {
+    return buildSelfAnglerProfile(gInput ?? useGame.getState().game);
+  }
+  const cached = getCachedAnglerProfile(targetId);
+  if (cached) return cached;
+
+  const localStore = readLocalSocial();
+  const wk = weekKey(Date.now());
+  const blueprints = buildShowcaseBlueprints(wk);
+  const byId = blueprints.find((b) => b.userId === targetId);
+  if (byId) return blueprintToProfile(byId, localStore, fallbackHint);
+
+  if (livePeer) {
+    const social = useSocialStore.getState();
+    const fEntry = social.friends.find((f) => f.userId === targetId);
+    const fStatus: FriendStatus = fEntry
+      ? 'accepted'
+      : social.incoming.some((f) => f.userId === targetId)
+        ? 'pending_received'
+        : social.outgoing.some((f) => f.userId === targetId)
+          ? 'pending_sent'
+          : 'none';
+    const peerChibi = isPlayableChibiId(livePeer.appearance.chibiId) ? livePeer.appearance.chibiId : 'm_angler';
+    const seed = synthesizeFallbackProfile(
+      targetId,
+      {
+        ...fallbackHint,
+        userId: targetId,
+        name: livePeer.name,
+        gender: livePeer.appearance.gender === 'f' ? 'f' : 'm',
+        chibiId: peerChibi,
+        cosmetics: {
+          hat: livePeer.appearance.cosmetics?.hat ?? null,
+          top: livePeer.appearance.cosmetics?.top ?? null,
+          bottom: livePeer.appearance.cosmetics?.bottom ?? null,
+          shoes: livePeer.appearance.cosmetics?.shoes ?? null,
+          back: livePeer.appearance.cosmetics?.back ?? null,
+          face: livePeer.appearance.cosmetics?.face ?? null,
+          neck: livePeer.appearance.cosmetics?.neck ?? null,
+          ear: livePeer.appearance.cosmetics?.ear ?? null,
+          wings: livePeer.appearance.cosmetics?.wings ?? null,
+          pet: livePeer.appearance.cosmetics?.pet ?? null,
+        },
+        rodId: livePeer.appearance.rodId || fallbackHint?.rodId || 'rod_bamboo',
+        rodEnchant: (livePeer.meta?.rodEnchant as RodEnchantId | null | undefined) ?? fallbackHint?.rodEnchant ?? null,
+        reelId: livePeer.meta?.reelId || fallbackHint?.reelId || 'reel_wood',
+        bobberId: livePeer.meta?.bobberId || fallbackHint?.bobberId || 'bobber_classic',
+        level: livePeer.level,
+        activeTitle: livePeer.titleId ?? fallbackHint?.activeTitle ?? null,
+        fishCount: Math.max(livePeer.meta?.totalFish ?? 0, fallbackHint?.fishCount ?? 0),
+        speciesCount: Math.max(livePeer.meta?.speciesCount ?? 0, fallbackHint?.speciesCount ?? 0),
+        biggestCm: Math.max(livePeer.meta?.biggestCm ?? 0, fallbackHint?.biggestCm ?? 0),
+        friendStatus: fStatus,
+      },
+      localStore,
+    );
+    seed.appearance = {
+      chibiId: peerChibi,
+      hair: livePeer.appearance.hair ?? seed.appearance.hair,
+      hairStyle: livePeer.appearance.hairStyle || seed.appearance.hairStyle,
+      skin: livePeer.appearance.skin ?? seed.appearance.skin,
+      eyes: livePeer.appearance.eyes ?? seed.appearance.eyes,
+      eyeStyle: livePeer.appearance.eyeStyle || seed.appearance.eyeStyle,
+      cloth: livePeer.appearance.cloth ?? seed.appearance.cloth,
+    };
+    if (livePeer.meta?.biggestName) seed.biggestFishName = livePeer.meta.biggestName;
+    if (fEntry) {
+      seed.affinityXp = fEntry.affinityXp;
+      seed.isPinned = fEntry.isPinned;
+      seed.giftSentToday = fEntry.giftSentToday;
+    }
+    return seed;
+  }
+
+  if (fallbackHint?.name) {
+    const norm = stripVietnamese(fallbackHint.name);
+    const byName = blueprints.find((b) => stripVietnamese(b.name) === norm);
+    if (byName) return blueprintToProfile(byName, localStore, fallbackHint);
+    return synthesizeFallbackProfile(targetId, fallbackHint, localStore);
+  }
+  return null;
+}
+
+/** Lấy hồ sơ công khai đầy đủ của 1 cần thủ bất kỳ (để mở `PlayerInspectModal`, có cache 45s) */
 export async function fetchAnglerProfile(
   targetId: string,
   fallbackHint?: Partial<PublicAnglerSummary>,
   gInput?: GameState,
+  opts?: { forceRefresh?: boolean },
 ): Promise<PublicAnglerProfile | null> {
   const g = gInput ?? useGame.getState().game;
   const meId = getActiveUser()?.id ?? null;
@@ -1804,32 +1926,50 @@ export async function fetchAnglerProfile(
         // giữ nguyên local self profile
       }
     }
+    profileCache.set(targetId, { data: selfProf, at: Date.now() });
     return selfProf;
+  }
+
+  if (!opts?.forceRefresh) {
+    const cached = getCachedAnglerProfile(targetId);
+    if (cached) return cached;
   }
 
   if (isUuid(targetId) && isOnlineReady() && db) {
     try {
       const { data, error } = await db.rpc('get_public_angler_profile', { p_target_id: targetId });
       if (!error && data && typeof data === 'object') {
-        return mapDbProfile(data as Record<string, unknown>, meId);
+        const mapped = mapDbProfile(data as Record<string, unknown>, meId);
+        profileCache.set(targetId, { data: mapped, at: Date.now() });
+        return mapped;
       }
     } catch (e) {
-      console.warn('[socialApi] fetchAnglerProfile error:', e);
+      devWarn('[socialApi] fetchAnglerProfile error:', e);
     }
   }
 
   const wk = weekKey(Date.now());
   const blueprints = buildShowcaseBlueprints(wk);
   const byId = blueprints.find((b) => b.userId === targetId);
-  if (byId) return blueprintToProfile(byId, localStore, fallbackHint);
+  if (byId) {
+    const prof = blueprintToProfile(byId, localStore, fallbackHint);
+    profileCache.set(targetId, { data: prof, at: Date.now() });
+    return prof;
+  }
 
   if (fallbackHint?.name) {
     const norm = stripVietnamese(fallbackHint.name);
     const byName = blueprints.find((b) => stripVietnamese(b.name) === norm);
-    if (byName) return blueprintToProfile(byName, localStore, fallbackHint);
+    if (byName) {
+      const prof = blueprintToProfile(byName, localStore, fallbackHint);
+      profileCache.set(targetId, { data: prof, at: Date.now() });
+      return prof;
+    }
   }
 
-  return synthesizeFallbackProfile(targetId, fallbackHint, localStore);
+  const synth = synthesizeFallbackProfile(targetId, fallbackHint, localStore);
+  profileCache.set(targetId, { data: synth, at: Date.now() });
+  return synth;
 }
 
 /** Tìm kiếm cần thủ theo tên (Online Supabase + Showcase fallback) */
@@ -1861,7 +2001,7 @@ export async function searchAnglers(query: string, gInput?: GameState): Promise<
         }
       }
     } catch (e) {
-      console.warn('[socialApi] searchAnglers error:', e);
+      devWarn('[socialApi] searchAnglers error:', e);
     }
   }
 
@@ -1904,7 +2044,7 @@ export async function fetchFriendsState(_gInput?: GameState): Promise<FriendsSta
     try {
       const { data, error } = await db.rpc('list_friends');
       if (error) {
-        console.warn('[socialApi] list_friends RPC error:', error.message);
+        devWarn('[socialApi] list_friends error:', error.message);
       } else if (data && typeof data === 'object') {
         source = 'db';
         const obj = data as Record<string, unknown>;
@@ -1930,7 +2070,7 @@ export async function fetchFriendsState(_gInput?: GameState): Promise<FriendsSta
         parseList(obj.outgoing, outgoing);
       }
     } catch (e) {
-      console.warn('[socialApi] fetchFriendsState error:', e);
+      devWarn('[socialApi] fetchFriendsState error:', e);
     }
   }
 
@@ -1997,12 +2137,12 @@ export async function sendFriendRequest(
 
   if (isUuid(targetId) && ONLINE) {
     if (!isOnlineReady() || !db) {
-      return { ok: false, status: 'none', message: 'Đang mất kết nối máy chủ — thử lại sau giây lát nhé!' };
+      return { ok: false, status: 'none', message: 'Mạng đang chập chờn — thử lại sau giây lát nhé!' };
     }
     try {
       const { data, error } = await db.rpc('send_friend_request', { p_target_id: targetId });
       if (error) {
-        return { ok: false, status: 'none', message: error.message || 'Không gửi được lời mời kết bạn' };
+        return { ok: false, status: 'none', message: safeUiError(error.message, 'Không gửi được lời mời kết bạn') };
       }
       const status = normalizeFriendStatus((data as Record<string, unknown> | null)?.status ?? 'pending_sent');
       const label = summaryHint?.name || 'cần thủ';
@@ -2017,7 +2157,7 @@ export async function sendFriendRequest(
             : `✉️ Đã gửi lời mời kết bạn tới ${label}!`,
       };
     } catch (e) {
-      return { ok: false, status: 'none', message: e instanceof Error ? e.message : 'Lỗi kết nối máy chủ' };
+      return { ok: false, status: 'none', message: safeUiError(e, 'Kết nối chập chờn, vui lòng thử lại') };
     }
   }
 
@@ -2044,20 +2184,20 @@ export async function acceptFriendRequest(
 ): Promise<{ ok: boolean; status: FriendStatus; message: string }> {
   if (isUuid(requesterId) && ONLINE) {
     if (!isOnlineReady() || !db) {
-      return { ok: false, status: 'none', message: 'Đang mất kết nối máy chủ — thử lại sau giây lát nhé!' };
+      return { ok: false, status: 'none', message: 'Mạng đang chập chờn — thử lại sau giây lát nhé!' };
     }
     try {
       const { data, error } = await db.rpc('accept_friend_request', { p_requester_id: requesterId });
       if (error) {
         void useSocialStore.getState().refreshAll({ silent: true });
-        return { ok: false, status: 'none', message: error.message || 'Không thể chấp nhận lời mời' };
+        return { ok: false, status: 'none', message: safeUiError(error.message, 'Không thể chấp nhận lời mời') };
       }
       const status = normalizeFriendStatus((data as Record<string, unknown> | null)?.status ?? 'accepted');
       sendFriendSignal(requesterId, 'accepted');
       void useSocialStore.getState().refreshAll({ silent: true });
       return { ok: true, status, message: '💚 Đã đồng ý kết bạn!' };
     } catch (e) {
-      return { ok: false, status: 'none', message: e instanceof Error ? e.message : 'Lỗi kết nối máy chủ' };
+      return { ok: false, status: 'none', message: safeUiError(e, 'Kết nối chập chờn, vui lòng thử lại') };
     }
   }
 
@@ -2082,20 +2222,21 @@ export async function removeFriend(
 ): Promise<{ ok: boolean; status: FriendStatus; message: string }> {
   if (isUuid(otherId) && ONLINE) {
     if (!isOnlineReady() || !db) {
-      return { ok: false, status: 'none', message: 'Đang mất kết nối máy chủ — thử lại sau giây lát nhé!' };
+      return { ok: false, status: 'none', message: 'Mạng đang chập chờn — thử lại sau giây lát nhé!' };
     }
     try {
       const { error } = await db.rpc('remove_friend', { p_other_id: otherId });
       if (error) {
-        return { ok: false, status: 'none', message: error.message || 'Không thể cập nhật quan hệ bạn bè' };
+        return { ok: false, status: 'none', message: safeUiError(error.message, 'Không thể cập nhật danh sách bạn bè') };
       }
       sendFriendSignal(otherId, 'removed');
     } catch (e) {
-      return { ok: false, status: 'none', message: e instanceof Error ? e.message : 'Lỗi kết nối máy chủ' };
+      return { ok: false, status: 'none', message: safeUiError(e, 'Kết nối chập chờn, vui lòng thử lại') };
     }
   }
 
   // Luôn dọn luôn bản lưu cục bộ để tránh "bạn bè bóng ma" hồi sinh!
+  invalidateAnglerProfileCache(otherId);
   const store = readLocalSocial();
   delete store.friends[otherId];
   delete store.incoming[otherId];
@@ -2121,18 +2262,21 @@ export async function toggleAnglerLike(
     try {
       const { data, error } = await db.rpc('toggle_angler_like', { p_target_id: targetId });
       if (error || !data || typeof data !== 'object') {
-        console.warn('[socialApi] toggleAnglerLike RPC error:', error?.message);
+        devWarn('[socialApi] toggleAnglerLike error:', error?.message);
         return { ok: false, liked: false, likesCount: 0 };
       }
       const obj = data as Record<string, unknown>;
+      const liked = Boolean(obj.liked);
+      const likesCount = Math.max(0, Number(obj.likes_count) || 0);
+      patchCachedAnglerProfile(targetId, { isLikedByMe: liked, likesCount });
       void useSocialStore.getState().refreshAll({ silent: true });
       return {
         ok: true,
-        liked: Boolean(obj.liked),
-        likesCount: Math.max(0, Number(obj.likes_count) || 0),
+        liked,
+        likesCount,
       };
     } catch (e) {
-      console.warn('[socialApi] toggleAnglerLike error:', e);
+      devWarn('[socialApi] toggleAnglerLike error:', e);
       return { ok: false, liked: false, likesCount: 0 };
     }
   }
@@ -2167,13 +2311,13 @@ export async function togglePinFriend(
     try {
       const { data, error } = await db.rpc('toggle_pin_friend', { p_friend_id: friendId });
       if (error) {
-        return { ok: false, pinned: false, message: error.message || 'Không thể ghim bạn thân' };
+        return { ok: false, pinned: false, message: safeUiError(error.message, 'Không thể ghim bạn thân') };
       }
       const pinned = Boolean((data as Record<string, unknown> | null)?.pinned);
       void useSocialStore.getState().refreshAll({ silent: true });
       return { ok: true, pinned, message: pinned ? '⭐ Đã ghim lên đầu Bạn Thân!' : 'Đã bỏ ghim bạn bè' };
     } catch (e) {
-      return { ok: false, pinned: false, message: e instanceof Error ? e.message : 'Lỗi kết nối' };
+      return { ok: false, pinned: false, message: safeUiError(e, 'Kết nối chập chờn, vui lòng thử lại') };
     }
   }
 
@@ -2255,7 +2399,7 @@ export async function fetchFriendGifts(): Promise<FriendGiftsState> {
         };
       }
     } catch (e) {
-      console.warn('[socialApi] fetchFriendGifts error:', e);
+      devWarn('[socialApi] fetchFriendGifts error:', e);
     }
   }
 
@@ -2268,7 +2412,7 @@ export async function fetchFriendGifts(): Promise<FriendGiftsState> {
   };
 }
 
-/** 🎁 Gửi Quà Miễn Phí Hằng Ngày cho bạn bè (+15 Độ Thân Mật) */
+/** 🎁 Gửi Quà Bạn Bè Hằng Ngày (tốn phí Vàng thật, tối đa 5 lượt/ngày · +15 Độ Thân Mật) */
 export async function sendFriendGift(
   targetId: string,
   kind: FriendGiftKind = 'bait_pack',
@@ -2277,10 +2421,21 @@ export async function sendFriendGift(
 ): Promise<{ ok: boolean; message: string; affinityXp?: number }> {
   const def = FRIEND_GIFT_BY_KIND[kind] ?? FRIEND_GIFT_DEFS[0];
   const label = targetName || 'bạn bè';
+  const curSocial = useSocialStore.getState();
+  if (curSocial.dailySent >= MAX_DAILY_FRIEND_GIFTS) {
+    return { ok: false, message: `Bạn đã đạt giới hạn tặng ${MAX_DAILY_FRIEND_GIFTS} phần quà hôm nay!` };
+  }
+  const curGold = Math.floor(Number(useGame.getState().game.gold) || 0);
+  if (curGold < def.costGold) {
+    return {
+      ok: false,
+      message: `Cần 🪙 ${def.costGold} Vàng để mua ${def.name} gửi tặng ${label} (hiện có 🪙 ${curGold})!`,
+    };
+  }
 
   if (isUuid(targetId) && ONLINE) {
     if (!isOnlineReady() || !db) {
-      return { ok: false, message: 'Đang mất kết nối máy chủ — thử lại sau nhé!' };
+      return { ok: false, message: 'Mạng đang chập chờn — thử lại sau nhé!' };
     }
     try {
       const { data, error } = await db.rpc('send_friend_gift', {
@@ -2289,66 +2444,50 @@ export async function sendFriendGift(
         p_note: note.trim().slice(0, 80),
       });
       if (error) {
-        return { ok: false, message: error.message || 'Không gửi được quà hôm nay' };
+        return { ok: false, message: safeUiError(error.message, 'Không gửi được quà hôm nay') };
       }
+      useGame.getState().apply((draft) => {
+        draft.gold = Math.max(0, Math.floor(draft.gold - def.costGold));
+      });
+      useGame.getState().saveNow();
       const aff = Math.max(0, Number((data as Record<string, unknown> | null)?.affinity_xp) || 0);
       sendFriendSignal(targetId, 'gift', { giftKind: def.kind, note });
       void useSocialStore.getState().refreshAll({ silent: true });
       return {
         ok: true,
         affinityXp: aff,
-        message: `🎁 Đã gửi ${def.emoji} ${def.name} cho ${label} (+15 💖 Thân Mật)!`,
+        message: `🎁 Đã gửi ${def.emoji} ${def.name} (-${def.costGold}🪙) cho ${label} (+15 💖 Thân Mật)!`,
       };
     } catch (e) {
-      return { ok: false, message: e instanceof Error ? e.message : 'Lỗi kết nối máy chủ' };
+      return { ok: false, message: safeUiError(e, 'Kết nối chập chờn, vui lòng thử lại') };
     }
   }
 
-  // Offline / Showcase friend gift
+  // Offline / Showcase friend gift (chỉ tăng Thân Mật — KHÔNG tự in quà ngược miễn phí từ bot!)
   const store = readLocalSocial();
   const today = getTodayDayKeyVn();
   const sentToday = store.giftsSentByDay[today] ?? [];
   if (sentToday.includes(targetId)) {
     return { ok: false, message: `Hôm nay bạn đã gửi quà cho ${label} rồi!` };
   }
-  if (sentToday.length >= 20) {
-    return { ok: false, message: 'Bạn đã gửi tối đa 20 phần quà hôm nay!' };
+  if (sentToday.length >= MAX_DAILY_FRIEND_GIFTS) {
+    return { ok: false, message: `Bạn đã gửi tối đa ${MAX_DAILY_FRIEND_GIFTS} phần quà hôm nay!` };
   }
+  useGame.getState().apply((draft) => {
+    draft.gold = Math.max(0, Math.floor(draft.gold - def.costGold));
+  });
+  useGame.getState().saveNow();
   store.giftsSentByDay[today] = [...sentToday, targetId];
   const fMeta = store.friends[targetId];
   if (fMeta) {
     fMeta.affinityXp = (fMeta.affinityXp ?? 0) + 15;
-  }
-  // Bạn Showcase thân thiện gửi đáp lễ lại 1 hộp quà nếu hôm nay chưa có quà từ họ!
-  const alreadyBack = store.localGifts.some((g) => g.senderId === targetId && g.dayKey === today);
-  if (!alreadyBack && !isUuid(targetId)) {
-    const bp = buildShowcaseBlueprints(weekKey(Date.now())).find((b) => b.userId === targetId);
-    const backKinds: FriendGiftKind[] = ['bait_pack', 'lucky_gold', 'shell_pearl'];
-    const backKind = backKinds[hashStr(`${targetId}:${today}`) % backKinds.length];
-    store.localGifts = [
-      {
-        id: `local_gift_${targetId}_${today}`,
-        senderId: targetId,
-        senderName: bp?.name ?? label,
-        senderGender: bp?.gender ?? 'm',
-        senderChibiId: bp?.chibiId ?? 'm_angler',
-        senderCosmetics: normalizeCosmetics(bp?.cosmetics ?? {}, bp?.gender ?? 'm'),
-        senderLevel: bp?.level ?? 32,
-        giftKind: backKind,
-        note: `Cảm ơn ${useGame.getState().game.profile?.name || 'bạn'} nhiều nha! Tặng lại chút quà đi câu 🎣`,
-        dayKey: today,
-        createdAt: new Date().toISOString(),
-        affinityXp: fMeta?.affinityXp ?? 15,
-      },
-      ...store.localGifts,
-    ].slice(0, 30);
   }
   writeLocalSocial(store);
   void useSocialStore.getState().refreshAll({ silent: true });
   return {
     ok: true,
     affinityXp: fMeta?.affinityXp ?? 15,
-    message: `🎁 Đã gửi ${def.emoji} ${def.name} cho ${label} (+15 💖 Thân Mật)!`,
+    message: `🎁 Đã gửi ${def.emoji} ${def.name} (-${def.costGold}🪙) cho ${label} (+15 💖 Thân Mật)!`,
   };
 }
 
@@ -2360,15 +2499,15 @@ export async function claimFriendGift(gift: IncomingFriendGift): Promise<{ ok: b
 
   if (isUuid(gift.id) && ONLINE) {
     if (!isOnlineReady() || !db) {
-      return { ok: false, message: 'Đang mất kết nối máy chủ — thử lại sau nhé!' };
+      return { ok: false, message: 'Mạng đang chập chờn — thử lại sau nhé!' };
     }
     try {
       const { error } = await db.rpc('claim_friend_gift', { p_gift_id: gift.id });
       if (error) {
-        return { ok: false, message: error.message || 'Không thể nhận phần quà này' };
+        return { ok: false, message: safeUiError(error.message, 'Không thể nhận phần quà này') };
       }
     } catch (e) {
-      return { ok: false, message: e instanceof Error ? e.message : 'Lỗi kết nối máy chủ' };
+      return { ok: false, message: safeUiError(e, 'Kết nối chập chờn, vui lòng thử lại') };
     }
   } else {
     const store = readLocalSocial();
@@ -2416,7 +2555,7 @@ export async function sendAllFriendGifts(
 ): Promise<{ ok: boolean; sent: number; message: string }> {
   const st = useSocialStore.getState();
   const sentSet = new Set(st.sentTodayIds);
-  const eligible = st.friends.filter((f) => !f.giftSentToday && !sentSet.has(f.userId)).slice(0, Math.max(0, 20 - st.dailySent));
+  const eligible = st.friends.filter((f) => !f.giftSentToday && !sentSet.has(f.userId)).slice(0, Math.max(0, MAX_DAILY_FRIEND_GIFTS - st.dailySent));
   if (eligible.length === 0) {
     return { ok: false, sent: 0, message: 'Bạn đã tặng quà cho tất cả bạn bè hôm nay rồi!' };
   }
@@ -2519,7 +2658,7 @@ export async function fetchSuggestedAnglers(gInput?: GameState): Promise<PublicA
         }
       }
     } catch (e) {
-      console.warn('[socialApi] list_suggested_anglers error:', e);
+      devWarn('[socialApi] list_suggested_anglers error:', e);
     }
   }
 
@@ -2641,6 +2780,8 @@ function hydrateLocalDms(): { dms: Record<string, DirectMessage[]>; unreadDmByUs
   return { dms: s.dms ?? {}, unreadDmByUser: s.unreadDmByUser ?? {} };
 }
 
+let socialSessionEpoch = 0;
+
 export const useSocialStore = create<SocialStoreState>()((set, get) => ({
   friends: [],
   incoming: [],
@@ -2658,9 +2799,12 @@ export const useSocialStore = create<SocialStoreState>()((set, get) => ({
   rev: 0,
 
   refreshAll: async (opts) => {
+    const epoch = socialSessionEpoch;
+    const expectedUid = getActiveUser()?.id ?? null;
     if (!opts?.silent) set({ loading: true });
     try {
       const [fr, gifts] = await Promise.all([fetchFriendsState(), fetchFriendGifts()]);
+      if (epoch !== socialSessionEpoch || (getActiveUser()?.id ?? null) !== expectedUid) return;
       const dmSnap = hydrateLocalDms();
       const sentSet = new Set(gifts.sentTodayIds);
       const enrichedFriends = fr.friends.map((f) => ({
@@ -2682,16 +2826,25 @@ export const useSocialStore = create<SocialStoreState>()((set, get) => ({
       }));
       if (opts?.withSuggestions) {
         const sug = await fetchSuggestedAnglers();
+        if (epoch !== socialSessionEpoch || (getActiveUser()?.id ?? null) !== expectedUid) return;
         set({ suggestions: sug });
       }
+    } catch (e) {
+      devWarn('[socialApi] refreshAll lỗi:', e);
     } finally {
-      if (!opts?.silent) set({ loading: false });
+      if (!opts?.silent && epoch === socialSessionEpoch) set({ loading: false });
     }
   },
 
   refreshSuggestions: async () => {
-    const sug = await fetchSuggestedAnglers();
-    set({ suggestions: sug });
+    const epoch = socialSessionEpoch;
+    try {
+      const sug = await fetchSuggestedAnglers();
+      if (epoch !== socialSessionEpoch) return;
+      set({ suggestions: sug });
+    } catch (e) {
+      devWarn('[socialApi] refreshSuggestions lỗi:', e);
+    }
   },
 
   setActiveDmUser: (userId) => {
@@ -2730,7 +2883,8 @@ export const useSocialStore = create<SocialStoreState>()((set, get) => ({
 
   bumpRev: () => set((s) => ({ rev: s.rev + 1 })),
 
-  reset: () =>
+  reset: () => {
+    socialSessionEpoch++;
     set({
       friends: [],
       incoming: [],
@@ -2746,7 +2900,8 @@ export const useSocialStore = create<SocialStoreState>()((set, get) => ({
       unreadDmByUser: {},
       activeDmUserId: null,
       rev: 0,
-    }),
+    });
+  },
 }));
 
 /** Đếm tổng thông báo Bạn Bè chưa xử lý (Lời mời đến + Quà chưa mở + Tin nhắn riêng chưa đọc) */
@@ -2758,6 +2913,7 @@ export function selectSocialAlertCount(s: SocialStoreState): number {
 // Lắng nghe tín hiệu Realtime xuyên bản đồ + đăng nhập/đăng xuất để đồng bộ tức thì toàn UI!
 bus.on('social_signal', (ev) => {
   if (ev.kind === 'auth_out') {
+    invalidateAnglerProfileCache();
     useSocialStore.getState().reset();
     return;
   }

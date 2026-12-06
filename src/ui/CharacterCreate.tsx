@@ -9,6 +9,7 @@ import {
   normalizeCharName,
   useCharacters,
 } from '../services/characterApi';
+import { safeUiError } from '../services/safeError';
 import { sfx, unlockAudio } from '../world/sfx';
 import { AvatarView } from './AvatarView';
 import { HeroDoll, type DollView } from './HeroDoll';
@@ -433,8 +434,8 @@ export function CharacterCreate({
         return;
       }
       onDone();
-    } catch (e: any) {
-      setSubmitError(e?.message || 'Đã xảy ra lỗi khi lưu nhân vật.');
+    } catch (e: unknown) {
+      setSubmitError(safeUiError(e, 'Không thể tạo nhân vật lúc này, vui lòng thử lại.'));
     } finally {
       setSubmitting(false);
     }
@@ -448,7 +449,6 @@ export function CharacterCreate({
       {/* ==================== MINIMAL TOP BAR ==================== */}
       <header className="cc-topbar">
         <div className="cc-brand">HỒ THANH BÌNH</div>
-        <div className="cc-top-badge">✨ 12 Nhân Vật Studio · Phối 175+ Trang Phục</div>
       </header>
 
       {/* ==================== CLEAN 2-COLUMN CREATE LAYOUT ==================== */}
@@ -552,11 +552,6 @@ export function CharacterCreate({
                 <strong className="cc-identity-name">{selectedModel.name}</strong>
               </div>
               <p className="cc-identity-desc">{selectedModel.desc}</p>
-              <span className="cc-identity-hint">
-                {showStarterOutfit
-                  ? '👗 Đang thử bộ tân thủ · Khuôn mặt & mái tóc gốc luôn giữ nguyên 100%.'
-                  : '✨ Diện mạo gốc vĩnh viễn · Tự do phối 175+ trang phục trong game!'}
-              </span>
             </div>
           </div>
         </section>
@@ -565,8 +560,7 @@ export function CharacterCreate({
         <section className="cc-form-col">
           <div className="cc-card">
             <div className="cc-head">
-              <span className="cc-eyebrow">DANH TÍNH NHÂN VẬT CỐ ĐỊNH</span>
-              <h1 className="cc-title">Chọn nhân vật của bạn</h1>
+              <h1 className="cc-title">Tạo nhân vật của bạn</h1>
             </div>
 
             {/* Step 1: Giới tính */}
@@ -598,8 +592,7 @@ export function CharacterCreate({
             {/* Step 2: Chọn 1 trong 12 nhân vật cố định (chân dung gốc sắc nét, không bị mũ che tóc) */}
             <div className="cc-step">
               <div className="cc-label-row">
-                <span className="cc-label">2. Chọn khuôn mặt &amp; kiểu tóc yêu thích</span>
-                <span className="cc-char-count">Cố định vĩnh viễn</span>
+                <span className="cc-label">2. Chọn diện mạo</span>
               </div>
               <div className="cc-model-grid">
                 {modelsForGender.map((m) => {
@@ -705,13 +698,9 @@ export function CharacterCreate({
               </div>
             </div>
 
-            <div className="cc-lock-notice" role="note">
-              🔒 Chọn 1 nhân vật cố định cho tài khoản — vào game bạn có thể câu cá kiếm tiền mua &amp; phối hàng trăm bộ trang phục lên chính nhân vật này!
-            </div>
-
             {isLocked && (
               <div className="cc-err-banner" role="alert">
-                Tài khoản này đã tạo nhân vật cố định và không thể tạo hoặc đổi nhân vật khác!
+                Tài khoản này đã có nhân vật và không thể tạo thêm.
               </div>
             )}
 
@@ -741,7 +730,7 @@ export function CharacterCreate({
                   </>
                 ) : (
                   <>
-                    <span>Khóa Nhân Vật &amp; Bắt Đầu</span>
+                    <span>Tạo Nhân Vật &amp; Bắt Đầu</span>
                     <IconArrowRight />
                   </>
                 )}

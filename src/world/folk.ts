@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { ORIGIN_Y } from '../art/avatar';
+import { SHEET_FRAME_W } from '../art/chibiRig';
 import { NPC_KEY_TO_CHIBI, type ChibiSpriteId } from '../art/chibiSprites';
 import { NPC_DEFS } from '../game/config/story';
 import { npcQuestState } from '../game/logic/story';
@@ -182,44 +183,44 @@ const MAIN_NPC_ACT: Record<string, MainNpcActConfig> = {
     radius: 1.5,
     lines: [
       '👗 Đi câu cá cũng phải thật phong cách & rạng rỡ nha!',
-      '🎀 Mở Tủ Đồ (phím C) thử ngay bộ Cần Thủ & Nàng Thơ miễn phí nè~',
+      '🎀 Ghé Tiệm Thời Trang Cô Linh thử ngay bộ Cần Thủ & Nàng Thơ miễn phí nè~',
       '👒 Mũ Bucket, Áo Mưa Vàng hay Váy Hoa Cúc — bộ nào cũng siêu xinh!',
       '✨ Em có thể lưu tới 4 bộ phối yêu thích để thay nhanh bên bờ hồ đó!',
     ],
     mapLines: {
       lake: [
         '👗 Đi câu cá cũng phải thật phong cách & rạng rỡ nha!',
-        '🎀 Mở Tủ Đồ (phím C) thử ngay bộ Cần Thủ & Nàng Thơ miễn phí nè~',
+        '🎀 Ghé Tiệm Thời Trang Cô Linh thử ngay bộ Cần Thủ & Nàng Thơ miễn phí nè~',
         '👒 Mũ Bucket, Áo Mưa Vàng hay Váy Hoa Cúc — bộ nào cũng siêu xinh!',
         '✨ Em có thể lưu tới 4 bộ phối yêu thích để thay nhanh bên bờ hồ đó!',
       ],
       coral_island: [
         '🌺 Chào mừng tới Biệt Thự Resort Cô Linh! Phối đồ biển nhiệt đới siêu xinh nào~',
         '👒 Mũ rơm ruy-băng với váy hoa đi dạo Bãi Biển Hải Đường lên ảnh hết nấc!',
-        '🐚 Mở Tủ Đồ (phím C) đổi bộ Thủy Thủ hoặc Aloha ngắm hoàng hôn Đền Ngọc Trai nè!',
+        '🐚 Ghé Biệt Thự Resort Cô Linh đổi bộ Thủy Thủ hoặc Aloha ngắm hoàng hôn Đền Ngọc Trai nè!',
         '✨ Nắng gió Quần Đảo San Hô hợp diện phụ kiện vỏ sò lấp lánh lắm luôn đó!',
       ],
       lantern_town: [
         '👘 Ghé Tiệm Lụa Phố Hội chọn bộ Yukata đi ngắm đèn hoa đăng lung linh nha~',
         '🏮 Ánh đèn lồng vàng đỏ trên Cầu Đỏ & Đảo Hoa Sen chụp ảnh với trang phục lễ hội đẹp mê ly!',
-        '🌸 Mở Tủ Đồ (phím C) thử ngay bộ đồ lụa bay bổng dạo bước giữa Rừng Trúc nào!',
+        '🌸 Ghé Tiệm Lụa Phố Hội thử ngay bộ đồ lụa bay bổng dạo bước giữa Rừng Trúc nào!',
         '✨ Đêm hội Cổ Trấn Hoa Đăng mà diện đồ mới thì ai đi ngang cũng phải ngoái nhìn~',
       ],
       aurora_fjord: [
         '❄️ Ghé Tiệm Thời Trang Băng Giá thử bộ áo len cổ lọ & mũ len quả bông ấm áp nào~',
         '🌌 Dưới bầu trời Cực Quang xanh tím, diện đồ đông tone bạc-lam lên hình đỉnh lắm luôn!',
-        '🧣 Mở Tủ Đồ (phím C) phối ngay set Ngọt Ngào Ngày Đông đi ngắm Suối Onsen nhé!',
+        '🧣 Ghé Tiệm Thời Trang Băng Giá phối ngay set Ngọt Ngào Ngày Đông đi ngắm Suối Onsen nhé!',
         '✨ Trời Bắc Cực tuyết rơi lất phất — mặc thật ấm để câu cá băng hết mình nha em~',
       ],
       sunset_mirage: [
         '🌅 Ánh nắng vàng hồng ở Biển Gương mà diện Bộ Ảo Ảnh Hoàng Hôn thì chụp ảnh lưu niệm đẹp ngất ngây!',
-        '✨ Mở Tủ Đồ (phím C) thử ngay Áo Choàng Hoàng Hôn, Vòng Hào Quang & Cánh Nhật Quang nè~',
+        '✨ Ghé Biệt Thự Hoàng Hôn thử ngay Áo Choàng Hoàng Hôn, Vòng Hào Quang & Cánh Nhật Quang nè~',
         '🪞 Ghé Biệt Thự Hoàng Hôn phối tone cam đào – vàng đồng cho hợp biển gương nhé em!',
         '🌸 Chụp một tấm Polaroid trước Cổng Mặt Trời Chìm chắc chắn là kỷ niệm khó quên luôn đó!',
       ],
       starfall_abyss: [
         '🌠 Đêm Sao Băng tím biếc thế này cực hợp diện Bộ Tinh Vân Sao Băng lấp lánh ánh sao~',
-        '💎 Mở Tủ Đồ (phím C) thử Vương Miện Sao Băng, Dải Lụa Ngân Hà & Sứa Tinh Vân nha em!',
+        '💎 Ghé Tiệm Lụa Ngân Hà thử Vương Miện Sao Băng, Dải Lụa Ngân Hà & Sứa Tinh Vân nha em!',
         '✨ Ghé Tiệm Lụa Ngân Hà lên đồ lung linh rồi ra Đảo Thiên Hà Trôi câu cá thần thoại nè!',
         '☄️ Diện trang phục phát sáng bên Hố Đen Pha Lê đảm bảo nổi bật nhất cả đầm tinh vân!',
       ],
@@ -228,16 +229,16 @@ const MAIN_NPC_ACT: Record<string, MainNpcActConfig> = {
   boatman: {
     radius: 1.4,
     lines: [
-      '⛵ Lại gần thuyền neo bên bến bấm [E] hoặc [V] là chèo ra khơi ngay!',
-      '🌊 Chèo thuyền ra Vực Thẳm Lòng Hồ hay Vịnh San Hô săn cá thần thoại nào!',
-      '🐟 Cá câu được nhớ kiểm tra Kho Cá (phím B) để khóa con kỷ lục nhé!',
+      '⛵ Đứng sát mép nước bấm [V] hoặc nút Hạ Thủy là chạy thuyền ra khơi ngay!',
+      '🛠️ Nói chuyện với chú để mở Xưởng Thuyền đóng & đổi thuyền xịn hơn nhé!',
+      '🌊 Chèo thuyền ra các vùng nước lấp lánh ngoài khơi săn đàn cá hiếm (+38%) & cá thần thoại!',
       '🧭 Mặt nước cả 6 vùng thông nhau hết, tha hồ du ngoạn trên thuyền!',
     ],
     mapLines: {
       lake: [
-        '⛵ Lại gần thuyền neo bên bến bấm [E] hoặc [V] là chèo ra khơi ngay!',
-        '🌊 Chèo thuyền ra Vực Thẳm Lòng Hồ hay Vịnh San Hô săn cá thần thoại nào!',
-        '🐟 Cá câu được nhớ kiểm tra Kho Cá (phím B) để khóa con kỷ lục nhé!',
+        '⛵ Đứng sát mép nước bấm [V] hoặc nút Hạ Thủy là chạy thuyền ra khơi ngay!',
+        '🛠️ Nói chuyện với chú để mở Xưởng Thuyền đóng & đổi thuyền xịn hơn nhé!',
+        '🌊 Chèo thuyền ra Đảo Ngọc hay Vịnh San Hô săn cá thần thoại nào!',
         '🧭 Mặt nước cả 6 vùng thông nhau hết, tha hồ du ngoạn trên thuyền!',
       ],
       coral_island: [
@@ -272,6 +273,150 @@ const MAIN_NPC_ACT: Record<string, MainNpcActConfig> = {
       ],
     },
   },
+  fishmonger: {
+    radius: 1.0,
+    lines: [
+      '🐟 Cá tươi mới kéo mang qua Chợ Cá Cô Tư cân liền được giá cao lắm nè!',
+      '⚖️ Đem cá hiếm vào định giá — lỡ ra Vua hay Đột Biến là lời gấp mấy lần đó!',
+      '💰 Nhớ xem loài Cá Hot trong ngày trước khi xả kho nha cưng!',
+      '🔒 Con cá nào muốn giữ làm kỷ niệm nhớ khóa lại kẻo bán nhầm nha!',
+    ],
+    mapLines: {
+      lake: [
+        '🐟 Chợ Cá Bờ Nam đây! Kéo cá từ Đảo Ngọc hay Đầm Sương xong ghé cô cân liền nha!',
+        '⚖️ Cá Vua hồ Thanh Bình mang qua cô định giá tăng cả thước luôn đó!',
+        '💰 Hôm nay cô thu mua giá hời lắm — đầy giỏ thì ghé Chợ Cá xả hàng liền nào!',
+      ],
+      coral_island: [
+        '🐟 Chợ Cá Đảo Cướp Biển đây! Cá rạn san hô tươi rói bán được cả núi vàng!',
+        '⚖️ Cá biển sâu vùng Núi Lửa đem qua cô định giá dễ nổ đột biến cực hiếm!',
+        '🐚 Gom đủ vàng từ cá biển rồi sắm thêm mồi xịn săn Cự Long Dung Nham nha!',
+      ],
+      lantern_town: [
+        '🐟 Chợ Cá Phố Cổ mở đèn suốt đêm! Cá Koi gấm & cá sông Hoa Đăng giá cực thơm!',
+        '⚖️ Ghé quầy cô cân bán cá rồi đi dạo phố đèn lồng nhẹ cả giỏ nha cưng!',
+      ],
+      aurora_fjord: [
+        '🐟 Chợ Cá Cực Quang ngay bên Suối Onsen! Cá hồi băng tươi lạnh giữ nguyên giá đỉnh!',
+        '⚖️ Kéo cá ở Sông Băng xong ghé cô sưởi ấm rồi định giá cá khủng luôn nha!',
+      ],
+      sunset_mirage: [
+        '🐟 Chợ Cá Biển Gương thu mua tận nơi mọi loài cá đột biến Nhật Thực giá ×2.5!',
+        '⚖️ Tranh thủ khung giờ mở cổng, đầy giỏ cứ ghé quầy cô bên Đảo Vầng Dương bán liền!',
+      ],
+      starfall_abyss: [
+        '🐟 Chợ Cá Sao Băng tại Đảo Sao Rơi Đông! Cá đột biến Tinh Vân giá cao ngất ngưởng!',
+        '⚖️ Đừng để đầy giỏ giữa cơn mưa sao băng — ghé cô cân cá nhanh rồi câu tiếp nào!',
+      ],
+    },
+  },
+  gachamaster: {
+    radius: 1.0,
+    lines: [
+      '🎁 Quầy Hộp Báu & Đổi Sò bên Vịnh San Hô mở cửa rồi đây — thử vận may ngay nào!',
+      '🐚 Mở hộp gom Sò Biển đổi thẳng Cần, Máy Câu & Phao siêu hiếm khỏi lo xui!',
+      '✨ Hôm nay gió biển mát lành, tay cháu có vẻ cực kỳ thơm để mở Hộp Thần Thoại đó!',
+      '🏴‍☠️ Kho báu biển cả chờ cần thủ bản lĩnh — ghé quầy bác Bảy xem hộp mới nha!',
+    ],
+    mapLines: {
+      lake: [
+        '🎁 Quầy Hộp Báu bên Vịnh San Hô! Mở Hộp Cần, Máy Câu & Phao đổi đời ngay hôm nay!',
+        '🐚 Gom Sò Biển từ các hộp báu rồi ghé bác Bảy đổi trang bị cực phẩm nha cháu!',
+        '✨ Gần Hải Đăng San Hô nắng vàng rực rỡ — đứng đây mở hộp hên lắm đó!',
+      ],
+    },
+  },
+  enchanter: {
+    radius: 1.0,
+    lines: [
+      '🔮 Ánh đom đóm Đầm Sương tụ linh khí... Hãy mang cần câu tới Đài Phù Phép!',
+      '✨ Cần phẩm cao mở tới 5 dòng chỉ số & chỉ số VIP độc quyền cực hiếm!',
+      '🔒 Quay ra dòng đẹp? Nhớ khóa lại trước khi đổi chỉ số mới nhé!',
+      '🌙 Lắng nghe nhịp nước... Phù phép đúng dòng sẽ đổi vận cả buổi đi câu.',
+    ],
+    mapLines: {
+      lake: [
+        '🔮 Giữa Đầm Sương Đom Đóm linh thiêng, Đài Phù Phép đang chờ khắc chỉ số cho cần của cháu!',
+        '👑 Cần SSR, UR & MYTHIC có thể thức tỉnh chỉ số VIP Đột Biến, Kéo Đôi và Thần Ngư!',
+        '🌙 Linh khí đầm sương mạnh nhất khi màn đêm buông xuống...',
+      ],
+    },
+  },
+  rodsmith: {
+    radius: 1.0,
+    rod: 'rod_carbon',
+    lines: [
+      '⚒️ Xưởng Luyện Cần bên Thác Băng! Rèn cần nóng hổi rồi tôi bằng nước băng cực bền!',
+      '🔧 Độ bền Cần, Máy Câu hay Phao xuống thấp rồi? Vào tab Sửa Đồ bảo dưỡng kẻo gãy nha!',
+      '🔥 Cường hóa cần lên +10 cộng thêm lực kéo và may mắn cực đã tay!',
+      '💎 Đá Cường Hóa & Vật Liệu rèn cần chú bày sẵn trong xưởng, cứ ghé chọn thoải mái!',
+    ],
+    mapLines: {
+      lake: [
+        '⚒️ Nước Thác Băng tôi thép làm cần câu dẻo dai vô đối! Ghé xưởng Tám Búa nào!',
+        '🔧 Nhớ kiểm tra độ bền Cần, Máy & Phao trước khi săn Boss kẻo đứt gãy uổng lắm cháu!',
+        '🔥 Đủ nguyên liệu rồi thì đem vào lò rèn nâng cấp cần lên bậc cao hơn đi nào!',
+      ],
+    },
+  },
+  questkeeper: {
+    radius: 1.0,
+    lines: [
+      '📜 Bảng Nhiệm Vụ có đơn hàng mới! Hoàn thành nhận Vàng, Kim Cương & Mồi xịn liền tay!',
+      '🎯 Nhớ ghé Cô Mai điểm danh và nhận nhiệm vụ hằng ngày trước khi thả cần nhé!',
+      '⭐ Mọi kỷ lục câu cá đều được ghi vào Sổ Hội Ngư Thủ — cố lên nào!',
+    ],
+    mapLines: {
+      lake: [
+        '📜 Đầu lối xuống Đầm Sen là Bảng Nhiệm Vụ Hội Ngư Thủ! Ghé xem mục tiêu hôm nay nào!',
+        '🎯 Hoàn thành chuỗi nhiệm vụ Vịnh Thanh Bình nhận thưởng Kim Cương cực hậu hĩnh!',
+      ],
+      coral_island: [
+        '📜 Bảng Nhiệm Vụ San Hô ngay Vành Đai Núi Lửa! Săn cá biển hoàn thành đơn nhận thưởng lớn!',
+      ],
+      lantern_town: [
+        '📜 Giữa Rừng Trúc Sương Mù thanh tịnh — ghé Cô Mai nhận nhiệm vụ Cổ Trấn Hoa Đăng nhé!',
+      ],
+      aurora_fjord: [
+        '📜 Bảng Nhiệm Vụ Bắc Cực ngay Vịnh Viking! Chinh phục cá băng nhận thưởng hậu hĩnh!',
+      ],
+      sunset_mirage: [
+        '📜 Tranh thủ giờ vàng Hoàng Hôn hoàn thành nhiệm vụ săn cá Biển Gương nào!',
+      ],
+      starfall_abyss: [
+        '📜 Đảo Sao Rơi Tây có Bảng Nhiệm Vụ Tinh Vân! Hoàn thành nhận thưởng quý hiếm nhé!',
+      ],
+    },
+  },
+  rankmaster: {
+    radius: 1.0,
+    lines: [
+      '🏆 Bảng Vinh Danh cập nhật liên tục! Xem ai đang giữ kỷ lục cá lớn nhất hôm nay nào!',
+      '👑 Tham gia Đại Hội Câu Cá Tuần để tranh danh hiệu Ngư Vương & rương thưởng độc quyền!',
+      '📊 Kéo được cá Vua hay Thần Thoại là điểm xếp hạng tăng vọt ngay lập tức!',
+    ],
+    mapLines: {
+      lake: [
+        '🏆 Bảng Vinh Danh Quảng Trường Thanh Bình! Ghi danh tên cháu lên top đầu đi nào!',
+        '👑 Đại Hội Tuần đang diễn ra sôi nổi — ghé kiểm tra thứ hạng ngay nha!',
+      ],
+      coral_island: [
+        '🏆 Đền Ngọc Trai Viễn Đông tôn vinh những huyền thoại biển cả Quần Đảo San Hô!',
+      ],
+      lantern_town: [
+        '🏆 Cổ Tự Chùa Son bờ Bắc ghi danh các bậc thầy câu cá Cổ Trấn Hoa Đăng!',
+      ],
+      aurora_fjord: [
+        '🏆 Lầu Vinh Danh bên Vòm Băng Cực Bắc — chỉ cần thủ bản lĩnh mới khắc tên tại đây!',
+      ],
+      sunset_mirage: [
+        '🏆 Đền Vinh Danh trên Đảo Vầng Dương lưu giữ kỷ lục những mẻ cá Hoàng Hôn hiếm nhất!',
+      ],
+      starfall_abyss: [
+        '🏆 Điện Vinh Danh giữa Đảo Thiên Hà Trôi — ghi dấu huyền thoại mùa mưa sao băng!',
+      ],
+    },
+  },
 };
 
 export class StoryNpcActor {
@@ -294,7 +439,7 @@ export class StoryNpcActor {
   private readonly chibiId: ChibiSpriteId;
   private readonly hasSheet: boolean;
   private readonly isChibi: boolean;
-  private readonly chibiScale = 0.142;
+  private readonly chibiScale = 0.142 * (192 / SHEET_FRAME_W);
   private readonly staticScale = 0.071;
   private readonly seed = Math.random() * 1000;
 
@@ -552,7 +697,7 @@ export class FolkActor {
   private readonly chibiId: ChibiSpriteId;
   private readonly hasSheet: boolean;
   private readonly isChibi: boolean;
-  private readonly chibiScale = 0.136;
+  private readonly chibiScale = 0.136 * (192 / SHEET_FRAME_W);
   private readonly staticScale = 0.068;
 
   constructor(private scene: WorldScene, public spec: FolkSpec) {

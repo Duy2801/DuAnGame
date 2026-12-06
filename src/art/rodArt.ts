@@ -1059,11 +1059,23 @@ export function drawRod(c: Ctx, id: string, S: number, withLine = true) {
 
 // ---------------------------------------------------------------- rương quà
 
-const CHEST: Record<string, { body: string; dark: string; lid: string; band: string; lock: string; ribbon?: string; spark?: boolean }> = {
+const CHEST: Record<string, { body: string; dark: string; lid: string; band: string; lock: string; ribbon?: string; spark?: boolean; emblem?: 'gear' | 'bobber' }> = {
+  // Hộp Cần Câu
   box_wood: { body: '#9a6b3c', dark: '#7a5230', lid: '#b8854c', band: '#6a6660', lock: '#f2c230' },
   box_silver: { body: '#a9b0ba', dark: '#7d8590', lid: '#c8ccd4', band: '#4a4f5a', lock: '#3d8fd6' },
   box_gold: { body: '#f2c230', dark: '#c9971f', lid: '#ffd84a', band: '#a86a1a', lock: '#f06090', ribbon: '#e8402a', spark: true },
   box_mythic: { body: '#4a154b', dark: '#2b0930', lid: '#83288a', band: '#00f5d4', lock: '#ff007f', ribbon: '#f72585', spark: true },
+  // Hộp Máy Câu (Tông cơ khí Lam / Thép / Indigo riêng biệt, có biểu tượng bánh răng)
+  rbox_wood: { body: '#475569', dark: '#334155', lid: '#64748b', band: '#b4742d', lock: '#38bdf8', emblem: 'gear' },
+  rbox_silver: { body: '#0e7490', dark: '#155e75', lid: '#22d3ee', band: '#e2e8f0', lock: '#fde047', emblem: 'gear' },
+  rbox_gold: { body: '#1d4ed8', dark: '#1e3a8a', lid: '#38bdf8', band: '#fbbf24', lock: '#fef08a', ribbon: '#0ea5e9', spark: true, emblem: 'gear' },
+  rbox_mythic: { body: '#1e1b4b', dark: '#0f172a', lid: '#4338ca', band: '#00f5d4', lock: '#38bdf8', ribbon: '#6366f1', spark: true, emblem: 'gear' },
+  // Hộp Phao Câu (Tông San Hô / Hồng Ngọc / Tím Đào riêng biệt, có biểu tượng phao tròn)
+  bbox_wood: { body: '#9f4a3c', dark: '#7a3428', lid: '#d97757', band: '#f5deb3', lock: '#f472b6', emblem: 'bobber' },
+  bbox_silver: { body: '#be185d', dark: '#831843', lid: '#f472b6', band: '#fbcfe8', lock: '#fde047', emblem: 'bobber' },
+  bbox_gold: { body: '#db2777', dark: '#9d174d', lid: '#fb7185', band: '#fde047', lock: '#ffffff', ribbon: '#fb923c', spark: true, emblem: 'bobber' },
+  bbox_mythic: { body: '#581c87', dark: '#3b0764', lid: '#a855f7', band: '#f472b6', lock: '#00f5d4', ribbon: '#ec4899', spark: true, emblem: 'bobber' },
+  // Rương vũ khí
   wbox_iron: { body: '#5a3e2b', dark: '#3e291b', lid: '#7a543a', band: '#8c96a4', lock: '#ffb040' },
   wbox_mythic: { body: '#2a3654', dark: '#1a2238', lid: '#3d517c', band: '#f2c230', lock: '#49e6ff', ribbon: '#9b4dff', spark: true },
   wbox_god: { body: '#6b1426', dark: '#450a16', lid: '#9e1c36', band: '#ffd84a', lock: '#70f8ff', ribbon: '#ff942e', spark: true },
@@ -1104,6 +1116,17 @@ export function drawChest(c: Ctx, id: string, open: boolean, S = 32) {
   }
   R(14, open ? 14 : 12, 5, 5, s.lock);
   R(15, open ? 15 : 13, 1, 2, '#ffffff');
+  if (s.emblem === 'gear' && !open) {
+    // Răng bánh xe nhỏ quanh khóa để nhận diện ngay Hộp Máy Câu
+    R(16, 10, 1, 2, s.band);
+    R(16, 17, 1, 2, s.band);
+    R(12, 14, 2, 1, s.band);
+    R(19, 14, 2, 1, s.band);
+  } else if (s.emblem === 'bobber' && !open) {
+    // Biểu tượng phao nhỏ hai màu ở mặt rương để nhận diện ngay Hộp Phao Câu
+    R(14, 12, 5, 2, '#ffffff');
+    R(15, 11, 3, 1, s.band);
+  }
   if (s.spark) {
     for (const [x, y] of [[2, 4], [29, 10], [1, 20], [30, 24]]) {
       R(x, y - 1, 1, 3, '#fffbe0');
@@ -1581,10 +1604,10 @@ export function drawBobberToCanvas(c: Ctx, bobberId: string, size = 64) {
     c.closePath();
     c.fill();
     c.stroke();
-  } else if (b.shape === 'galaxy') {
-    // Cosmic ringed planet orb
+  } else if (b.shape === 'galaxy' || b.shape === 'singularity') {
+    // Cosmic ringed planet / singularity orb
     const pg = c.createRadialGradient(27 * k, 28 * k, 2 * k, cx, cy, 14 * k);
-    pg.addColorStop(0, b.secondary);
+    pg.addColorStop(0, b.shape === 'singularity' ? '#020617' : b.secondary);
     pg.addColorStop(0.55, b.primary);
     pg.addColorStop(1, '#1e1b4b');
     c.fillStyle = pg;
@@ -1600,6 +1623,48 @@ export function drawBobberToCanvas(c: Ctx, bobberId: string, size = 64) {
     c.ellipse(0, 0, 22 * k, 6.5 * k, 0, 0, Math.PI * 2);
     c.stroke();
     c.restore();
+  } else if (b.shape === 'crown') {
+    c.fillStyle = b.primary;
+    c.strokeStyle = '#78350f';
+    c.lineWidth = 2 * k;
+    c.beginPath();
+    c.moveTo(16 * k, 44 * k);
+    c.lineTo(19 * k, 22 * k);
+    c.lineTo(27 * k, 32 * k);
+    c.lineTo(32 * k, 16 * k);
+    c.lineTo(37 * k, 32 * k);
+    c.lineTo(45 * k, 22 * k);
+    c.lineTo(48 * k, 44 * k);
+    c.closePath();
+    c.fill();
+    c.stroke();
+  } else if (b.shape === 'mushroom') {
+    c.fillStyle = b.secondary;
+    c.fillRect(26 * k, 35 * k, 12 * k, 14 * k);
+    c.fillStyle = b.primary;
+    c.beginPath();
+    c.arc(cx, 35 * k, 16 * k, Math.PI, 0);
+    c.closePath();
+    c.fill();
+    c.fillStyle = b.accent;
+    c.beginPath();
+    c.arc(25 * k, 28 * k, 3 * k, 0, Math.PI * 2);
+    c.arc(37 * k, 25 * k, 2.8 * k, 0, Math.PI * 2);
+    c.fill();
+  } else if (b.shape === 'genesis' || b.shape === 'chronos') {
+    c.strokeStyle = b.secondary;
+    c.lineWidth = 2.2 * k;
+    c.beginPath();
+    c.arc(cx, cy, 18 * k, 0, Math.PI * 2);
+    c.stroke();
+    c.fillStyle = b.primary;
+    c.beginPath();
+    c.arc(cx, cy, 12 * k, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = b.accent;
+    c.beginPath();
+    c.arc(cx, cy, 5 * k, 0, Math.PI * 2);
+    c.fill();
   } else {
     // Classic / Koi / Dragon glossy orb
     c.fillStyle = b.secondary;

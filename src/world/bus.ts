@@ -5,6 +5,9 @@ import type { TownMapId } from './map';
 
 export type PanelId =
   | 'fishing'
+  | 'fishmarket'
+  | 'gachashop'
+  | 'enchantshop'
   | 'fishrank'
   | 'friends'
   | 'fishbag'
@@ -23,6 +26,7 @@ export type PanelId =
   | 'bosshunt'
   | 'forge'
   | 'shipyard'
+  | 'rodshop'
   | 'inventory'
   // legacy aliases (được ánh xạ sang Tủ Đồ / bảng câu cá tương ứng)
   | 'fashion'
@@ -40,8 +44,10 @@ export interface FishingRequest {
   rain: boolean;
   /** Vùng câu cá (1..22 trên 6 thế giới) */
   zoneId?: number;
-  /** true nếu phao rơi đúng Điểm Sủi Bọt Cá Hiếm (+40% hiếm & đột biến, cắn nhanh) */
+  /** true nếu phao rơi đúng Điểm Sủi Bọt Cá Hiếm (+22% hiếm & đột biến, cắn nhanh) */
   hotspot?: boolean;
+  /** ✨🐟 true nếu dùng thuyền ra câu đúng Vùng Nước Cá Hiếm Ngoài Khơi (+38% hiếm & +12% cỡ cá!) */
+  deepHotspot?: boolean;
   /** Bóng cá mục tiêu khi thả câu gần bóng cá lớn / lấp lánh (Sight-Casting!) */
   shadowTier?: 'normal' | 'large' | 'rare' | 'mythic';
   /** ⚔️ Đối thủ cho chế độ Thách Đấu Cần Thủ 1v1 (Phase 7) */
@@ -107,6 +113,8 @@ export interface BusEvents {
   typing: boolean;
   /** dịch chuyển tới tọa độ tile trên bản đồ câu cá (hỗ trợ đa bản đồ) */
   teleport: { map: TownMapId; x: number; y: number };
+  /** tự động tìm đường ngắn nhất (A*) di chuyển tới tọa độ tile trên bản đồ hiện tại */
+  walk_to: { tx: number; ty: number; sprint?: boolean };
   prompt: string | null;
   zone: { name: string; level: string };
   boss: { name: string; hp: number; max: number; enraged: boolean; zone: number } | null;
@@ -116,8 +124,6 @@ export interface BusEvents {
   switchchar: true;
   /** biểu cảm / chat nhanh nổi trên đầu nhân vật & đồng bộ Realtime */
   emote: { emoji: string; text?: string; skipBroadcast?: boolean };
-  /** quét radar sóng âm tìm rương kho báu chìm khi đang ngồi thuyền */
-  sonar: void;
   /** lên / xuống thuyền 1 chạm (đặc biệt tiện trên di động) */
   boat_toggle: void;
   /** nhóm Lửa Trại ấm cúng ngay cạnh nhân vật (+15% hiếm · cắn nhanh trong 3 phút) */
@@ -143,7 +149,7 @@ export interface BusEvents {
   /** mở hoặc bật/tắt bảng danh sách Cần Thủ Online */
   open_online_list: boolean | undefined;
   /** mở Trung Tâm Bạn Bè thẳng tới 1 tab hoặc khung nhắn riêng 1-1 */
-  friends_tab: { tab?: 'list' | 'requests' | 'gifts' | 'discover' | 'chat'; dmUserId?: string } | undefined;
+  friends_tab: { tab?: 'list' | 'requests' | 'gifts' | 'discover' | 'chat' | 'trade'; dmUserId?: string } | undefined;
   /** tín hiệu thời gian thực cho hệ thống Bạn Bè (lời mời, đồng ý, tặng quà, nhắn riêng, đăng nhập/xuất) */
   social_signal: {
     kind: 'friend_request' | 'friend_accepted' | 'friend_gift' | 'friend_removed' | 'whisper' | 'auth_in' | 'auth_out';
@@ -162,12 +168,16 @@ export interface BusEvents {
   remote_kalimba: { userId: string; x: number; y: number; noteIdx: number; label: string; color: string; freq: number };
   /** bong bóng ăn mừng cá khủng vừa câu của người chơi khác trong phòng */
   remote_catch_pop: { userId: string; emoji: string; label?: string; rarity?: string };
-  /** mở Trung Tâm Sự Kiện thẳng vào 1 tab cụ thể (Phase 7) */
-  events_tab: 'boss' | 'duel' | 'salvage' | 'pass';
+  /** mở Trung Tâm Sự Kiện thẳng vào 1 tab cụ thể (Sự Kiện 1 Ngày 7 Lễ Hội + Đổi Bộ Cá + Hoạt Động Thế Giới) */
+  events_tab: 'overview' | 'collection' | 'calendar' | 'wheel' | 'flip' | 'boss' | 'salvage' | 'pass';
+  /** mở Hồ Sơ Cần Thủ thẳng vào 1 tab cụ thể (Tổng quan / Tủ đồ / Đồ câu & Thuyền / Danh hiệu) */
+  character_tab: 'overview' | 'wardrobe' | 'gear' | 'titles';
   /** dịch chuyển 1 chạm tới bờ nước an toàn của vùng sự kiện đang diễn ra (Phase 7) */
   world_event_teleport: { map: TownMapId; zoneId?: number; x?: number; y?: number; label?: string };
   /** mở Xưởng Thuyền · Lò Rèn · Tiến Hóa Thú Cưng thẳng vào tab chọn (Phase 8) */
   forge_tab: 'shipyard' | 'forge' | 'pets';
+  /** mở Xưởng Cải Tiến & Tiệm Vật Liệu Cần thẳng vào tab / cây cần cụ thể */
+  rodshop_tab: { tab?: 'upgrade' | 'tackle' | 'shop' | 'guide'; rodId?: string } | undefined;
   /** sát thương đồng đội vừa gây lên Thủy Quái Đại Dương trong cùng phòng (Phase 8) */
   remote_boss_hit: { bossId: string; fromName: string; damage: number; bossHp: number; bossMaxHp: number };
   /** hiệu ứng Lễ Hội / Phúc Lành Phòng (Pháo Hoa, Đèn Trời, Tiệc Thính) cho toàn phòng (Phase 8) */
@@ -220,18 +230,20 @@ export const worldInfo: {
   map: TownMapId;
   /** true nếu vị trí câu hiện tại vừa kích hoạt Điểm Sủi Bọt Cá Hiếm */
   hotspot?: boolean;
+  /** true nếu đang câu trúng Vùng Cá Hiếm Ngoài Khơi từ thuyền */
+  deepHotspot?: boolean;
   /** true nếu người chơi đang ở trong vùng ấm áp của Lửa Trại (+15% hiếm · cắn nhanh) */
   nearCampfire?: boolean;
   /** Thời điểm kết thúc Lửa Trại hiện tại (ms) để hiện đồng hồ đếm ngược trên HUD */
   campfireUntil?: number;
-  /** true nếu người chơi đang lái thuyền trên mặt nước (hiện nút Radar Sóng Âm [R]) */
+  /** true nếu người chơi đang lái thuyền trên mặt nước */
   onBoat?: boolean;
+  /** true nếu người chơi đang đứng gần mặt nước có thể hạ thủy thuyền ngay bằng [V] hoặc nút Hạ Thủy */
+  canBoardBoat?: boolean;
   /** Loại bóng cá lớn/lấp lánh gần phao (Sight-Casting) */
   shadowTier?: 'normal' | 'large' | 'rare' | 'mythic';
-  /** Thông báo thời gian hồi Radar Sóng Âm (ms timestamp sẵn sàng kế tiếp) */
-  sonarReadyAt?: number;
-  /** Danh sách tọa độ tile Điểm Sủi Bọt Cá Hiếm trên bản đồ hiện tại (MinimapWidget đọc) */
-  hotspots?: { tx: number; ty: number; zoneId: number }[];
+  /** Danh sách tọa độ tile Điểm Cá Hiếm trên bản đồ hiện tại (deep=true là vùng nước ngoài khơi dành cho thuyền) */
+  hotspots?: { tx: number; ty: number; zoneId: number; deep?: boolean }[];
   /** Tọa độ Xoáy Thủy Quái Đại Dương đang mở trên bản đồ hiện tại (Minimap & WorldMap đọc) */
   apexSpot?: { map: TownMapId; tx: number; ty: number; zoneId: number } | null;
   /** Số người chơi thật đang câu / giao lưu gần quanh bạn (bán kính 8 ô — kích hoạt buff Câu Cùng Bạn Bè!) */
@@ -249,6 +261,10 @@ export const worldInfo: {
   } | null;
   /** 🏴‍☠️ Số lượng Rương Chìm / Chai Thư Trôi Dạt đang nổi trên bản đồ hiện tại (Phase 7) */
   driftingSalvageCount?: number;
+  /** Chuỗi điểm đường đi ngắn nhất đang kích hoạt (tọa độ tile) để vẽ tuyến dẫn đường trên Minimap */
+  walkPath?: { x: number; y: number }[];
+  /** true nếu điểm đích nằm trên ô đi được trực tiếp, false nếu tự ép tới bờ/mép gần nhất */
+  walkPathExact?: boolean;
 } = {
   minimap: '',
   mapW: 1,
@@ -259,9 +275,12 @@ export const worldInfo: {
   hotspot: false,
   nearCampfire: false,
   onBoat: false,
+  canBoardBoat: false,
   nearbyPeers: 0,
   activeSeaBossSpot: null,
   driftingSalvageCount: 0,
+  walkPath: undefined,
+  walkPathExact: true,
 };
 
 /** Thời điểm hồi chiêu (giữ tương thích) */

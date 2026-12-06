@@ -21,31 +21,31 @@ export const FISH_WEEK_REWARDS: {
 }[] = [
   {
     top: 1,
-    gems: 1200,
-    gold: 120000,
+    gems: 650,
+    gold: 60000,
     badge: '👑 Quán Quân',
-    reward: { gems: 1200, gold: 120000, rod: 'rod_diamond', cosmetic: 'wings_phoenix', items: { bait_abyss: 5 } },
+    reward: { gems: 650, gold: 60000, rod: 'rod_diamond', cosmetic: 'wings_phoenix', items: { bait_abyss: 4 } },
   },
   {
     top: 3,
-    gems: 600,
-    gold: 55000,
+    gems: 320,
+    gold: 28000,
     badge: '🥈 Á Quân / Top 3',
-    reward: { gems: 600, gold: 55000, reel: 'reel_dragon', items: { bait_abyss: 3 } },
+    reward: { gems: 320, gold: 28000, reel: 'reel_dragon', items: { bait_abyss: 2 } },
   },
   {
     top: 10,
-    gems: 260,
-    gold: 20000,
+    gems: 140,
+    gold: 12000,
     badge: '🥉 Top 10 Cao Thủ',
-    reward: { gems: 260, gold: 20000, items: { bait_dragon_blood: 6 } },
+    reward: { gems: 140, gold: 12000, items: { bait_dragon_blood: 4 } },
   },
   {
     top: 30,
-    gems: 90,
-    gold: 8000,
+    gems: 50,
+    gold: 4500,
     badge: '⭐ Top 30',
-    reward: { gems: 90, gold: 8000, items: { bait_gold: 6 } },
+    reward: { gems: 50, gold: 4500, items: { bait_gold: 4 } },
   },
 ];
 
@@ -56,9 +56,9 @@ export function fishBotScores(wk: string, frac: number) {
   const rnd = mulberry32(hashStr(`fishbots:${wk}`));
   const f = Math.min(1, Math.max(0, frac));
   return FISH_BOT_NAMES.map((name, i) => {
-    const target = 300 * 1.2 ** i * (0.75 + rnd() * 0.5);
-    const pace = 0.7 + rnd() * 0.6;
-    const biggest = Math.round(30 + i * 7 + rnd() * 30);
+    const target = 450 * 1.22 ** i * (0.78 + rnd() * 0.48);
+    const pace = 0.72 + rnd() * 0.56;
+    const biggest = Math.round(35 + i * 7.5 + rnd() * 32);
     return { name, score: Math.floor(target * f ** pace), biggest };
   });
 }
@@ -88,8 +88,9 @@ export function fishWeekRollover(g: GameState, now: number) {
   // bản online chốt theo người thật — chưa tải được dữ liệu tuần cũ thì hoãn chốt
   const rank = remote.enabled ? remoteFinalRank('fish', g.fishing.week.key, pts) : 1 + fishBotScores(g.fishing.week.key, 1).filter((b) => b.score > pts).length;
   if (rank === null) return;
-  const tier = pts > 0 ? fishRewardTier(rank) : null;
+  // Bắt buộc đạt tối thiểu 1.500 điểm câu thực tế mới được nhận quà tổng kết tuần (chặn nhận miễn phí khi chỉ ghi danh)
+  const tier = pts >= 1500 ? fishRewardTier(rank) : null;
   const gems = tier?.gems ?? 0;
   if (tier) giveReward(g, tier.reward);
-  g.fishing.week = { key: wk, points: 0, lastResult: pts > 0 ? { rank, gems } : null };
+  g.fishing.week = { key: wk, points: 0, lastResult: pts >= 1500 ? { rank, gems } : null };
 }

@@ -2,19 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { RodEnchantBadge, RodVisual } from '../art/fishingVisuals';
 import { formatLongCountdown, getTimedMapStatus, isTimedMap } from '../game/config/events';
 import { ROD_BY_ID } from '../game/config/shops';
-import { TIER_COLOR, TITLE_BY_ID } from '../game/config/titles';
-import { buildDuelOpponentFromProfile } from '../game/logic/phase7Events';
+import { TITLE_BY_ID } from '../game/config/titles';
 import { fmt } from '../game/utils';
 import {
   inviteToParty,
   sendFishingInvite,
-  sendPvpDuelInvite,
   useOnline,
 } from '../services/online';
 import {
   AFFINITY_TIERS,
   FRIEND_GIFT_BY_KIND,
   FRIEND_GIFT_DEFS,
+  MAX_DAILY_FRIEND_GIFTS,
   acceptFriendRequest,
   addFriendAffinity,
   anglerToAvatarLook,
@@ -43,9 +42,11 @@ import { bus } from '../world/bus';
 import { MAPS, isMapOpen, type TownMapId } from '../world/map';
 import { sfx } from '../world/sfx';
 import { AvatarView } from './AvatarView';
+import { FishCollectionTradeTab } from './FishCollectionTradeTab';
+import { TitleBadge } from './TitleBadge';
 import { PlayerInspectModal } from './PlayerInspectModal';
 
-export type FriendsHubTab = 'list' | 'requests' | 'gifts' | 'discover' | 'chat';
+export type FriendsHubTab = 'list' | 'requests' | 'gifts' | 'discover' | 'chat' | 'trade';
 
 export interface FriendsHubViewProps {
   initialTab?: FriendsHubTab;
@@ -121,7 +122,7 @@ export function FriendsHubView({
     return 'list';
   });
   const [filterMode, setFilterMode] = useState<'all' | 'online' | 'pinned' | 'giftable'>('all');
-  const [sortMode, setSortMode] = useState<'smart' | 'affinity' | 'points' | 'level'>('smart');
+  const [sortMode, setSortMode] = useState<'smart' | 'affinity' | 'points' | 'biggest'>('smart');
   const [localFilter, setLocalFilter] = useState('');
   const [giftKind, setGiftKind] = useState<FriendGiftKind>('bait_pack');
   const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
@@ -283,10 +284,10 @@ export function FriendsHubView({
         return b.affinityXp - a.affinityXp || Number(b.presence.online) - Number(a.presence.online);
       }
       if (sortMode === 'points') {
-        return b.weekPoints - a.weekPoints || b.level - a.level;
+        return b.weekPoints - a.weekPoints || b.biggestCm - a.biggestCm;
       }
-      if (sortMode === 'level') {
-        return b.level - a.level || b.fishCount - a.fishCount;
+      if (sortMode === 'biggest') {
+        return b.biggestCm - a.biggestCm || b.fishCount - a.fishCount;
       }
       // Smart: Pinned -> Online -> Unclaimed gift -> Affinity -> Week points
       return (
@@ -389,7 +390,7 @@ export function FriendsHubView({
       );
       window.setTimeout(() => setCopiedType((cur) => (cur === kind ? null : cur)), 2200);
     } catch {
-      toast(kind === 'code' ? `Mã Bạn Bè của bạn: ${myCode}` : 'Hãy chép đường dẫn trên trình duyệt để mời bạn!');
+      toast(kind === 'code' ? `Mã Bạn Bè của bạn: ${myCode}` : 'Hãy chép đường dẫn để mời bạn nhé!');
     }
   };
 
@@ -795,6 +796,20 @@ export function FriendsHubView({
           <span>💬 Nhắn Riêng</span>
           {totalUnreadDm > 0 && <em className="fhx-tab-alert is-sky fhx-num">{totalUnreadDm}</em>}
         </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'trade'}
+          className={`fhx-tab ${subTab === 'trade' ? 'on is-em' : ''}`}
+          onClick={() => {
+            sfx.click();
+            setSubTab('trade');
+          }}
+        >
+          <span>🐟 Đổi Cá</span>
+          <em className="fhx-tab-cnt">≥2</em>
+        </button>
       </nav>
 
       {/* ==================== TAB A: 💚 DANH SÁCH BẠN BÈ ==================== */}
@@ -857,7 +872,7 @@ export function FriendsHubView({
                 <option value="smart">✨ Ưu tiên Online &amp; Ghim</option>
                 <option value="affinity">💖 Độ Thân Mật cao</option>
                 <option value="points">🏆 Điểm Tuần cao</option>
-                <option value="level">⭐ Cấp Độ cao</option>
+                <option value="biggest">📏 Kỷ Lục Cá Lớn</option>
               </select>
             </div>
           </div>
@@ -954,19 +969,13 @@ export function FriendsHubView({
                           >
                             {f.name}
                           </button>
-                          <span className="fhx-lv fhx-num">Lv.{f.level}</span>
-                          {f.isBot && <span className="fhx-bot-tag">NPC</span>}
                         </div>
 
                         <div className="fhx-status-row">
                           <span className={`fhx-live-pill ${f.presence.online ? 'on' : 'off'}`}>
                             {f.presence.online ? f.presence.statusLabel : `⚪ ${formatLastSeen(f.updatedAt)}`}
                           </span>
-                          {titleDef && (
-                            <span className="fhx-title-mini" style={{ color: TIER_COLOR[titleDef.tier] }}>
-                              « {titleDef.name} »
-                            </span>
-                          )}
+                          {titleDef && <TitleBadge title={titleDef} size="xs" />}
                         </div>
 
                         <div className="fhx-gear-line">
@@ -1042,19 +1051,6 @@ export function FriendsHubView({
                         >
                           🤝 Tổ Đội
                         </button>
-                        <button
-                          type="button"
-                          className="fhx-act is-pvp"
-                          onClick={() => {
-                            sfx.open();
-                            const opp = buildDuelOpponentFromProfile(f, 500);
-                            sendPvpDuelInvite(f.userId, f.name, 500, opp);
-                            void addFriendAffinity(f.userId, 5);
-                            onClose?.();
-                          }}
-                        >
-                          ⚔️ 1v1
-                        </button>
                       </div>
                     )}
 
@@ -1075,7 +1071,11 @@ export function FriendsHubView({
                           className={`fhx-act ${f.isGiftedToday ? 'is-done' : 'is-gift'}`}
                           disabled={busyGift || f.isGiftedToday}
                           onClick={() => void handleSendGiftOne(f.userId, f.name)}
-                          title={f.isGiftedToday ? 'Đã gửi quà hôm nay' : `Gửi ${FRIEND_GIFT_BY_KIND[giftKind].name} miễn phí`}
+                          title={
+                            f.isGiftedToday
+                              ? 'Đã gửi quà hôm nay'
+                              : `Gửi ${FRIEND_GIFT_BY_KIND[giftKind].name} (-🪙${FRIEND_GIFT_BY_KIND[giftKind].costGold})`
+                          }
                         >
                           {f.isGiftedToday ? '✅ Đã Tặng' : `${FRIEND_GIFT_BY_KIND[giftKind].emoji} Tặng Quà`}
                         </button>
@@ -1159,8 +1159,7 @@ export function FriendsHubView({
         <div className="fhx-stack">
           <section className="fhx-panel">
             <div className="fhx-sec-head">
-              <h4>💌 Lời Mời Đến Chờ Duyệt ({incoming.length})</h4>
-              <span>Đồng ý ngay để tặng quà hằng ngày &amp; câu cùng nhau</span>
+              <h4>💌 Lời Mời Đến ({incoming.length})</h4>
             </div>
 
             {incoming.length === 0 ? (
@@ -1198,9 +1197,7 @@ export function FriendsHubView({
                           <AvatarView look={anglerToAvatarLook(req)} chibiId={req.chibiId} head scale={1.3} />
                         </div>
                         <div className="fhx-row-meta">
-                          <b>
-                            {req.name} <em className="fhx-lv fhx-num">Lv.{req.level}</em>
-                          </b>
+                          <b>{req.name}</b>
                           <span>
                             🎣 {rodDef?.name ?? 'Cần Tre'} · 📏 {req.biggestCm}cm · 🐟 {fmt(req.fishCount)} cá
                           </span>
@@ -1245,7 +1242,6 @@ export function FriendsHubView({
           <section className="fhx-panel">
             <div className="fhx-sec-head">
               <h4>📤 Lời Mời Đã Gửi ({outgoing.length})</h4>
-              <span>Chạm vào tên để xem hồ sơ hoặc thu hồi lời mời</span>
             </div>
 
             {outgoing.length === 0 ? (
@@ -1266,9 +1262,7 @@ export function FriendsHubView({
                         <AvatarView look={anglerToAvatarLook(out)} chibiId={out.chibiId} head scale={1.2} />
                       </div>
                       <div className="fhx-row-meta">
-                        <b>
-                          {out.name} <em className="fhx-lv fhx-num">Lv.{out.level}</em>
-                        </b>
+                        <b>{out.name}</b>
                         <span>⏳ Đang chờ đồng ý · 📏 {out.biggestCm}cm</span>
                       </div>
                     </button>
@@ -1296,8 +1290,8 @@ export function FriendsHubView({
           {/* Gift Selector & Daily Quota */}
           <section className="fhx-panel is-gift-hero">
             <div className="fhx-sec-head">
-              <h4>🎁 Chọn Loại Quà Miễn Phí Hằng Ngày</h4>
-              <span className="fhx-num">Hôm nay đã gửi: <b>{dailySent}/20</b> lượt</span>
+              <h4>🎁 Chọn Loại Quà Tình Bạn Hằng Ngày</h4>
+              <span className="fhx-num">Hôm nay đã gửi: <b>{dailySent}/{MAX_DAILY_FRIEND_GIFTS}</b> lượt</span>
             </div>
 
             <div className="fhx-gift-picker">
@@ -1314,7 +1308,7 @@ export function FriendsHubView({
                 >
                   <span className="fhx-go-ico">{gd.emoji}</span>
                   <div>
-                    <b>{gd.name}</b>
+                    <b>{gd.name} · 🪙{gd.costGold}</b>
                     <small>{gd.desc}</small>
                   </div>
                 </button>
@@ -1354,7 +1348,7 @@ export function FriendsHubView({
               <div className="fhx-empty is-compact">
                 <span className="fhx-empty-ico">🎀</span>
                 <b>Chưa có hộp quà nào đang chờ</b>
-                <p>Hãy gửi quà miễn phí cho bạn bè — mỗi lượt tặng cộng ngay +15 💖 Độ Thân Mật cho cả hai!</p>
+                <p>Gửi quà cho bạn bè (tối đa {MAX_DAILY_FRIEND_GIFTS} lượt/ngày) — mỗi lượt tặng cộng ngay +15 💖 Độ Thân Mật cho cả hai!</p>
               </div>
             ) : (
               <div className="fhx-list">
@@ -1411,7 +1405,7 @@ export function FriendsHubView({
           <section className="fhx-panel">
             <div className="fhx-sec-head">
               <h4>💖 5 Bậc Độ Thân Mật Tình Bạn</h4>
-              <span>Tăng bằng Tặng Quà (+15), Mở Quà (+10), Thả Tim (+5), Tổ Đội &amp; 1v1</span>
+              <span>Tăng bằng Tặng Quà (+15), Mở Quà (+10), Thả Tim (+5), Tổ Đội &amp; Rủ Câu</span>
             </div>
             <div className="fhx-tiers-grid">
               {AFFINITY_TIERS.map((t) => (
@@ -1422,7 +1416,7 @@ export function FriendsHubView({
                 >
                   <div className="fhx-tc-top">
                     <span>{t.emoji}</span>
-                    <b>Lv.{t.level} {t.name}</b>
+                    <b>Bậc {t.level} · {t.name}</b>
                   </div>
                   <small className="fhx-tc-req fhx-num">{t.minXp}+ 💖</small>
                   <p>{t.perk}</p>
@@ -1504,10 +1498,7 @@ export function FriendsHubView({
                             {pr.online && <i className="fhx-status-dot on" />}
                           </div>
                           <div className="fhx-row-meta">
-                            <b>
-                              {u.name} <em className="fhx-lv fhx-num">Lv.{u.level}</em>
-                              {u.isBot && <span className="fhx-bot-tag">NPC</span>}
-                            </b>
+                            <b>{u.name}</b>
                             <span>
                               {pr.online ? `${pr.statusLabel} · ` : ''}🎣 {rodDef?.name ?? 'Cần Tre'} · 📏 {u.biggestCm}cm
                             </span>
@@ -1608,12 +1599,9 @@ export function FriendsHubView({
                           <i className={`fhx-status-dot ${pr.online ? 'on' : 'off'}`} />
                         </div>
                         <div className="fhx-sug-meta">
-                          <b>
-                            {u.name}
-                            {u.isBot && <span className="fhx-bot-tag">NPC</span>}
-                          </b>
+                          <b>{u.name}</b>
                           <span className="fhx-num">
-                            Lv.{u.level} · {pr.online ? '🟢 Đang Online' : `📏 ${u.biggestCm}cm`}
+                            {pr.online ? '🟢 Đang Online' : `🐟 ${fmt(u.fishCount)} cá · 📏 ${u.biggestCm}cm`}
                           </span>
                           <small>🎣 {rodDef?.name ?? 'Cần Tre'}</small>
                         </div>
@@ -1810,6 +1798,13 @@ export function FriendsHubView({
         </section>
       )}
 
+      {/* ==================== TAB F: 🐟 TRAO ĐỔI CÁ CẦN THỦ (LUẬT ≥ 2 CON) ==================== */}
+      {subTab === 'trade' && (
+        <section className="fhx-panel">
+          <FishCollectionTradeTab initialMode="trade" embeddedInFriends onClose={onClose} />
+        </section>
+      )}
+
       {/* ==================== PLAYER INSPECT MODAL ==================== */}
       {inspectTarget && (
         <PlayerInspectModal
@@ -1942,6 +1937,7 @@ const FRIENDS_HUB_CSS = `
 .fhx-hero-btns {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
 }
 .fhx-pill-btn {
@@ -2572,7 +2568,7 @@ const FRIENDS_HUB_CSS = `
 /* Action Buttons */
 .fhx-live-acts {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 5px;
 }
 .fhx-card-acts {
@@ -2950,7 +2946,7 @@ const FRIENDS_HUB_CSS = `
 }
 .fhx-sug-acts {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 6px;
 }
 
@@ -3280,12 +3276,17 @@ const FRIENDS_HUB_CSS = `
   }
   .fhx-toolbar-right {
     width: 100%;
+    flex-wrap: wrap;
+    gap: 6px;
   }
   .fhx-mini-search {
-    flex: 1;
+    flex: 1 1 160px;
+    min-width: 0;
     height: 36px;
   }
   .fhx-sort-sel {
+    flex: 0 1 auto;
+    max-width: 100%;
     height: 36px;
     font-size: 12px;
   }
@@ -3319,8 +3320,9 @@ const FRIENDS_HUB_CSS = `
   /* Mobile DM Drill-Down */
   .fhx-dm-shell {
     grid-template-columns: 1fr;
-    min-height: 340px;
-    max-height: calc(100dvh - 230px);
+    min-height: 0;
+    height: min(360px, calc(100dvh - 190px));
+    max-height: calc(100dvh - 190px);
   }
   .fhx-dm-shell.has-thread .fhx-dm-sidebar {
     display: none;
@@ -3331,6 +3333,27 @@ const FRIENDS_HUB_CSS = `
   .fhx-dm-back {
     display: grid;
     place-items: center;
+  }
+}
+
+@media (max-width: 520px) {
+  .fhx-toolbar {
+    gap: 7px;
+  }
+  .fhx-toolbar-right {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .fhx-mini-search {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
+  .fhx-sort-sel {
+    flex: 1 1 100%;
+    width: 100%;
   }
 }
 
@@ -3357,11 +3380,26 @@ const FRIENDS_HUB_CSS = `
     gap: 7px;
   }
   .fhx-dm-shell {
-    min-height: 240px;
-    max-height: calc(100dvh - 135px);
+    min-height: 0;
+    height: min(230px, calc(100dvh - 115px));
+    max-height: calc(100dvh - 115px);
   }
   .fhx-dm-log {
-    min-height: 110px;
+    min-height: 80px;
+  }
+}
+@media (pointer: coarse) {
+  .fhx-dm-form input {
+    font-size: 16px;
+    min-height: 38px;
+  }
+  .fhx-dm-quick button {
+    min-height: 32px;
+    padding: 4px 9px;
+  }
+  .fhx-search-clear {
+    width: 34px;
+    height: 34px;
   }
 }
 `;

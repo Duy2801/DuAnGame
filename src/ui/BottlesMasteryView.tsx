@@ -41,6 +41,7 @@ export function BottlesMasteryView({ onClose }: { onClose?: () => void }) {
   const [readingBottle, setReadingBottle] = useState<OceanBottleDef | null>(null);
 
   const discoveredSet = useMemo(() => new Set(g.discoveredBottles ?? []), [g.discoveredBottles]);
+  const claimedTreasureSet = useMemo(() => new Set(g.claimedTreasureBottles ?? []), [g.claimedTreasureBottles]);
   const masteryList = useMemo(() => getWorldMasteryProgress(g), [g.fishing?.best, g.worldMasteryClaimed]);
   const claimableMastery = useMemo(
     () => masteryList.reduce((sum, w) => sum + w.tiers.filter((t) => t.unlocked && !t.claimed).length, 0),
@@ -209,7 +210,7 @@ export function BottlesMasteryView({ onClose }: { onClose?: () => void }) {
             </div>
           ) : (
             <div className="bm-treasure-empty">
-              <span>🍾 Hãy câu cá, mở Rương Kéo Cá hoặc quét Radar trên thuyền để vớt Chai Thư — hoặc bấm vào Chai Thư đã sưu tầm bên dưới để săn lại Kho Báu!</span>
+              <span>🍾 Hãy câu cá, mở Rương Kéo Cá hoặc lái thuyền kéo lưới để vớt Chai Thư — mỗi Chai Thư chứa 1 Kho Báu duy nhất, bấm vào Chai chưa giải mã bên dưới để theo dấu!</span>
             </div>
           )}
 
@@ -217,6 +218,7 @@ export function BottlesMasteryView({ onClose }: { onClose?: () => void }) {
             {OCEAN_BOTTLES.map((b) => {
               const found = discoveredSet.has(b.id);
               const isPinned = activeMap?.bottleId === b.id;
+              const isSolved = claimedTreasureSet.has(b.id);
               return (
                 <button
                   key={b.id}
@@ -224,7 +226,7 @@ export function BottlesMasteryView({ onClose }: { onClose?: () => void }) {
                   className={`bm-bottle-card ${found ? 'found' : 'locked'} ${isPinned ? 'pinned' : ''}`}
                   onClick={() => {
                     if (!found) {
-                      toast(`🍾 Chưa vớt được Chai Thư này — hãy câu cá tại ${mapLabel(b.mapId)} hoặc quét Radar!`);
+                      toast(`🍾 Chưa vớt được Chai Thư này — hãy câu cá tại ${mapLabel(b.mapId)} hoặc đi thuyền vớt lưới!`);
                       return;
                     }
                     sfx.bottlePop();
@@ -236,8 +238,9 @@ export function BottlesMasteryView({ onClose }: { onClose?: () => void }) {
                     <span className="bm-btl-world">{mapLabel(b.mapId)} · V{b.zoneId}</span>
                   </div>
                   <b>{found ? b.title : 'Chai Thư Bí Ẩn Chưa Khám Phá'}</b>
-                  <span className="bm-btl-author">{found ? `Từ: ${b.author}` : 'Thả câu & quét Radar để vớt'}</span>
+                  <span className="bm-btl-author">{found ? `Từ: ${b.author}` : 'Thả câu & lái thuyền vớt lưới'}</span>
                   {isPinned && <span className="bm-btl-pin">🗺️ Đang theo dấu</span>}
+                  {!isPinned && isSolved && <span className="bm-btl-pin">✅ Đã giải mã</span>}
                 </button>
               );
             })}
@@ -257,22 +260,36 @@ export function BottlesMasteryView({ onClose }: { onClose?: () => void }) {
                 </div>
                 <blockquote className="bm-letter-body">“{readingBottle.letter}”</blockquote>
                 <div className="bm-letter-hint">
-                  <b>🗺️ Gợi ý Kho Báu:</b> {readingBottle.treasureHint}
+                  <b>🗺️ Gợi ý Kho Báu (1 lần duy nhất):</b> {readingBottle.treasureHint}
                   <div className="bm-letter-rewards">
-                    Phần thưởng khi giải mã: <b>🪙 {fmt(readingBottle.rewardGold)}</b> · <b>🐚 {readingBottle.rewardShells}</b> · <b>💎 {readingBottle.rewardGems}</b> · <b>🔮 +1 Cổ Vật</b>
+                    Phần thưởng khi giải mã:{' '}
+                    <b>🪙 {fmt(Math.max(250, Math.round(readingBottle.rewardGold * 0.4)))}</b> ·{' '}
+                    <b>🐚 {Math.max(1, Math.round(readingBottle.rewardShells * 0.4))}</b> ·{' '}
+                    <b>💎 {Math.max(2, Math.round(readingBottle.rewardGems * 0.35))}</b>
+                    {readingBottle.zoneId >= 10 && (
+                      <>
+                        {' '}· <b>35% 🔮 Cổ Vật</b>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="bm-letter-actions">
-                  <button
-                    type="button"
-                    className="bm-btn primary"
-                    onClick={() => {
-                      handlePinTreasure(readingBottle.id);
-                      setReadingBottle(null);
-                    }}
-                  >
-                    🗺️ Ghim Tọa Độ Săn Kho Báu Này
-                  </button>
+                  {claimedTreasureSet.has(readingBottle.id) ? (
+                    <button type="button" className="bm-btn secondary" disabled>
+                      ✅ Kho Báu Chai Thư Này Đã Giải Mã
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="bm-btn primary"
+                      onClick={() => {
+                        handlePinTreasure(readingBottle.id);
+                        setReadingBottle(null);
+                      }}
+                    >
+                      🗺️ Ghim Tọa Độ Săn Kho Báu Này
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="bm-btn secondary"
@@ -395,7 +412,7 @@ export function BottlesMasteryView({ onClose }: { onClose?: () => void }) {
                     <div>
                       <h3>{up.name}</h3>
                       <span className="bm-boat-lv">
-                        Cấp {lv}/{up.maxLevel} {curSpec ? `· ${curSpec.effectText}` : '· Mặc định'}
+                        Bậc {lv}/{up.maxLevel} {curSpec ? `· ${curSpec.effectText}` : '· Mặc định'}
                       </span>
                     </div>
                   </div>
@@ -404,7 +421,7 @@ export function BottlesMasteryView({ onClose }: { onClose?: () => void }) {
                   <div className="bm-boat-dots">
                     {[1, 2, 3].map((step) => (
                       <span key={step} className={lv >= step ? 'on' : ''}>
-                        Lv.{step}
+                        Bậc {step}
                       </span>
                     ))}
                   </div>
@@ -448,7 +465,7 @@ export function BottlesMasteryView({ onClose }: { onClose?: () => void }) {
         <div className="bm-section">
           <div className="bm-craft-banner">
             <div>
-              <b>⚒️ LÒ RÈN CỔ ĐẠI — CHẾ TẠO TRỰC TIẾP 6 TUYỆT PHẨM CẦN CÂU VĨNH VIỄN (KHÔNG CẦN HÊN XUI GACHA!)</b>
+              <b>⚒️ LÒ RÈN CỔ ĐẠI — CHẾ TẠO TRỰC TIẾP 6 TUYỆT PHẨM CẦN CÂU VĨNH VIỄN</b>
               <p>
                 Thu thập <b>⚙️ Mảnh Trục Vớt</b> từ <b>⚓ Trục Vớt Tàu Đắm</b> / <b>🕸️ Lưới Kéo Thuyền</b> và <b>🐉 Vảy Thủy Quái</b> từ <b>🐋 Đấu Trường Thủy Quái</b> để đúc cần SR → UR → MYTHIC!
               </p>

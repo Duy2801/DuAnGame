@@ -454,6 +454,38 @@ export const COSMETIC_LOOK: Record<string, LookPatch | GenderedPatch> = {
     top: { style: 'master_jacket', color: '#0f4c5c', trim: '#f4c430' },
     inner: '#fffdf7',
   },
+  // ---------------- 🎁 Độc Quyền Mở Hộp Thời Trang
+  top_jade_emperor_robe: {
+    m: {
+      top: { style: 'royal', color: '#065f46', trim: '#fde047' },
+      inner: '#6ee7b7',
+      cape: '#0ea5e9',
+    },
+    f: {
+      top: { style: 'aurora_empress', color: '#047857', trim: '#fde047' },
+      inner: '#a7f3d0',
+      bottom: { style: 'none', color: '#000' },
+      cape: '#10b981',
+    },
+  },
+  top_crimson_moon_kimono: {
+    m: {
+      top: { style: 'sakura_kimono', color: '#7f1d1d', trim: '#fde047' },
+      inner: '#fecdd3',
+      cape: '#4c0519',
+    },
+    f: {
+      top: { style: 'sakura_kimono', color: '#9f1239', trim: '#fde047' },
+      inner: '#fff1f2',
+      bottom: { style: 'none', color: '#000' },
+      cape: '#881337',
+    },
+  },
+  top_phantom_corsair: {
+    top: { style: 'admiral_coat', color: '#111827', trim: '#38bdf8' },
+    inner: '#e0f2fe',
+    cape: '#1e1b4b',
+  },
 
   // ---------------- quần / váy
   bottom_waders: { bottom: { style: 'waders', color: '#4f6a49', trim: '#d4a359' } },
@@ -482,6 +514,12 @@ export const COSMETIC_LOOK: Record<string, LookPatch | GenderedPatch> = {
     m: { bottom: { style: 'starfall_silk', color: '#1e1b4b', trim: '#67e8f9' } },
     f: { bottom: { style: 'starfall_silk', color: '#312e81', trim: '#67e8f9' } },
   },
+  bottom_jade_dragon_silk: {
+    m: { bottom: { style: 'imperial_silk', color: '#065f46', trim: '#fde047' } },
+    f: { bottom: { style: 'imperial_silk', color: '#047857', trim: '#fde047' } },
+  },
+  bottom_moonlight_tulle: { bottom: { style: 'nebula_skirt', color: '#881337', trim: '#fbcfe8' } },
+  bottom_corsair_trousers: { bottom: { style: 'pants', color: '#1e293b', trim: '#f4c430' } },
 
   // ---------------- giày / ủng
   shoes_rain_boots: { shoes: { style: 'rain_boots', color: '#f8d247' } },
@@ -502,6 +540,8 @@ export const COSMETIC_LOOK: Record<string, LookPatch | GenderedPatch> = {
   shoes_aurora_royal: { shoes: { style: 'aurora_royal', color: '#67e8f9' } },
   shoes_sunset_sandals: { shoes: { style: 'sunset_sandals', color: '#fb923c' } },
   shoes_starlight_boots: { shoes: { style: 'starlight_boots', color: '#312e81' } },
+  shoes_cloud_stepper: { shoes: { style: 'aurora_royal', color: '#34d399' } },
+  shoes_ruby_slippers: { shoes: { style: 'pearl_heels', color: '#e11d48' } },
 };
 
 export const NECK_COLOR: Record<string, [string, string]> = {
@@ -514,6 +554,7 @@ export const NECK_COLOR: Record<string, [string, string]> = {
   neck_pearl_strand: ['#fffdf8', '#e0f2fe'],
   neck_ocean_heart: ['#e0f2fe', '#0284c7'],
   neck_sun_crystal: ['#fbbf24', '#fb7185'],
+  neck_dragon_pearl: ['#fde047', '#10b981'],
 };
 
 export const EAR_COLOR: Record<string, string> = {
@@ -525,6 +566,7 @@ export const EAR_COLOR: Record<string, string> = {
   ear_diamond: '#bae6fd',
   ear_coral_drop: '#fb7185',
   ear_astral_drop: '#c084fc',
+  ear_eclipse_crystal: '#fde047',
 };
 
 export const FACE_STYLE: Record<string, [string, string]> = {
@@ -537,6 +579,7 @@ export const FACE_STYLE: Record<string, [string, string]> = {
   face_cat_eye: ['#be185d', '#fbcfe8'],
   face_venice_mask: ['#f4c430', '#4c1d95'],
   face_aurora_shades: ['#f4c430', '#22d3ee'],
+  face_celestial_monocle: ['#fde047', '#38bdf8'],
 };
 
 export interface LookInput {
@@ -728,6 +771,78 @@ export const NPC_LOOKS: Record<string, AvatarLook> = {
     shoes: { style: 'boots', color: '#3b2416' },
     hat: 'hat_captain',
     back: 'back_lifebuoy',
+  }),
+  npc_fishmonger: base({
+    female: true,
+    skin: SKIN_TONES[1],
+    eyes: EYE_COLORS[0],
+    eyeStyle: 'cheerful',
+    hair: { style: 'bun', color: '#4a2c18' },
+    top: { style: 'apron', color: '#0d9488', trim: '#fef3c7' },
+    inner: '#ffffff',
+    bottom: { style: 'skirt', color: '#134e4a' },
+    shoes: { style: 'sandals', color: '#8a5a2e' },
+    ear: 'ear_pearl',
+  }),
+  npc_gachamaster: base({
+    skin: SKIN_TONES[2],
+    eyes: EYE_COLORS[1],
+    eyeStyle: 'cool',
+    hair: { style: 'wolf', color: '#1e293b' },
+    beard: '#334155',
+    top: { style: 'captain_coat', color: '#7c2d12', trim: '#facc15' },
+    inner: '#fef9c3',
+    bottom: { style: 'pants', color: '#1e293b' },
+    shoes: { style: 'boots', color: '#451a03' },
+    hat: 'hat_captain',
+    neck: 'neck_shell',
+  }),
+  npc_enchanter: base({
+    female: true,
+    skin: SKIN_TONES[0],
+    eyes: EYE_COLORS[2],
+    eyeStyle: 'gentle',
+    hair: { style: 'wave', color: '#312e81' },
+    top: { style: 'robe', color: '#5b21b6', trim: '#e9d5ff' },
+    inner: '#f5f3ff',
+    bottom: { style: 'none', color: '#000' },
+    ear: 'ear_pearl',
+    neck: 'neck_diamond',
+  }),
+  npc_rodsmith: base({
+    skin: SKIN_TONES[3],
+    eyes: EYE_COLORS[0],
+    eyeStyle: 'cheerful',
+    hair: { style: 'spiky', color: '#292524' },
+    beard: '#292524',
+    top: { style: 'leather', color: '#9a3412', trim: '#fbbf24' },
+    inner: '#fed7aa',
+    bottom: { style: 'pants', color: '#292524' },
+    shoes: { style: 'boots', color: '#451a03' },
+    hat: 'hat_straw',
+  }),
+  npc_questkeeper: base({
+    female: true,
+    skin: SKIN_TONES[1],
+    eyes: EYE_COLORS[1],
+    eyeStyle: 'sparkle',
+    hair: { style: 'ponytail', color: '#7c2d12' },
+    top: { style: 'angler_vest', color: '#2563eb', trim: '#fde047' },
+    inner: '#ffffff',
+    bottom: { style: 'denim_skirt', color: '#1e3a8a' },
+    shoes: { style: 'shoes', color: '#3b2416' },
+    hat: 'hat_bucket_angler',
+  }),
+  npc_rankmaster: base({
+    skin: SKIN_TONES[2],
+    eyes: EYE_COLORS[1],
+    eyeStyle: 'cool',
+    hair: { style: 'swept', color: '#0f172a' },
+    top: { style: 'jacket', color: '#0369a1', trim: '#facc15' },
+    inner: '#f8fafc',
+    bottom: { style: 'pants', color: '#0f172a' },
+    shoes: { style: 'boots', color: '#1e293b' },
+    face: 'face_gold',
   }),
   npc_guild: base({
     skin: SKIN_TONES[1],
@@ -1728,6 +1843,49 @@ export function drawBackGear(backId: string, dir: Dir, f: number, onBack: boolea
           sparkle(0, -1.9, 0.68, '#ffffff');
         }
         sparkle(-1.9, -11.0, 0.65, '#fef08a');
+      }
+      c.restore();
+      break;
+    }
+    case 'back_celestial_lantern': {
+      // Đèn Lồng Tinh Tú Hộ Mệnh (MYTHIC Độc Quyền Hộp): đèn lồng lục giác pha lê vàng-lam lơ lửng phát quang
+      const lift = Math.sin(sway * 2.1) * 0.65;
+      const ly = 26.8 + lift;
+      c.save();
+      c.shadowColor = '#fde047';
+      c.shadowBlur = 2.2;
+      const drawLantern = (lx: number, scaleK = 1) => {
+        c.save();
+        c.translate(lx, ly);
+        c.scale(scaleK, scaleK);
+        // Vòng sáng hậu cảnh
+        c.beginPath();
+        c.arc(0, 0, 4.1, 0, Math.PI * 2);
+        ink(rgba('#67e8f9', 0.45), 0.36);
+        // Nắp chóp vàng
+        shape(() => (M(-2.1, -2.5), Ln(0, -4.4), Ln(2.1, -2.5)), '#f59e0b', soft('#fde047', -4.4, -2.5, 30, -20), 0.2);
+        // Thân đèn lồng pha lê phát sáng
+        const lg = c.createRadialGradient(-0.4, -0.5, 0.2, 0, 0, 2.8);
+        lg.addColorStop(0, '#ffffff');
+        lg.addColorStop(0.45, '#fde047');
+        lg.addColorStop(0.85, '#38bdf8');
+        lg.addColorStop(1, '#1e3a8a');
+        shape(() => rr(-2.1, -2.5, 4.2, 5.0, 0.9), '#fde047', lg, 0.28);
+        // Đáy & tua rua đỏ vàng
+        shape(() => rr(-1.6, 2.4, 3.2, 0.9, 0.3), '#d97706', null, 0.18);
+        line(() => (M(0, 3.3), Ln(0, 5.4)), '#fb7185', 0.52);
+        dot(0, 5.4, 0.48, '#fde047');
+        sparkle(-2.4, -2.8, 0.62, '#ffffff');
+        sparkle(2.5, 1.8, 0.56, '#67e8f9');
+        c.restore();
+      };
+      if (side) {
+        drawLantern(8.5, 0.92);
+      } else if (onBack) {
+        drawLantern(CX, 1.08);
+      } else {
+        drawLantern(8.4, 0.72);
+        drawLantern(21.6, 0.72);
       }
       c.restore();
       break;
@@ -6042,6 +6200,92 @@ export function drawHat(id: string, dir: Dir, ctx?: Ctx) {
       }
       break;
     }
+    case 'hat_jade_dragon_crown': {
+      // Mũ Long Vương Ngọc Bích (MYTHIC Độc Quyền Hộp): vương miện vàng ròng + 2 sừng thanh long ngọc bích + Long Châu phát quang
+      c.save();
+      c.shadowColor = '#10b981';
+      c.shadowBlur = 1.8;
+      // Đôi sừng Thanh Long uốn cong hai bên
+      both(() => {
+        shape(
+          () => (M(10.6, 8.6), Q(7.2, 6.2, 6.2, 2.2), Q(8.0, 3.6, 9.6, 5.4), Q(10.8, 6.4, 12.0, 8.2)),
+          '#10b981',
+          vg(2.2, 8.6, [[0, '#a7f3d0'], [0.55, '#10b981'], [1, '#064e3b']]),
+          0.22,
+        );
+      });
+      // Đai vương miện vàng ròng
+      shape(
+        () => (M(9.2, 10.2), Ln(9.6, 6.6), Ln(12.2, 8.0), Ln(CX, 4.6), Ln(17.8, 8.0), Ln(20.4, 6.6), Ln(20.8, 10.2), Q(CX, 9.3, 9.2, 10.2)),
+        '#f59e0b',
+        vg(4.6, 10.2, [[0, '#fef08a'], [0.5, '#f59e0b'], [1, '#92400e']]),
+        0.24,
+      );
+      // Viên Long Châu Ngọc Bích trung tâm
+      oval(CX, 6.9, 1.35, 1.35, '#10b981', vg(5.5, 8.3, [[0, '#ffffff'], [0.45, '#34d399'], [1, '#065f46']]), 0.22);
+      sparkle(CX, 4.6, 1.05, '#fef08a');
+      sparkle(7.4, 2.8, 0.56, '#6ee7b7');
+      sparkle(22.6, 2.8, 0.56, '#6ee7b7');
+      c.restore();
+      break;
+    }
+    case 'hat_crimson_moon_veil': {
+      // Trâm Nguyệt Hoa Huyết Ngọc (UR Độc Quyền Hộp): vầng trăng khuyết vàng hồng + 2 đóa hoa trà đỏ thẫm
+      c.save();
+      c.shadowColor = '#fb7185';
+      c.shadowBlur = 1.6;
+      // Cung băng đô lụa đỏ viền vàng
+      line(() => (M(8.8, 10.1), Q(CX, 7.2, 21.2, 10.1)), '#9f1239', 1.15);
+      line(() => (M(9.2, 9.8), Q(CX, 7.1, 20.8, 9.8)), '#fde047', 0.42);
+      // Vầng trăng khuyết huyết nguyệt trung tâm
+      shape(
+        () => (M(CX - 2.3, 5.0), Q(CX, 7.6, CX + 2.3, 5.0), Q(CX, 6.2, CX - 2.3, 5.0)),
+        '#fde047',
+        vg(4.6, 7.6, [[0, '#fffbeb'], [0.55, '#fde047'], [1, '#f43f5e']]),
+        0.2,
+      );
+      oval(CX, 5.0, 0.95, 0.95, '#e11d48', vg(4.0, 6.0, [[0, '#fda4af'], [0.6, '#e11d48'], [1, '#4c0519']]), 0.16);
+      // 2 đóa hoa trà đỏ thắm hai bên
+      both(() => {
+        oval(10.8, 8.2, 1.45, 1.25, '#e11d48', soft('#fb7185', 7.0, 9.5, 22, -26), 0.2);
+        dot(10.8, 8.2, 0.45, '#fde047');
+      });
+      sparkle(CX, 3.8, 0.9, '#fef08a');
+      c.restore();
+      break;
+    }
+    case 'hat_astral_fedora': {
+      // Mũ Phớt Tinh Vân Hoàng Kim (SSR Độc Quyền Hộp): mũ phớt nhung tím sẫm đai vàng + lông sao lam phát sáng
+      const deep = '#2e1065';
+      const mid = '#581c87';
+      const gold = '#fde047';
+      // Lông chim ánh sao cắm bên mũ
+      shape(
+        () => (M(18.6, 8.0), Q(22.4, 5.4, 23.4, 2.8), Q(21.4, 4.0, 17.6, 7.2)),
+        '#38bdf8',
+        vg(2.8, 8.0, [[0, '#ffffff'], [0.45, '#67e8f9'], [1, '#3b82f6']]),
+        0.2,
+      );
+      // Vành mũ phớt cong lịch lãm
+      shape(
+        () => (M(6.8, 9.8), Q(CX, 11.4, 23.2, 9.8), Q(CX, 8.4, 6.8, 9.8)),
+        deep,
+        vg(8.4, 11.2, [[0, mid], [1, '#0f0728']]),
+        0.26,
+      );
+      // Chóp mũ phớt
+      shape(
+        () => (M(9.8, 9.3), Ln(10.8, 4.6), Q(CX, 5.4, 19.2, 4.6), Ln(20.2, 9.3), Q(CX, 10.1, 9.8, 9.3)),
+        mid,
+        vg(4.6, 9.8, [[0, '#7e22ce'], [0.6, mid], [1, deep]]),
+        0.24,
+      );
+      // Đai lụa hoàng kim + sao tinh vân
+      line(() => (M(10.0, 8.7), Q(CX, 9.5, 20.0, 8.7)), gold, 0.78);
+      sparkle(18.2, 7.8, 0.72, '#fef08a');
+      sparkle(22.6, 3.3, 0.56, '#e0f2fe');
+      break;
+    }
   }
   } finally {
     c = prev;
@@ -6130,6 +6374,13 @@ const WING_SPEC: Record<string, WingSpec> = {
     secondary: '#fef08a',
     edge: '#be123c',
     glow: '#fbbf24',
+  },
+  wings_celestial_seraph: {
+    style: 'phoenix_crown',
+    primary: '#fef9c3',
+    secondary: '#67e8f9',
+    edge: '#eab308',
+    glow: '#fde047',
   },
 };
 
@@ -6473,6 +6724,7 @@ const PET_SPEC: Record<string, PetSpec> = {
   pet_kitsune: { kind: 'fox', body: '#facc15', accent: '#ffffff', belly: '#fef9c3', tails: 3, glow: '#fde047' },
   pet_dragon: { kind: 'dragon', body: '#8b5cf6', accent: '#c4b5fd', belly: '#ede9fe', eye: '#fde047', glow: '#a855f7' },
   pet_dragon_dark: { kind: 'dragon', body: '#272030', accent: '#dc2626', belly: '#450a0a', eye: '#ef4444', glow: '#dc2626' },
+  pet_celestial_dragon: { kind: 'dragon', body: '#10b981', accent: '#fde047', belly: '#d1fae5', eye: '#fef08a', glow: '#34d399' },
 };
 
 export function drawPetVector(
@@ -6790,8 +7042,10 @@ export function drawCosmeticIcon(ctx: Ctx, kind: string, id: string, size: numbe
           ? 1.0
           : id === 'hat_aurora_halo' || id === 'hat_sunset_halo'
           ? 1.15
-          : id === 'hat_coral_tiara' || id === 'hat_lotus_band' || id === 'hat_starfall_tiara'
+          : id === 'hat_coral_tiara' || id === 'hat_lotus_band' || id === 'hat_starfall_tiara' || id === 'hat_crimson_moon_veil'
           ? 1.06
+          : id === 'hat_jade_dragon_crown'
+          ? 0.96
           : 1.02;
       c.scale(sc, sc);
       const tx = id === 'hat_bow' ? -19.0 : -CX;
@@ -6804,9 +7058,11 @@ export function drawCosmeticIcon(ctx: Ctx, kind: string, id: string, size: numbe
           ? -4.0
           : id === 'hat_sunset_halo'
           ? -4.6
-          : id === 'hat_coral_tiara' || id === 'hat_starfall_tiara'
+          : id === 'hat_coral_tiara' || id === 'hat_starfall_tiara' || id === 'hat_crimson_moon_veil'
           ? -7.2
-          : id === 'hat_pirate'
+          : id === 'hat_jade_dragon_crown'
+          ? -6.4
+          : id === 'hat_pirate' || id === 'hat_astral_fedora'
           ? -7.0
           : id === 'hat_beret_paris' || id === 'hat_master_beret'
           ? -7.2
@@ -6821,7 +7077,7 @@ export function drawCosmeticIcon(ctx: Ctx, kind: string, id: string, size: numbe
       c.save();
       c.translate(12, 12.2);
       const sc =
-        id === 'back_aurora_orb'
+        id === 'back_aurora_orb' || id === 'back_celestial_lantern'
           ? 1.55
           : id === 'back_cat_plush' || id === 'back_panda_pack'
           ? 1.48
@@ -6830,7 +7086,7 @@ export function drawCosmeticIcon(ctx: Ctx, kind: string, id: string, size: numbe
           : 1.42;
       c.scale(sc, sc);
       const ty =
-        id === 'back_aurora_orb'
+        id === 'back_aurora_orb' || id === 'back_celestial_lantern'
           ? -26.8
           : id === 'back_cat_plush' || id === 'back_panda_pack'
           ? -27.8

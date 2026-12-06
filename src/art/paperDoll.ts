@@ -3099,6 +3099,9 @@ const HAT_TUNE: Record<string, { dy?: number; sx?: number; sy?: number }> = {
   hat_sunset_halo: { dy: 3, sx: 1.03, sy: 1.0 },
   hat_starfall_tiara: { dy: 2, sx: 1.04, sy: 1.03 },
   hat_master_beret: { dy: 4, sx: 1.06, sy: 1.04 },
+  hat_jade_dragon_crown: { dy: 2, sx: 1.02, sy: 1.02 },
+  hat_crimson_moon_veil: { dy: 2, sx: 1.04, sy: 1.02 },
+  hat_astral_fedora: { dy: 2, sx: 1.04, sy: 1.02 },
 };
 
 function drawDollHat(ctx: CanvasRenderingContext2D, hatId: string, a: BaseDollAnchors, isBack: boolean) {
@@ -3608,21 +3611,125 @@ export function paperDollSignature(chibiId: PlayableChibiId, look: AvatarLook): 
   ].join('|');
 }
 
-const LAYER_CACHE_MAX = 64;
+const IS_COMPACT_DOLL_CACHE =
+  typeof window !== 'undefined' &&
+  (window.innerWidth <= 900 ||
+    (typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)));
+
+// Giới hạn nghiêm ngặt số bộ 11 canvas 384×480 trong RAM (6 trên mobile ≈ 46MB, 12 trên desktop ≈ 92MB — giảm >80% so với 64 ≈ 495MB!)
+const LAYER_CACHE_MAX = IS_COMPACT_DOLL_CACHE ? 6 : 12;
+const HEAD_CACHE_MAX = IS_COMPACT_DOLL_CACHE ? 28 : 48;
+const HEAD_CANVAS_W = 144;
+const HEAD_CANVAS_H = 180;
 const layerCache = new Map<string, PaperDollLayers>();
+const headCanvasCache = new Map<string, HTMLCanvasElement>();
+
+function releaseLayers(l: PaperDollLayers | undefined) {
+  if (!l) return;
+  const list = [
+    l.frontBehind,
+    l.frontLegL,
+    l.frontLegR,
+    l.frontTorso,
+    l.frontHead,
+    l.frontFull,
+    l.backLegL,
+    l.backLegR,
+    l.backTorso,
+    l.backHead,
+    l.backFull,
+  ];
+  for (const cv of list) {
+    cv.width = 0;
+    cv.height = 0;
+  }
+}
 
 function putCache(key: string, val: PaperDollLayers) {
-  if (layerCache.has(key)) layerCache.delete(key);
+  const prev = layerCache.get(key);
+  if (prev && prev !== val) {
+    layerCache.delete(key);
+    releaseLayers(prev);
+  }
   layerCache.set(key, val);
   while (layerCache.size > LAYER_CACHE_MAX) {
     const oldest = layerCache.keys().next().value;
-    if (oldest !== undefined) layerCache.delete(oldest);
-    else break;
+    if (oldest !== undefined) {
+      const evicted = layerCache.get(oldest);
+      layerCache.delete(oldest);
+      releaseLayers(evicted);
+    } else break;
+  }
+}
+
+function putHeadCache(key: string, cv: HTMLCanvasElement) {
+  const prev = headCanvasCache.get(key);
+  if (prev && prev !== cv) {
+    headCanvasCache.delete(key);
+    prev.width = 0;
+    prev.height = 0;
+  }
+  headCanvasCache.set(key, cv);
+  while (headCanvasCache.size > HEAD_CACHE_MAX) {
+    const oldest = headCanvasCache.keys().next().value;
+    if (oldest !== undefined) {
+      const evicted = headCanvasCache.get(oldest);
+      headCanvasCache.delete(oldest);
+      if (evicted) {
+        evicted.width = 0;
+        evicted.height = 0;
+      }
+    } else break;
   }
 }
 
 export function clearPaperDollCache() {
+  for (const v of layerCache.values()) releaseLayers(v);
   layerCache.clear();
+  for (const cv of headCanvasCache.values()) {
+    cv.width = 0;
+    cv.height = 0;
+  }
+  headCanvasCache.clear();
+}
+
+/**
+ * Ảnh chân dung nhẹ (1 canvas 144×180 ≈ 0.10MB thay vì giữ 11 canvas 384×480 ≈ 7.73MB!)
+ * Dùng cho AvatarView `head={true}` trên BXH, Bạn Bè, Album, HUD — giảm >98% RAM khi cuộn danh sách dài!
+ */
+export function getPaperDollHeadCanvas(
+  baseImg: HTMLImageElement,
+  chibiId: PlayableChibiId,
+  look: AvatarLook,
+  isBackView = false,
+): HTMLCanvasElement {
+  const sig = `${paperDollSignature(chibiId, look)}|${isBackView ? 'b' : 'f'}`;
+  const hit = headCanvasCache.get(sig);
+  if (hit) {
+    headCanvasCache.delete(sig);
+    headCanvasCache.set(sig, hit);
+    return hit;
+  }
+
+  const baseSig = paperDollSignature(chibiId, look);
+  const existingFull = layerCache.get(baseSig);
+  const transient = existingFull ? null : buildPaperDollLayersUncached(baseImg, chibiId, look);
+  const srcLayers = existingFull ?? transient!;
+  const srcCanvas = isBackView ? srcLayers.backFull : srcLayers.frontFull;
+
+  const out = document.createElement('canvas');
+  out.width = HEAD_CANVAS_W;
+  out.height = HEAD_CANVAS_H;
+  const ctx = out.getContext('2d')!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(srcCanvas, 0, 0, HEAD_CANVAS_W, HEAD_CANVAS_H);
+
+  // Giải phóng ngay 11 canvas tạm để 50 dòng BXH không phình bộ nhớ!
+  if (transient) releaseLayers(transient);
+
+  putHeadCache(sig, out);
+  return out;
 }
 
 /**
@@ -3642,6 +3749,16 @@ export function getPaperDollLayers(
     layerCache.set(sig, hit);
     return hit;
   }
+  const built = buildPaperDollLayersUncached(baseImg, chibiId, look);
+  putCache(sig, built);
+  return built;
+}
+
+function buildPaperDollLayersUncached(
+  baseImg: HTMLImageElement,
+  chibiId: PlayableChibiId,
+  look: AvatarLook,
+): PaperDollLayers {
 
   const a = BASE_DOLL_ANCHORS[chibiId];
   const cxPx = Math.round(a.centerX * DOLL_W);
@@ -3891,7 +4008,7 @@ export function getPaperDollLayers(
   bFullCtx.drawImage(backTorso, 0, 0);
   bFullCtx.drawImage(backHead, 0, 0);
 
-  const built: PaperDollLayers = {
+  return {
     chibiId,
     anchors: a,
     frontBehind,
@@ -3906,6 +4023,4 @@ export function getPaperDollLayers(
     backHead,
     backFull,
   };
-  putCache(sig, built);
-  return built;
 }

@@ -562,13 +562,13 @@ export function drawRiggedChibi(ctx: CanvasRenderingContext2D, img: HTMLImageEle
   const neckShiftX = bodyTx - Math.sin(bodyRot) * neckLocalY;
   const neckShiftY = bodyTy + (Math.cos(bodyRot) - 1) * neckLocalY + (meta.neckY - meta.hipY) * drawH * (bodySy - 1);
 
+  const boatClipBot = opts.inBoatClip ? 0.855 : undefined;
+
   if (dollLayers) {
     // ---- CHẾ ĐỘ HYBRID STUDIO PAPER-DOLL ĐA LỚP ----
     if (backMode) {
-      if (!opts.inBoatClip) {
-        drawLayer(dollLayers.backLegL, pivLegLX, meta.hipY, legLTx, legLTy, legLRot, 1, legLSy);
-        drawLayer(dollLayers.backLegR, pivLegRX, meta.hipY, legRTx, legRTy, legRRot, 1, legRSy);
-      }
+      drawLayer(dollLayers.backLegL, pivLegLX, meta.hipY, legLTx, legLTy, legLRot, 1, legLSy, boatClipBot);
+      drawLayer(dollLayers.backLegR, pivLegRX, meta.hipY, legRTx, legRTy, legRRot, 1, legRSy, boatClipBot);
       drawLayer(
         dollLayers.backTorso,
         pivCenterX,
@@ -578,7 +578,7 @@ export function drawRiggedChibi(ctx: CanvasRenderingContext2D, img: HTMLImageEle
         bodyRot,
         bodySx,
         bodySy,
-        opts.inBoatClip ? Math.min(0.84, meta.hipY + 0.03) : undefined,
+        boatClipBot,
       );
       drawLayer(
         dollLayers.backHead,
@@ -601,16 +601,14 @@ export function drawRiggedChibi(ctx: CanvasRenderingContext2D, img: HTMLImageEle
         bodyRot,
         bodySx,
         bodySy,
-        opts.inBoatClip ? Math.min(0.84, meta.hipY + 0.03) : undefined,
+        boatClipBot,
       );
-      if (!opts.inBoatClip) {
-        if (frontLegFirst) {
-          drawLayer(dollLayers.frontLegR, pivLegRX, meta.hipY, legRTx, legRTy, legRRot, 1, legRSy);
-          drawLayer(dollLayers.frontLegL, pivLegLX, meta.hipY, legLTx, legLTy, legLRot, 1, legLSy);
-        } else {
-          drawLayer(dollLayers.frontLegL, pivLegLX, meta.hipY, legLTx, legLTy, legLRot, 1, legLSy);
-          drawLayer(dollLayers.frontLegR, pivLegRX, meta.hipY, legRTx, legRTy, legRRot, 1, legRSy);
-        }
+      if (frontLegFirst) {
+        drawLayer(dollLayers.frontLegR, pivLegRX, meta.hipY, legRTx, legRTy, legRRot, 1, legRSy, boatClipBot);
+        drawLayer(dollLayers.frontLegL, pivLegLX, meta.hipY, legLTx, legLTy, legLRot, 1, legLSy, boatClipBot);
+      } else {
+        drawLayer(dollLayers.frontLegL, pivLegLX, meta.hipY, legLTx, legLTy, legLRot, 1, legLSy, boatClipBot);
+        drawLayer(dollLayers.frontLegR, pivLegRX, meta.hipY, legRTx, legRTy, legRRot, 1, legRSy, boatClipBot);
       }
       drawLayer(
         dollLayers.frontTorso,
@@ -621,7 +619,7 @@ export function drawRiggedChibi(ctx: CanvasRenderingContext2D, img: HTMLImageEle
         bodyRot,
         bodySx,
         bodySy,
-        opts.inBoatClip ? Math.min(0.84, meta.hipY + 0.03) : undefined,
+        boatClipBot,
       );
       drawLayer(
         dollLayers.frontHead,
@@ -675,21 +673,20 @@ export function drawRiggedChibi(ctx: CanvasRenderingContext2D, img: HTMLImageEle
       ctx.restore();
     };
 
-    // ---- LAYER 1 & 2: Hai chân bước độc lập (ẩn phần chân khi ngồi thuyền) ----
-    if (!opts.inBoatClip) {
-      const legTop = Math.max(0.62, meta.hipY - 0.035);
-      if (frontLegFirst) {
-        drawSlice(0.495, legTop, 0.92, 1.0, pivLegRX, meta.hipY, legRTx, legRTy, legRRot, 1, legRSy);
-        drawSlice(0.08, legTop, 0.505, 1.0, pivLegLX, meta.hipY, legLTx, legLTy, legLRot, 1, legLSy);
-      } else {
-        drawSlice(0.08, legTop, 0.505, 1.0, pivLegLX, meta.hipY, legLTx, legLTy, legLRot, 1, legLSy);
-        drawSlice(0.495, legTop, 0.92, 1.0, pivLegRX, meta.hipY, legRTx, legRTy, legRRot, 1, legRSy);
-      }
+    // ---- LAYER 1 & 2: Hai chân bước độc lập (cắt gọn phần bắp chân/giày dưới 0.855 khi ngồi trong lòng thuyền) ----
+    const legTop = Math.max(0.62, meta.hipY - 0.035);
+    const legBot = opts.inBoatClip ? 0.855 : 1.0;
+    if (frontLegFirst) {
+      drawSlice(0.495, legTop, 0.92, legBot, pivLegRX, meta.hipY, legRTx, legRTy, legRRot, 1, legRSy);
+      drawSlice(0.08, legTop, 0.505, legBot, pivLegLX, meta.hipY, legLTx, legLTy, legLRot, 1, legLSy);
+    } else {
+      drawSlice(0.08, legTop, 0.505, legBot, pivLegLX, meta.hipY, legLTx, legLTy, legLRot, 1, legLSy);
+      drawSlice(0.495, legTop, 0.92, legBot, pivLegRX, meta.hipY, legRTx, legRTy, legRRot, 1, legRSy);
     }
 
     // ---- LAYER 3: Thân trên + Tay áo (trùm khít lên phần trên khớp hông => 0 vết cắt!) ----
     const torsoTop = Math.max(0.38, meta.neckY - 0.02);
-    const torsoBot = opts.inBoatClip ? Math.min(0.84, meta.hipY + 0.02) : Math.min(0.92, meta.hipY + 0.032);
+    const torsoBot = opts.inBoatClip ? 0.855 : Math.min(0.92, meta.hipY + 0.032);
     drawSlice(0.0, torsoTop, 1.0, torsoBot, pivCenterX, meta.hipY, bodyTx, bodyTy, bodyRot, bodySx, bodySy);
 
     // ---- LAYER 4: Đầu + Tóc + Mũ (xoay quanh khớp cổ với pha trễ tự nhiên) ----
@@ -995,8 +992,10 @@ function drawMiniBobber(ctx: CanvasRenderingContext2D, x: number, y: number, sca
 
 // ---------------------------------------------------------------- Bộ nướng Spritesheet 26 khung 4 hướng cho Phaser 3!
 
-export const SHEET_FRAME_W = 192;
-export const SHEET_FRAME_H = 240;
+// Khung 96×120 xếp lưới 2D 6×5 (576×600px ≈ 1.38MB thay vì dải ngang 4992×240px vượt ngưỡng 4096px GPU mobile!)
+export const SHEET_FRAME_W = 96;
+export const SHEET_FRAME_H = 120;
+export const SHEET_COLS = 6;
 export const SHEET_FRAME_NAMES = [
   'idle_0',
   'idle_1',
@@ -1024,11 +1023,33 @@ export const SHEET_FRAME_NAMES = [
   'walk_side_3',
   'walk_side_4',
   'walk_side_5',
+  // 26..29: 4 khung ngồi trong lòng thuyền (lấp gọn 4 ô trống cuối lưới 6×5 — 0 tốn thêm VRAM!)
+  'boat_0',
+  'boat_1',
+  'boat_up_0',
+  'boat_up_1',
 ] as const;
 
 export type ChibiSheetFrame = (typeof SHEET_FRAME_NAMES)[number];
 
-const SHEET_FRAME_SPECS: { action: RigAction; timeSec: number; isBack: boolean; viewDir: RigViewDir }[] = [
+export const SHEET_ROWS = Math.ceil(SHEET_FRAME_NAMES.length / SHEET_COLS);
+
+export function sheetFrameRect(i: number): { x: number; y: number; w: number; h: number } {
+  return {
+    x: (i % SHEET_COLS) * SHEET_FRAME_W,
+    y: Math.floor(i / SHEET_COLS) * SHEET_FRAME_H,
+    w: SHEET_FRAME_W,
+    h: SHEET_FRAME_H,
+  };
+}
+
+const SHEET_FRAME_SPECS: {
+  action: RigAction;
+  timeSec: number;
+  isBack: boolean;
+  viewDir: RigViewDir;
+  inBoatClip?: boolean;
+}[] = [
   // 0..1: idle mặt trước
   { action: 'idle', timeSec: 0.0, isBack: false, viewDir: 'front' },
   { action: 'idle', timeSec: Math.PI / 2.6, isBack: false, viewDir: 'front' },
@@ -1062,6 +1083,12 @@ const SHEET_FRAME_SPECS: { action: RigAction; timeSec: number; isBack: boolean; 
     isBack: false,
     viewDir: 'side' as RigViewDir,
   })),
+  // 26..27: ngồi trong lòng thuyền nhìn trước/ngang (gọn chân trong khoang, nhún êm theo sóng!)
+  { action: 'boat', timeSec: 0.0, isBack: false, viewDir: 'front', inBoatClip: true },
+  { action: 'boat', timeSec: Math.PI / 2.8, isBack: false, viewDir: 'front', inBoatClip: true },
+  // 28..29: ngồi trong lòng thuyền quay lưng lên Bắc
+  { action: 'boat', timeSec: 0.0, isBack: true, viewDir: 'back', inBoatClip: true },
+  { action: 'boat', timeSec: Math.PI / 2.8, isBack: true, viewDir: 'back', inBoatClip: true },
 ];
 
 /**
@@ -1075,29 +1102,28 @@ export function bakePlayerSpritesheet(
   chibiId: PlayableChibiId,
   look: AvatarLook,
 ): HTMLCanvasElement {
-  const count = SHEET_FRAME_NAMES.length;
   const cv = document.createElement('canvas');
-  cv.width = SHEET_FRAME_W * count;
-  cv.height = SHEET_FRAME_H;
+  cv.width = SHEET_FRAME_W * SHEET_COLS;
+  cv.height = SHEET_FRAME_H * SHEET_ROWS;
   const ctx = cv.getContext('2d')!;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
   const drawW = SHEET_FRAME_W * 0.86;
   const drawH = drawW * (480 / 384);
-  const groundY = SHEET_FRAME_H * 0.945;
 
   SHEET_FRAME_SPECS.forEach((sp, i) => {
+    const r = sheetFrameRect(i);
     ctx.save();
     ctx.beginPath();
-    ctx.rect(i * SHEET_FRAME_W, 0, SHEET_FRAME_W, SHEET_FRAME_H);
+    ctx.rect(r.x, r.y, r.w, r.h);
     ctx.clip();
     drawRiggedChibi(ctx, baseImg, {
       spriteId: chibiId,
       look,
       usePaperDoll: true,
-      cx: i * SHEET_FRAME_W + SHEET_FRAME_W * 0.5,
-      groundY,
+      cx: r.x + r.w * 0.5,
+      groundY: r.y + r.h * 0.945,
       drawW,
       drawH,
       facingLeft: false,
@@ -1108,6 +1134,7 @@ export function bakePlayerSpritesheet(
       showFx: false,
       isBackView: sp.isBack,
       viewDir: sp.viewDir,
+      inBoatClip: sp.inBoatClip,
     });
     ctx.restore();
   });
@@ -1116,7 +1143,7 @@ export function bakePlayerSpritesheet(
 }
 
 /**
- * Tạo spritesheet 26 khung hình (4992×240 px) cho Phaser 3:
+ * Tạo spritesheet 26 khung hình dạng lưới 2D (576×600px — an toàn dưới 1024px cho mọi GPU) cho Phaser 3:
  * - Nếu truyền `look` hợp lệ (không phải NPC) cùng `PlayableChibiId` và `img` là `base_<id>.png` -> tự động dùng Paper-Doll!
  * - Với NPC / cư dân tĩnh (`npc_fisher`, `npc_stylist`, `npc_boatman`, `folk_*`) -> giữ nguyên ảnh minh họa sắc nét!
  */
@@ -1130,17 +1157,15 @@ export function bakeChibiPhaserSheet(
     return bakePlayerSpritesheet(img, spriteId, look);
   }
 
-  const count = SHEET_FRAME_NAMES.length;
   const cv = document.createElement('canvas');
-  cv.width = SHEET_FRAME_W * count;
-  cv.height = SHEET_FRAME_H;
+  cv.width = SHEET_FRAME_W * SHEET_COLS;
+  cv.height = SHEET_FRAME_H * SHEET_ROWS;
   const ctx = cv.getContext('2d')!;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
   const drawW = SHEET_FRAME_W * 0.86;
   const drawH = drawW * (480 / 384);
-  const groundY = SHEET_FRAME_H * 0.945;
 
   const fallbackCachedBack = backImg === undefined ? getChibiBackImage(spriteId) : null;
   const upSource =
@@ -1149,15 +1174,16 @@ export function bakeChibiPhaserSheet(
     img;
 
   SHEET_FRAME_SPECS.forEach((sp, i) => {
+    const r = sheetFrameRect(i);
     ctx.save();
     ctx.beginPath();
-    ctx.rect(i * SHEET_FRAME_W, 0, SHEET_FRAME_W, SHEET_FRAME_H);
+    ctx.rect(r.x, r.y, r.w, r.h);
     ctx.clip();
     drawRiggedChibi(ctx, sp.isBack ? upSource : img, {
       spriteId,
       usePaperDoll: false,
-      cx: i * SHEET_FRAME_W + SHEET_FRAME_W * 0.5,
-      groundY,
+      cx: r.x + r.w * 0.5,
+      groundY: r.y + r.h * 0.945,
       drawW,
       drawH,
       facingLeft: false,
@@ -1168,6 +1194,7 @@ export function bakeChibiPhaserSheet(
       showFx: false,
       isBackView: sp.isBack,
       viewDir: sp.viewDir,
+      inBoatClip: sp.inBoatClip,
     });
     ctx.restore();
   });

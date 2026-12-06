@@ -1019,6 +1019,150 @@ function starCrystal(c: Ctx) {
   softCircle(c, 10.0, 6.2, 0.95, '#ffffff');
 }
 
+// =========================================================================
+// 🐟 8 LOÀI CÁ NHẢY MẶT NƯỚC HD 2× (ĐA DẠNG THEO 6 BẢN ĐỒ)
+// =========================================================================
+
+function drawLeapingFishBase(
+  c: Ctx,
+  opts: {
+    top: string;
+    mid: string;
+    belly: string;
+    fin: string;
+    outline: string;
+    stripe?: string;
+    spots?: string[];
+    spear?: boolean;
+    tallDorsal?: boolean;
+    ribbonTail?: boolean;
+    glow?: string;
+  },
+) {
+  if (opts.glow) {
+    const g = c.createRadialGradient(13, 7, 1, 13, 7, 11.5);
+    g.addColorStop(0, opts.glow);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = g;
+    c.beginPath();
+    c.arc(13, 7, 11.5, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  // Đuôi cá xòe mượt (mũi cá hướng PHẢI để khớp với atan2(vy, vx)!)
+  c.beginPath();
+  if (opts.ribbonTail) {
+    c.moveTo(8.2, 7.0);
+    c.quadraticCurveTo(3.2, 2.2, 0.8, 2.6);
+    c.quadraticCurveTo(3.4, 6.2, 4.4, 7.0);
+    c.quadraticCurveTo(3.2, 8.2, 0.8, 11.6);
+    c.quadraticCurveTo(4.0, 11.4, 8.2, 7.6);
+  } else {
+    c.moveTo(7.8, 7.0);
+    c.lineTo(1.6, 2.5);
+    c.quadraticCurveTo(4.4, 7.0, 1.6, 11.5);
+    c.lineTo(7.8, 7.5);
+  }
+  c.closePath();
+  c.fillStyle = opts.fin;
+  c.fill();
+  c.strokeStyle = opts.outline;
+  c.lineWidth = 0.65;
+  c.stroke();
+
+  // Vây lưng uốn cong
+  c.beginPath();
+  if (opts.tallDorsal) {
+    c.moveTo(9.0, 5.0);
+    c.quadraticCurveTo(13.5, 0.5, 17.8, 3.8);
+    c.lineTo(15.2, 5.4);
+  } else {
+    c.moveTo(9.2, 5.1);
+    c.quadraticCurveTo(13.2, 1.8, 16.4, 4.7);
+    c.lineTo(13.8, 5.5);
+  }
+  c.closePath();
+  c.fillStyle = opts.fin;
+  c.fill();
+  c.strokeStyle = opts.outline;
+  c.lineWidth = 0.55;
+  c.stroke();
+
+  // Vây bụng nhỏ
+  c.beginPath();
+  c.moveTo(11.6, 9.2);
+  c.quadraticCurveTo(13.4, 12.6, 15.2, 9.6);
+  c.closePath();
+  c.fillStyle = opts.fin;
+  c.fill();
+
+  // Mũi kiếm (dành cho Cá Kiếm / Cá Ngừ Đại Dương)
+  if (opts.spear) {
+    c.beginPath();
+    c.moveTo(19.6, 6.2);
+    c.lineTo(23.7, 6.8);
+    c.lineTo(19.6, 7.8);
+    c.closePath();
+    c.fillStyle = opts.top;
+    c.fill();
+    c.strokeStyle = opts.outline;
+    c.lineWidth = 0.5;
+    c.stroke();
+  }
+
+  // Thân cá thuôn cong khỏe khoắn
+  c.beginPath();
+  c.moveTo(7.2, 7.2);
+  c.quadraticCurveTo(13.8, 2.8, 20.6, 6.7);
+  c.quadraticCurveTo(21.4, 7.3, 20.4, 8.1);
+  c.quadraticCurveTo(13.8, 11.4, 7.2, 7.2);
+  c.closePath();
+  c.fillStyle = linGrad(c, 14, 3.2, 14, 10.6, [
+    [0, opts.top],
+    [0.52, opts.mid],
+    [1, opts.belly],
+  ]);
+  c.fill();
+  c.strokeStyle = opts.outline;
+  c.lineWidth = 0.72;
+  c.stroke();
+
+  // Sọc hoặc họa tiết đốm màu đặc trưng
+  if (opts.stripe) {
+    c.strokeStyle = opts.stripe;
+    c.lineWidth = 1.15;
+    c.lineCap = 'round';
+    c.beginPath();
+    c.moveTo(9.4, 7.1);
+    c.quadraticCurveTo(14.0, 5.5, 18.2, 6.9);
+    c.stroke();
+  }
+  if (opts.spots) {
+    const coords: [number, number, number][] = [
+      [11.4, 6.2, 1.35],
+      [14.6, 5.9, 1.45],
+      [16.8, 7.2, 1.0],
+      [12.8, 7.8, 0.9],
+    ];
+    coords.forEach(([sx, sy, sr], idx) => {
+      const col = opts.spots![idx % opts.spots!.length];
+      softCircle(c, sx, sy, sr, col);
+    });
+  }
+
+  // Ánh sáng lấp lánh dọc sống lưng
+  c.strokeStyle = 'rgba(255,255,255,0.62)';
+  c.lineWidth = 0.75;
+  c.beginPath();
+  c.moveTo(10.6, 5.1);
+  c.quadraticCurveTo(14.5, 4.1, 18.0, 5.4);
+  c.stroke();
+
+  // Mắt cá sáng trong
+  softCircle(c, 18.2, 6.5, 1.05, '#ffffff', opts.outline, 0.4);
+  softCircle(c, 18.5, 6.4, 0.55, '#0f172a');
+}
+
 export function drawLake(scene: Phaser.Scene) {
   hdCanvas(scene, 'boat_row', 32, 18, 2, rowBoat);
   hdCanvas(scene, 'boat_sail', 32, 40, 2, sailBoat);
@@ -1030,6 +1174,95 @@ export function drawLake(scene: Phaser.Scene) {
   hdCanvas(scene, 'lilypad', 18, 16, 2, (c) => lilyPad(c, false));
   hdCanvas(scene, 'lotus', 18, 16, 2, (c) => lilyPad(c, true));
   hdCanvas(scene, 'jumpfish', 12, 8, 2, jumpFish);
+  // 8 loài cá nhảy HD chi tiết cho từng bản đồ
+  hdCanvas(scene, 'jumpfish_carp', 24, 14, 2, (c) =>
+    drawLeapingFishBase(c, {
+      top: '#f59e0b',
+      mid: '#fbbf24',
+      belly: '#fef9c3',
+      fin: '#fb923c',
+      outline: '#78350f',
+      stripe: '#fde68a',
+    }),
+  );
+  hdCanvas(scene, 'jumpfish_koi', 24, 14, 2, (c) =>
+    drawLeapingFishBase(c, {
+      top: '#fffaf0',
+      mid: '#fef3c7',
+      belly: '#ffffff',
+      fin: '#fca5a5',
+      outline: '#7c2d12',
+      spots: ['#ef4444', '#1e293b', '#f97316'],
+      ribbonTail: true,
+    }),
+  );
+  hdCanvas(scene, 'jumpfish_marlin', 24, 14, 2, (c) =>
+    drawLeapingFishBase(c, {
+      top: '#1d4ed8',
+      mid: '#38bdf8',
+      belly: '#e0f2fe',
+      fin: '#0ea5e9',
+      outline: '#0c4a6e',
+      stripe: '#bae6fd',
+      spear: true,
+      tallDorsal: true,
+    }),
+  );
+  hdCanvas(scene, 'jumpfish_reef', 24, 14, 2, (c) =>
+    drawLeapingFishBase(c, {
+      top: '#fb923c',
+      mid: '#facc15',
+      belly: '#fef08a',
+      fin: '#2dd4bf',
+      outline: '#7c2d12',
+      spots: ['#ffffff', '#f43f5e'],
+    }),
+  );
+  hdCanvas(scene, 'jumpfish_lava', 24, 14, 2, (c) =>
+    drawLeapingFishBase(c, {
+      top: '#7f1d1d',
+      mid: '#ef4444',
+      belly: '#fde047',
+      fin: '#fb923c',
+      outline: '#450a0a',
+      stripe: '#fef08a',
+      glow: 'rgba(251, 146, 60, 0.45)',
+    }),
+  );
+  hdCanvas(scene, 'jumpfish_frost', 24, 14, 2, (c) =>
+    drawLeapingFishBase(c, {
+      top: '#0284c7',
+      mid: '#67e8f9',
+      belly: '#ecfeff',
+      fin: '#34d399',
+      outline: '#083344',
+      stripe: '#a7f3d0',
+      glow: 'rgba(103, 232, 249, 0.42)',
+    }),
+  );
+  hdCanvas(scene, 'jumpfish_sunset', 24, 14, 2, (c) =>
+    drawLeapingFishBase(c, {
+      top: '#f43f5e',
+      mid: '#fb923c',
+      belly: '#fef3c7',
+      fin: '#fde047',
+      outline: '#881337',
+      ribbonTail: true,
+      glow: 'rgba(253, 186, 116, 0.45)',
+    }),
+  );
+  hdCanvas(scene, 'jumpfish_starfall', 24, 14, 2, (c) =>
+    drawLeapingFishBase(c, {
+      top: '#312e81',
+      mid: '#a855f7',
+      belly: '#a5f3fc',
+      fin: '#22d3ee',
+      outline: '#1e1b4b',
+      spots: ['#fef08a', '#67e8f9', '#f0abfc'],
+      ribbonTail: true,
+      glow: 'rgba(168, 85, 247, 0.5)',
+    }),
+  );
   hdCanvas(scene, 'pavilion', 40, 42, 2, pavilion);
   hdCanvas(scene, 'net_rack', 26, 26, 2, netRack);
   hdCanvas(scene, 'bridge_stone_v', 48, 96, 2, bridgeStoneV);
